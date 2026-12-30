@@ -70,6 +70,27 @@ export async function canDeleteTask(client: DbClient, user: TaskActor, task: Tas
   return task.reporterId === user.id;
 }
 
+/** 所有独立任务的参与人与可见的来源会话成员：独立任务共用一套顺序值，整体重编号后要通知他们刷新 */
+export async function standaloneAudienceIds(client: DbClient): Promise<string[]> {
+  const tasks = await client.task.findMany({
+    where: { projectId: null },
+    select: { reporterId: true, assigneeId: true, sourceVisible: true, sourceConversationId: true, collaborators: { select: { userId: true } } },
+  });
+  const ids = new Set<string>();
+  const conversations = new Set<string>();
+  for (const t of tasks) {
+    ids.add(t.reporterId);
+    if (t.assigneeId) ids.add(t.assigneeId);
+    for (const c of t.collaborators) ids.add(c.userId);
+    if (t.sourceVisible && t.sourceConversationId) conversations.add(t.sourceConversationId);
+  }
+  if (conversations.size) {
+    const members = await client.conversationMember.findMany({ where: { conversationId: { in: [...conversations] } }, select: { userId: true }, distinct: ["userId"] });
+    for (const m of members) ids.add(m.userId);
+  }
+  return [...ids];
+}
+
 /** 一定能看到该任务的用户 id（实时推送的受众）：项目内为项目负责人 + 成员 + 负责人 + 创建人 + 协作人；独立任务为参与人 + 允许可见的来源会话成员 */
 export async function taskAudienceIds(client: DbClient, taskId: string): Promise<string[]> {
   const t = await client.task.findUnique({

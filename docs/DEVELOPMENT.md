@@ -88,6 +88,15 @@ export default async function Page({ searchParams }: PageProps<"/crm/customers">
 - API：`GET /api/base/:app/:table` 额外返回 `viewPrefs`（未设置时是空偏好，完整 `views` 保持自然顺序）；`PUT /api/base/:app/:table/view-prefs` 保存规范化后的顺序、隐藏预置视图与默认视图；`DELETE` 恢复空偏好。每份顺序 / 隐藏列表最多 200 个 id，形状错误为 422。
 - 纯规则在 `src/lib/base/core/view-prefs.ts`：未知或已删除视图 id 被丢弃，只有预置视图能隐藏；不能把所有视图都隐藏，最后兜底重新显示 `preset_all`；隐藏默认视图会取消默认。`BaseWorkspace` 乐观应用拖拽 / 管理视图操作，保存失败回到最后一个服务端确认状态并提示；带 `initialViewId` 访问一个被隐藏的预置视图只在本次访问临时显示，不写回偏好。
 
+## 任务手动排序与拖动改日期
+
+- 顺序只有一份：项目任务的 `Task.sortOrder`，全项目成员共享（表格、看板、任务中心、我的任务都读它）；独立任务之间按各自可编辑的范围调整。没有新增字段或迁移。
+- 接口：`PATCH /api/base/:app/:table/rows/:id` 带 `position: { anchorId, place: "before" | "after" }`，可与 `properties` 同时提交。服务端在写锁事务里由 `placeTask`（`src/lib/pms/service.ts`）取相邻两行的中间值；间隙太小时重排整个范围，并广播整表刷新。落点的行已不在返回 409，跨项目返回 422。
+- 新任务的顺序值一律用 `nextTaskSortOrder`（`src/lib/pms/task-no.ts`），不要自己取最大值。
+- 能不能排由 `reorderBlocker`（`src/components/base/lib/row-ops.ts`）和服务端各判一次；视图有排序时不能手动调整。前端先显示后确认，同一张表的移动逐个提交（`RowWriteQueue`），失败回到确认过的位置。
+- 甘特图、日历的日期计算在 `src/components/base/lib/date-drag.ts`，按本地日期算；不要用 `toISOString().slice(0, 10)`，东八区早上会差一天。
+- 桌面客户端里网页的 HTML5 拖放依赖 `disable_drag_drop_handler()`（`desktop/src-tauri/src/lib.rs`），去掉它手柄、看板和日历都会拖不动。
+
 ## 本地运行
 
 ```bash

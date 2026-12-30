@@ -3,17 +3,19 @@ import type { Comment, Milestone, Prisma, Project, Task, TimeLog } from "@/gener
 import type { DbClient, Tx } from "@/lib/db";
 import type { ScopeSubject } from "@/lib/auth/data-scope";
 import { MILESTONE_STATUS, TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
-import { formatDate, parseDateInput } from "@/lib/format";
+import { formatDate, parseDateInput, parseDayInput } from "@/lib/format";
 import { parseInput, pickProvided } from "@/lib/validate";
 import { audit, notify } from "@/lib/services/notify";
 import { assertOwnerInScope } from "@/lib/auth/scope-guard";
+import { CROSS_PROJECT_ORDER_MESSAGE, type RowPosition } from "@/lib/base/core/types";
 import { purgeRowDeliverables } from "@/lib/base/server/deliverables";
+import { BaseError } from "@/lib/base/server/source";
 import { collectTaskUploadPaths, deleteCommentWithFiles, purgeTaskUploadFiles } from "@/lib/pms/task-attachments";
 import { assertEditTasks, assertManageProject, canAssignTaskAssignee, canEditProjectTasks, PmsForbiddenError } from "@/lib/pms/access";
 import { getTaskHref } from "@/lib/pms/links";
 import { createProjectSpace } from "@/lib/pms/space";
-import { nextTaskNo } from "@/lib/pms/task-no";
-import { assertEditTask, canDeleteTask, canViewTask } from "@/lib/pms/task-access";
+import { nextTaskNo, nextTaskSortOrder, TASK_SORT_STEP } from "@/lib/pms/task-no";
+import { assertEditTask, canDeleteTask, canEditTask, canViewTask } from "@/lib/pms/task-access";
 import { PMS_TASK_TABLE } from "@/lib/pms/task-project";
 import { DEFAULT_TASK_TYPES } from "@/lib/pms/utils";
 import { nextCode } from "@/lib/sequence";
@@ -43,7 +45,7 @@ const optStr = (max = 500) =>
 const optDate = z
   .string()
   .nullish()
-  .transform((v) => parseDateInput(v ?? null));
+  .transform((v) => parseDayInput(v));
 
 export const TASK_STATUSES = ["TODO", "IN_PROGRESS", "REVIEW", "DONE"] as const;
 export const PRIORITIES = ["LOW", "MEDIUM", "HIGH", "URGENT"] as const;
@@ -223,6 +225,64 @@ async function latestTaskAssigneeAuditId(client: DbClient, taskId: string): Prom
   return row?.id ?? null;
 }
 
+/** 相邻两行的顺序值相差小于它时先重编号再插入 */
+const MIN_SORT_GAP = 0.001;
+
+/** 按手动顺序（sortOrder、创建时间、id），锚点在落点一侧的相邻任务；exceptId 是正在移动的任务 */
+function taskBeside(client: DbClient, anchor: Task, place: RowPosition["place"], exceptId: string): Promise<Task | null> {
+  const after = place === "after";
+  const beyond = <T,>(value: T) => (after ? { gt: value } : { lt: value });
+  const direction = after ? ("asc" as const) : ("desc" as const);
+  return client.task.findFirst({
+    where: {
+      projectId: anchor.projectId,
+      id: { not: exceptId },
+      OR: [
+        { sortOrder: beyond(anchor.sortOrder) },
+        { sortOrder: anchor.sortOrder, createdAt: beyond(anchor.createdAt) },
+        { sortOrder: anchor.sortOrder, createdAt: anchor.createdAt, id: beyond(anchor.id) },
+      ],
+    },
+    orderBy: [{ sortOrder: direction }, { createdAt: direction }, { id: direction }],
+  });
+}
+
+/**
+ * 调整任务的手动顺序：同一项目（或同为可编辑的独立任务）内排到锚点的紧前 / 紧后，所有成员看到同一套顺序。
+ * 只写 sortOrder：不改更新时间、不写动态、不发通知。需要在写锁内调用（runSqliteImmediateTx），否则并发移动会读到旧的相邻任务。
+ * renumbered 为 true 时同组其他任务的顺序值也变了（先后不变），调用方要让客户端整表刷新。
+ */
+export async function placeTask(client: DbClient, user: ServiceActor, taskId: string, position: RowPosition): Promise<{ renumbered: boolean }> {
+  const { anchorId, place } = position;
+  if (anchorId === taskId) throw new BaseError(422, "不能以任务自身作为排序目标");
+  const task = await client.task.findUnique({ where: { id: taskId } });
+  if (!task || !(await canViewTask(client, user, taskId))) throw new BaseError(404, "任务不存在");
+  if (!(await canEditTask(client, user, task))) throw new BaseError(403, "没有调整该任务顺序的权限");
+  let anchor = await client.task.findUnique({ where: { id: anchorId } });
+  if (!anchor || !(await canViewTask(client, user, anchorId))) throw new BaseError(409, "目标任务已被删除或移走，请刷新后重试", "ROW_ANCHOR_GONE");
+  if (anchor.projectId !== task.projectId) throw new BaseError(422, CROSS_PROJECT_ORDER_MESSAGE, "CROSS_PROJECT_ORDER");
+  if (!task.projectId && !(await canEditTask(client, user, anchor))) throw new BaseError(403, "只能在自己可编辑的独立任务之间调整顺序");
+
+  let beside = await taskBeside(client, anchor, place, taskId);
+  const renumbered = !!beside && Math.abs(beside.sortOrder - anchor.sortOrder) < MIN_SORT_GAP;
+  if (renumbered) {
+    await client.$executeRaw`
+      UPDATE "Task" SET "sortOrder" = o."n" * ${TASK_SORT_STEP}
+      FROM (SELECT "id", ROW_NUMBER() OVER (ORDER BY "sortOrder", "createdAt", "id") AS "n" FROM "Task" WHERE "projectId" IS ${task.projectId}) AS o
+      WHERE o."id" = "Task"."id"`;
+    anchor = await client.task.findUniqueOrThrow({ where: { id: anchorId } });
+    beside = await taskBeside(client, anchor, place, taskId);
+  } else {
+    // 已经在锚点与相邻任务之间：不用写
+    const other = beside?.sortOrder;
+    const [low, high] = place === "after" ? [anchor.sortOrder, other ?? Infinity] : [other ?? -Infinity, anchor.sortOrder];
+    if (low < task.sortOrder && task.sortOrder < high) return { renumbered };
+  }
+  const next = beside ? (anchor.sortOrder + beside.sortOrder) / 2 : anchor.sortOrder + (place === "after" ? TASK_SORT_STEP : -TASK_SORT_STEP);
+  await client.$executeRaw`UPDATE "Task" SET "sortOrder" = ${next} WHERE "id" = ${taskId}`;
+  return { renumbered };
+}
+
 export async function notifyAssignee(client: DbClient, user: ServiceActor, task: { id: string; projectId: string | null; title: string }, assigneeId: string | null) {
   if (!assigneeId) return;
   const target = await client.user.findUnique({ where: { id: assigneeId }, select: { isBot: true } });
@@ -286,14 +346,14 @@ export async function createTask(client: DbClient, user: ServiceActor, projectId
     if (!member) throw new Error("你不在来源会话中");
   }
   const no = await nextTaskNo(client, pid);
-  const last = await client.task.aggregate({ where: { projectId: pid, status: data.status, parentId: data.parentId }, _max: { sortOrder: true } });
+  const sortOrder = await nextTaskSortOrder(client, { projectId: pid, status: data.status, parentId: data.parentId });
   const t = await client.task.create({
     data: {
       ...data,
       projectId: pid,
       no,
       reporterId: user.id,
-      sortOrder: (last._max.sortOrder ?? 0) + 1000,
+      sortOrder,
       completedAt: data.status === "DONE" ? new Date() : null,
       ext: input.ext ? JSON.stringify(input.ext) : "{}",
       sourceConversationId: input.sourceConversationId ?? null,
@@ -352,7 +412,8 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
     throw new Error("独立任务不能设置里程碑或任务类型");
   const start = patch.startDate !== undefined ? patch.startDate : before.startDate;
   const due = patch.dueDate !== undefined ? patch.dueDate : before.dueDate;
-  if (start && due && start > due) throw new Error("截止日期不能早于开始日期");
+  // 按日比较：同一天的开始和截止可能带着不同的时刻（表单存 08:00，AI 草稿存 00:00）
+  if (start && due && formatDate(start) > formatDate(due)) throw new Error("截止日期不能早于开始日期");
 
   // 操作者无权查看的 Bot 协作人：对比较与移除而言完全不存在（R8 隐匿保留）
   const existingCollabRows = input.collaboratorIds !== undefined
@@ -401,10 +462,7 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
   const extra: Prisma.TaskUncheckedUpdateInput = {};
   if (patch.status && patch.status !== before.status) {
     extra.completedAt = patch.status === "DONE" ? new Date() : null;
-    if (!("sortOrder" in input)) {
-      const last = await client.task.aggregate({ where: { projectId: before.projectId, status: patch.status, parentId: before.parentId }, _max: { sortOrder: true } });
-      extra.sortOrder = (last._max.sortOrder ?? 0) + 1000;
-    }
+    extra.sortOrder = await nextTaskSortOrder(client, { projectId: before.projectId, status: patch.status, parentId: before.parentId });
   }
   if (input.ext !== undefined) {
     const merged: Record<string, unknown> = JSON.parse(before.ext || "{}");

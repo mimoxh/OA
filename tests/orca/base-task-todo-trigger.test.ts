@@ -54,6 +54,16 @@ describe("任务多维表格里把 Bot 任务改为待办会按仓库策略自�
     assert.equal(await runStatus(viaTable), "QUEUED");
   });
 
+  it("在看板里拖到待办列并定位：触发一次；只调整顺序不触发", async () => {
+    const [taskId, anchorId] = [await botTask(), await botTask()];
+    const position = { anchorId, place: "before" } as const;
+    await patchInTable(taskId, { position });
+    assert.equal(await runStatus(taskId), null);
+    await patchInTable(taskId, { properties: { sys_status: "TODO" }, position });
+    assert.equal(await runStatus(taskId), "QUEUED");
+    assert.equal(await db.taskOrcaRun.count({ where: { taskId } }), 1);
+  });
+
   it("改成其他状态或只改其他字段不触发", async () => {
     const taskId = await botTask();
     await patchInTable(taskId, { properties: { sys_status: "REVIEW" } });

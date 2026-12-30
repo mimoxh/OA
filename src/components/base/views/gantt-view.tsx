@@ -1,12 +1,13 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { ChevronDown, Copy, ExternalLink, Link2, PanelRightOpen, Plus, Trash2 } from "lucide-react";
 import { copyWithToast } from "@/lib/clipboard";
 import { ContextMenuArea } from "@/components/ui/context-menu";
 import { cn } from "@/lib/utils";
 import { diffDays, localDay } from "@/lib/docs/database/date-cells";
 import type { FieldDefinition, RowDTO, ViewDefinition } from "@/lib/base/core/types";
+import { ganttDrag, ganttDragModes, pointerDays, type DatePatch, type GanttDragMode } from "../lib/date-drag";
 import { fieldCellValue, isCalendarField } from "../lib/engine-bridge";
 import { buildDatabaseRowMenuItems } from "@/components/docs/database/db-menu-helpers";
 import { ganttBar, ganttRowRange, ganttTimeline, type GanttRange, type GanttScale } from "../lib/gantt-layout";
@@ -21,6 +22,9 @@ const ROW_MENU_ICONS = {
 };
 
 const ROW_HEIGHT = 36;
+/** 指针移动超过这个距离才算拖动，点一下仍是打开详情 */
+const DRAG_THRESHOLD = 4;
+const EDGE_WIDTH = 6;
 
 function stripRowLinkItems(items: ReturnType<typeof buildDatabaseRowMenuItems>) {
   return items.filter((i) => !("key" in i && (i.key === "open-page" || i.key === "copy-link")));
@@ -40,6 +44,7 @@ export function GanttView({
   onDuplicateRows,
   onDeleteRows,
   onCreateRowAfter,
+  onChangeDates,
 }: {
   properties: FieldDefinition[];
   view: ViewDefinition;
@@ -54,10 +59,28 @@ export function GanttView({
   onDuplicateRows?: (rowIds: string[]) => void;
   onDeleteRows: (rowIds: string[]) => void;
   onCreateRowAfter?: (afterRowId: string) => void;
+  /** 拖动任务条改日期：不给就不能拖 */
+  onChangeDates?: (rowId: string, properties: DatePatch) => void;
 }) {
   const today = useMemo(() => localDay(new Date()), []);
   const [scale, setScale] = useState<GanttScale>("day");
   const [unscheduledOpen, setUnscheduledOpen] = useState(false);
+  const scroller = useRef<HTMLDivElement>(null);
+  const [drag, setDrag] = useState<{ rowId: string; mode: GanttDragMode; days: number } | null>(null);
+  // 按下时的指针位置；moved 留到下一次按下，挡住松手后浏览器补发的 click
+  const press = useRef<{ rowId: string; mode: GanttDragMode; x: number } | null>(null);
+  const moved = useRef(false);
+  const dragging = drag !== null;
+  useEffect(() => {
+    if (!dragging) return;
+    const cancel = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      press.current = null;
+      setDrag(null);
+    };
+    window.addEventListener("keydown", cancel);
+    return () => window.removeEventListener("keydown", cancel);
+  }, [dragging]);
 
   const startField =
     properties.find((p) => p.id === view.datePropertyId && isCalendarField(p)) ??
@@ -120,14 +143,69 @@ export function GanttView({
     return rowHref ? items : stripRowLinkItems(items);
   };
 
+  const dragModes = (row: RowDTO) =>
+    canWrite && onChangeDates && (row.perms?.canEdit ?? true) ? ganttDragModes(row, startField, endField) : { move: false, start: false, end: false };
+  // 图表可能边拖边横向滚动：按内容坐标算位移
+  const contentX = (e: PointerEvent) => e.clientX + (scroller.current?.scrollLeft ?? 0);
+  const startDrag = (e: PointerEvent<HTMLElement>, row: RowDTO) => {
+    moved.current = false;
+    // 触屏上横划是滚动图表
+    if (e.button !== 0 || e.pointerType === "touch") return;
+    const edge = (e.target as HTMLElement).closest<HTMLElement>("[data-gantt-edge]")?.dataset.ganttEdge;
+    const mode: GanttDragMode = edge === "start" || edge === "end" ? edge : "move";
+    if (!dragModes(row)[mode]) return;
+    press.current = { rowId: row.id, mode, x: contentX(e) };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const moveDrag = (e: PointerEvent) => {
+    const from = press.current;
+    if (!from) return;
+    const dx = contentX(e) - from.x;
+    if (!moved.current && Math.abs(dx) < DRAG_THRESHOLD) return;
+    moved.current = true;
+    const days = pointerDays(dx, timeline.dayWidth);
+    if (drag?.days !== days || drag.rowId !== from.rowId) setDrag({ rowId: from.rowId, mode: from.mode, days });
+  };
+  const endDrag = (e: PointerEvent, row: RowDTO) => {
+    const from = press.current;
+    press.current = null;
+    setDrag(null);
+    if (!from || !moved.current) return;
+    const patch = ganttDrag(row, startField, endField, from.mode, pointerDays(contentX(e) - from.x, timeline.dayWidth));
+    if (patch) onChangeDates?.(row.id, patch);
+  };
+  const cancelDrag = () => {
+    press.current = null;
+    setDrag(null);
+  };
+  /** 拖动中的预览区间 */
+  const previewRange = (row: RowDTO, range: GanttRange): GanttRange => {
+    if (drag?.rowId !== row.id) return range;
+    const patch = ganttDrag(row, startField, endField, drag.mode, drag.days);
+    return (patch && ganttRowRange({ ...row, properties: { ...row.properties, ...patch } }, startField, endField)) ?? range;
+  };
+  const dragged = drag && ranged.find((r) => r.row.id === drag.rowId);
+  const draggedRange = dragged && previewRange(dragged.row, dragged.range);
+
   const todayLeft = diffDays(today, timeline.start) * timeline.dayWidth;
 
   return (
     <div className="overflow-hidden rounded-lg border border-line bg-canvas">
       {/* 头部：说明 + 日 / 周切换 */}
       <div className="flex items-center justify-between border-b border-line bg-sidebar/60 px-3 py-2">
-        <span className="text-xs text-ink-3">
-          按「{startField.name}」{endField ? ` →「${endField.name}」` : ""} 排期
+        <span className="min-w-0 truncate text-xs text-ink-3">
+          {dragged && draggedRange ? (
+            <span data-gantt-preview className="text-ink-2">
+              {dragged.row.title || "无标题"}{" "}
+              <span className="font-mono">
+                {draggedRange.start} → {draggedRange.end}
+              </span>
+            </span>
+          ) : (
+            <>
+              按「{startField.name}」{endField ? ` →「${endField.name}」` : ""} 排期
+            </>
+          )}
         </span>
         <div className="flex items-center gap-1 rounded-md bg-sunken p-0.5">
           {(["day", "week"] as const).map((s) => (
@@ -148,7 +226,7 @@ export function GanttView({
       </div>
 
       {/* 横向滚动图表：外层 max-w-full，绝不让页面被撑宽 */}
-      <div className="max-w-full overflow-x-auto">
+      <div ref={scroller} className="max-w-full overflow-x-auto">
         <div className="flex" style={{ minWidth: "100%", width: "max-content" }}>
           {/* 左侧任务列 */}
           <div className="sticky left-0 z-10 w-[140px] shrink-0 border-r border-line bg-canvas md:w-[260px]">
@@ -243,8 +321,10 @@ export function GanttView({
                   style={{ left: todayLeft }}
                 />
               )}
-              {ranged.map(({ row, range }) => {
+              {ranged.map(({ row, range: saved }) => {
+                const range = previewRange(row, saved);
                 const bar = ganttBar(range, timeline);
+                const modes = dragModes(row);
                 const color = statusColor(row);
                 return (
                   <div
@@ -261,15 +341,39 @@ export function GanttView({
                         <button
                           type="button"
                           data-gantt-bar={row.id}
-                          onClick={() => onOpenRow(row.id)}
+                          onPointerDown={(e) => startDrag(e, row)}
+                          onPointerMove={moveDrag}
+                          onPointerUp={(e) => endDrag(e, row)}
+                          onPointerCancel={cancelDrag}
+                          onClick={(e) => {
+                            // detail 为 0 是键盘触发，不受上一次拖动影响
+                            if (moved.current && e.detail !== 0) return;
+                            onOpenRow(row.id);
+                          }}
                           style={{
                             left: bar.left,
                             width: bar.width,
                             backgroundColor: color ?? "var(--color-accent)",
                           }}
-                          className="absolute top-1/2 flex h-5 -translate-y-1/2 items-center truncate rounded px-1.5 text-[10px] font-medium text-white hover:opacity-85"
+                          className={cn(
+                            "absolute top-1/2 flex h-5 -translate-y-1/2 select-none items-center truncate rounded px-1.5 text-[10px] font-medium text-white hover:opacity-85",
+                            modes.move && (drag?.rowId === row.id ? "cursor-grabbing" : "cursor-grab"),
+                          )}
                           title={`${row.title || "无标题"} (${range.start}${range.end !== range.start ? ` → ${range.end}` : ""})`}
                         >
+                          {(["start", "end"] as const).map(
+                            (edge) =>
+                              modes[edge] && (
+                                <span
+                                  key={edge}
+                                  aria-hidden
+                                  data-gantt-edge={edge}
+                                  // 周刻度下一天只有 10px：两边各让出四分之一，中间还抓得住
+                                  style={{ width: Math.min(EDGE_WIDTH, bar.width / 4) }}
+                                  className={cn("absolute inset-y-0 cursor-ew-resize hover:bg-ink/25 max-md:hidden", edge === "start" ? "left-0" : "right-0")}
+                                />
+                              ),
+                          )}
                           {row.title || "无标题"}
                         </button>
                       </ContextMenuArea>

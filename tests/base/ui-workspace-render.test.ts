@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { BaseWorkspace } from "@/components/base/base-workspace";
 import type { WorkspaceClient, WorkspacePayload } from "@/components/base/lib/table-client";
 import type { FieldDefinition, RowDTO, ViewDefinition, ViewType } from "@/lib/base/core/types";
+import { formatDate } from "@/lib/format";
 
 const tableView = {
   id: "v1",
@@ -199,5 +200,63 @@ describe("BaseWorkspace 渲染", () => {
     assert.deepEqual(entries(undefined), { toolbar: 1, table: 1, board: 2 });
     assert.deepEqual(entries("inline"), { toolbar: 0, table: 1, board: 2 });
     assert.deepEqual(entries("none"), { toolbar: 0, table: 0, board: 0 });
+  });
+
+  describe("拖拽排序与拖动改日期", () => {
+    const fields: FieldDefinition[] = [
+      { id: "title", name: "标题", type: "title" },
+      { id: "status", name: "状态", type: "select", options: [{ id: "DOING", name: "进行中", color: "blue" }] },
+      { id: "start", name: "开始日期", type: "date" },
+      { id: "due", name: "截止日期", type: "date" },
+    ];
+    const today = formatDate(new Date());
+    const dated = { properties: { status: "DOING", start: today, due: today } };
+    const readonly = { canEdit: false } as RowDTO["perms"];
+    const render = (rows: RowDTO[], view: Partial<ViewDefinition> = {}, client: Partial<WorkspaceClient> = { moveRow: () => Promise.reject(new Error("not needed")) }) =>
+      renderToStaticMarkup(
+        createElement(BaseWorkspace, {
+          client: { ...fakeClient("server"), ...client, features: { ...fakeClient("server").features, viewTypes: ["table", "board", "calendar", "gallery", "gantt"] } } as WorkspaceClient,
+          initialPayload: payload(rows, fields, [{ ...tableView, ...view } as WorkspacePayload["views"][number]], "base"),
+        }),
+      );
+    const handles = (html: string) => [...html.matchAll(/<span[^>]*data-db-row-handle="[^>]*>/g)].map((m) => m[0]);
+
+    it("手柄：只有可编辑的行有，只有手柄可拖，手机上不显示", () => {
+      const html = render([row("r1"), row("r2", { perms: readonly })]);
+      const [handle, ...rest] = handles(html);
+      assert.equal(rest.length, 0);
+      assert.ok(handle.includes('data-db-row-handle="r1"') && handle.includes('draggable="true"') && handle.includes("max-md:hidden"));
+      assert.ok(handle.includes('aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"'));
+      assert.ok(!/<tr[^>]*draggable/.test(html), "整行不可拖，单元格里还能选中文字");
+    });
+
+    it("数据源不支持手动排序时没有手柄", () => {
+      assert.equal(handles(render([row("r1")], {}, {})).length, 0);
+    });
+
+    it("视图有排序：手柄禁用并说明原因，给出「清除排序」", () => {
+      const html = render([row("r1")], { sorts: [{ propertyId: "due", direction: "asc" }] });
+      const [handle] = handles(html);
+      assert.ok(handle.includes('draggable="false"') && handle.includes('aria-disabled="true"'));
+      assert.ok(handle.includes("当前按「截止日期」排序，清除排序后可手动调整"));
+      assert.ok(html.includes("data-reorder-hint") && html.includes("清除排序</button>"));
+      assert.ok(!render([row("r1")]).includes("data-reorder-hint"));
+    });
+
+    it("大表窗口化时手柄数与渲染的行数一致", () => {
+      const html = render(Array.from({ length: 2_000 }, (_, i) => row(`r${i}`)));
+      assert.ok(html.includes('data-db-virtual="true"'));
+      assert.equal(handles(html).length, count(html, "data-db-row="));
+    });
+
+    it("看板、日历、甘特：只读的行不能拖", () => {
+      const rows = [row("r1", dated), row("r2", { ...dated, perms: readonly })];
+      const board = render(rows, { type: "board", groupPropertyId: "status" });
+      assert.deepEqual([...board.matchAll(/data-board-card="(\w+)"[^>]*draggable="(\w+)"/g)].map((m) => [m[1], m[2]]), [["r1", "true"], ["r2", "false"]]);
+      const calendar = render(rows, { type: "calendar", datePropertyId: "due" });
+      assert.equal(count(calendar, 'draggable="true"'), 1);
+      const gantt = render(rows, { type: "gantt", datePropertyId: "start", endDatePropertyId: "due" });
+      assert.deepEqual([count(gantt, 'data-gantt-edge="start"'), count(gantt, 'data-gantt-edge="end"')], [1, 1]);
+    });
   });
 });

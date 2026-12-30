@@ -40,6 +40,7 @@ import {
 import type {
   FieldDefinition,
   RowDTO,
+  RowPosition,
   RowWriteDTO,
   ViewDefinition,
   ViewType,
@@ -60,6 +61,7 @@ import { ViewManager } from "./view-manager";
 import { ViewTypeIcon } from "./view-type-icon";
 import { activeFields, isCalendarField, isGroupableField } from "./lib/engine-bridge";
 import { fieldFilterOperators } from "./lib/field-rules";
+import { compareManualOrder, moveRowTo, reorderBlocker } from "./lib/row-ops";
 import {
   TableClientError,
   type WorkspaceClient,
@@ -201,6 +203,8 @@ export function BaseWorkspace({
     open: false,
     editing: null,
   });
+  /** 键盘、菜单和拖拽调整顺序后的读屏播报 */
+  const [announcement, setAnnouncement] = useState("");
   const [renamingView, setRenamingView] = useState<{ id: string; name: string } | null>(null);
   const [dragViewId, setDragViewId] = useState<string | null>(null);
   const [viewDrop, setViewDrop] = useState<{ id: string; before: boolean } | null>(null);
@@ -618,10 +622,11 @@ export function BaseWorkspace({
   const handleUpdateRow = async (
     rowId: string,
     patch: { title?: string; properties?: Record<string, PropertyValue | null>; relations?: Record<string, string[]> },
+    opts?: { optimistic?: boolean },
   ) => {
     if (!table || !canWrite) return;
     try {
-      const { orcaTakeover } = await data.writeRow(rowId, patch);
+      const { orcaTakeover } = await data.writeRow(rowId, patch, opts);
       toastTakeover(orcaTakeover, "update");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "更新记录失败");
@@ -685,11 +690,45 @@ export function BaseWorkspace({
     }
   };
 
-  const handleReorderRows = async (orderedRowIds: string[]) => {
-    if (!table || !canWrite || !client.reorderRows) return;
-    data.applyReorderedRows(orderedRowIds);
-    await client.reorderRows(orderedRowIds);
+  const canReorder = canWrite && !!(client.moveRow || client.reorderRows);
+  const sortedBy = (activeView?.sorts ?? []).flatMap((s) => table?.fields.find((f) => f.id === s.propertyId && !f.deletedAt)?.name ?? []);
+  const reorderHint = canReorder && activeView?.sorts.length ? `当前按「${sortedBy.join("、") || "已删除的字段"}」排序，清除排序后可手动调整` : null;
+  const clearSorts = () => updateActiveView((v) => ({ ...v, sorts: [] }));
+
+  /** 排到另一行前 / 后；properties 是看板跨列时同时改的分组字段，不能排序时仍照常改 */
+  const handleMoveRow = async (rowId: string, position: RowPosition, properties?: Record<string, PropertyValue | null>) => {
+    const row = data.allRows.find((r) => r.id === rowId);
+    const anchor = data.allRows.find((r) => r.id === position.anchorId);
+    if (!row || !anchor || !canReorder) return;
+    const blocked = reorderHint ?? reorderBlocker(row, anchor);
+    if (blocked) {
+      if (properties) await handleUpdateRow(rowId, { properties });
+      else toast.info(blocked);
+      return;
+    }
+    const place = moveRowTo(data.visibleRows, rowId, position).findIndex((r) => r.id === rowId) + 1;
+    try {
+      if (client.moveRow) {
+        const { orcaTakeover } = await data.moveRow(rowId, position, properties && { properties });
+        toastTakeover(orcaTakeover, "update");
+      } else if (client.reorderRows) {
+        if (properties) await handleUpdateRow(rowId, { properties });
+        // 从全部行算完整顺序：只提交筛选后的行，其余行会被排到最后
+        const ids = moveRowTo([...data.allRows].sort(compareManualOrder), rowId, position).map((r) => r.id);
+        data.applyReorderedRows(ids);
+        await client.reorderRows(ids);
+      }
+      setAnnouncement(`已将「${row.title || "无标题"}」移到第 ${place} 位`);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "调整顺序失败";
+      toast.error(message);
+      setAnnouncement(`调整顺序失败：${message}`);
+      // 整表重排的数据源没有单行回滚；409 是落点的行已被别人删除或移走，手上的列表是旧的
+      if (!client.moveRow || (e instanceof TableClientError && e.status === 409)) await reload();
+    }
   };
+  const onMoveRow = canReorder ? (...args: Parameters<typeof handleMoveRow>) => void handleMoveRow(...args) : undefined;
+  const handleChangeDates = (rowId: string, properties: Record<string, PropertyValue | null>) => void handleUpdateRow(rowId, { properties }, { optimistic: true });
 
   // ── 字段操作 ──
   const handleSaveProperty = async (prop: FieldDefinition, isNew: boolean) => {
@@ -1234,6 +1273,18 @@ export function BaseWorkspace({
         </div>
       )}
 
+      {(bodyType === "table" || bodyType === "board") && reorderHint && (
+        <div data-reorder-hint className="flex items-center gap-2 px-1 text-xs text-ink-3 max-md:hidden">
+          <span>{reorderHint}</span>
+          <button type="button" onClick={clearSorts} className="font-medium text-ink-2 hover:text-ink hover:underline">
+            清除排序
+          </button>
+        </div>
+      )}
+      <span role="status" className="sr-only">
+        {announcement}
+      </span>
+
       {/* Bulk Selection Dock：底部过冲弹簧升起的黑曜石镜面内高光悬浮批量操作舱 */}
       {canWrite && selectedIds.size > 0 && (
         <div className="pointer-events-none fixed inset-x-0 bottom-6 z-40 flex justify-center px-3 max-md:bottom-[calc(var(--tabbar-h)+12px)]">
@@ -1319,7 +1370,8 @@ export function BaseWorkspace({
           onUpdateTitle={(id, title) => void handleUpdateRow(id, { title })}
           onUpdateProperty={(id, propId, val) => void handleUpdateRow(id, { properties: { [propId]: val } })}
           onUpdateRelation={(id, propId, add, rem) => void handleUpdateRelation(id, propId, add, rem)}
-          onReorderRows={client.reorderRows ? (ids) => void handleReorderRows(ids) : undefined}
+          onMoveRow={onMoveRow}
+          reorderHint={reorderHint}
           onAddProperty={() => setPropDialog({ open: true, editing: null })}
           onEditProperty={(p) => setPropDialog({ open: true, editing: p })}
           onDeleteProperty={(propId) => void handleSoftDeleteProperty(propId)}
@@ -1359,6 +1411,7 @@ export function BaseWorkspace({
           table={table}
           serverGroups={data.serverGroups}
           onLoadMoreGroup={data.loadMoreGroup}
+          onMoveRow={onMoveRow}
           onOpenRow={handleOpenRow}
           onCreateRowWithProps={createRow}
           onDuplicateRows={client.duplicateRows ? (ids) => void handleDuplicateRows(ids) : undefined}
@@ -1381,6 +1434,7 @@ export function BaseWorkspace({
           onCreateRowWithProps={createRow}
           onDuplicateRows={client.duplicateRows ? (ids) => void handleDuplicateRows(ids) : undefined}
           onDeleteRows={(ids) => void handleDeleteRows(ids)}
+          onChangeDates={handleChangeDates}
         />
       )}
 
@@ -1417,6 +1471,7 @@ export function BaseWorkspace({
           onDuplicateRows={client.duplicateRows ? (ids) => void handleDuplicateRows(ids) : undefined}
           onDeleteRows={(ids) => void handleDeleteRows(ids)}
           onCreateRowAfter={createRow && ((afterId) => createRow(undefined, afterId))}
+          onChangeDates={handleChangeDates}
         />
       )}
 

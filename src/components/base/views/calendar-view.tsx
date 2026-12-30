@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type DragEvent } from "react";
 import { ChevronLeft, ChevronRight, Copy, ExternalLink, Link2, PanelRightOpen, Plus, Trash2 } from "lucide-react";
 import { copyWithToast } from "@/lib/clipboard";
 import { ContextMenuArea } from "@/components/ui/context-menu";
@@ -8,7 +8,10 @@ import { cn } from "@/lib/utils";
 import { addDays, dateCellRange, localDay } from "@/lib/docs/database/date-cells";
 import type { PropertyValue } from "@/lib/docs/database/types";
 import type { FieldDefinition, RowDTO, ViewDefinition } from "@/lib/base/core/types";
+import { calendarDrag, canDragDate, type DatePatch } from "../lib/date-drag";
 import { effectiveFieldType, fieldCellValue, isCalendarField } from "../lib/engine-bridge";
+import { useDragClickGuard } from "../lib/use-drag-click-guard";
+import { useDragEndFallback } from "../lib/use-drag-end-fallback";
 import { buildCalendarDayMenuItems, buildDatabaseRowMenuItems } from "@/components/docs/database/db-menu-helpers";
 
 const WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
@@ -39,6 +42,7 @@ export function CalendarView({
   onCreateRowWithProps,
   onDuplicateRows,
   onDeleteRows,
+  onChangeDates,
 }: {
   properties: FieldDefinition[];
   view: ViewDefinition;
@@ -52,12 +56,23 @@ export function CalendarView({
   onCreateRowWithProps?: (initialProps: Record<string, PropertyValue | null>) => void;
   onDuplicateRows?: (rowIds: string[]) => void;
   onDeleteRows: (rowIds: string[]) => void;
+  /** 拖到另一天：不给就不能拖 */
+  onChangeDates?: (rowId: string, properties: DatePatch) => void;
 }) {
   const today = useMemo(() => localDay(new Date()), []);
   const [cursor, setCursor] = useState(() => ({
     year: Number(today.slice(0, 4)),
     month: Number(today.slice(5, 7)) - 1,
   }));
+
+  const [drag, setDrag] = useState<{ row: RowDTO; fromDay: string } | null>(null);
+  const [overDay, setOverDay] = useState<string | null>(null);
+  const endDrag = () => {
+    setDrag(null);
+    setOverDay(null);
+  };
+  useDragEndFallback(drag !== null, endDrag);
+  const clickGuard = useDragClickGuard();
 
   const dateDef =
     properties.find((p) => p.id === view.datePropertyId && isCalendarField(p)) ??
@@ -116,6 +131,12 @@ export function CalendarView({
   }
 
   const canCreateOnDay = canWrite && !!onCreateRowWithProps && dateDef.type === "date";
+  const canDrag = (row: RowDTO) => canWrite && !!onChangeDates && (row.perms?.canEdit ?? true) && canDragDate(dateDef);
+  /** 指针所在的日期：排期条盖在日期格上面，按整周的宽度换算才准 */
+  const dayAt = (e: DragEvent<HTMLElement>, week: string[]) => {
+    const rect = (e.currentTarget.closest("[data-calendar-week]") ?? e.currentTarget).getBoundingClientRect();
+    return week[Math.min(6, Math.max(0, Math.floor(((e.clientX - rect.left) / rect.width) * 7)))];
+  };
   const shiftMonth = (delta: number) => {
     const dt = new Date(Date.UTC(cursor.year, cursor.month + delta, 1));
     setCursor({ year: dt.getUTCFullYear(), month: dt.getUTCMonth() });
@@ -218,7 +239,24 @@ export function CalendarView({
           }
 
           return (
-            <div key={wIdx} className="relative min-h-[110px]">
+            <div
+              key={wIdx}
+              data-calendar-week={weekStart}
+              className="relative min-h-[110px]"
+              onDragOver={(e) => {
+                if (!drag) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "move";
+                setOverDay(dayAt(e, week));
+              }}
+              onDrop={(e) => {
+                if (!drag) return;
+                e.preventDefault();
+                const patch = calendarDrag(drag.row, properties, dateDef, drag.fromDay, dayAt(e, week));
+                endDrag();
+                if (patch) onChangeDates?.(drag.row.id, patch);
+              }}
+            >
               {/* Day cells background */}
               <div className="grid grid-cols-7">
                 {week.map((day) => {
@@ -243,6 +281,7 @@ export function CalendarView({
                         className={cn(
                           "group/day min-h-[110px] border-r border-line/60 p-1.5 last:border-r-0",
                           !inMonth && "bg-sidebar/30",
+                          overDay === day && "bg-active",
                         )}
                       >
                         <div className="flex items-center justify-between">
@@ -293,8 +332,20 @@ export function CalendarView({
                               type="button"
                               data-calendar-event={seg.item.row.id}
                               style={{ gridColumn: `${seg.colStart + 1} / span ${seg.colSpan}` }}
-                              onClick={() => onOpenRow(seg.item.row.id)}
+                              draggable={canDrag(seg.item.row)}
+                              onDragStart={(e) => {
+                                e.dataTransfer.setData("text/plain", seg.item.row.title || seg.item.row.id);
+                                e.dataTransfer.effectAllowed = "move";
+                                // 从多日任务的中间抓起时按抓住的那一天算偏移
+                                setDrag({ row: seg.item.row, fromDay: dayAt(e, week) });
+                              }}
+                              onDragEnd={() => {
+                                clickGuard.dragged();
+                                endDrag();
+                              }}
+                              onClick={() => !clickGuard.blocked() && onOpenRow(seg.item.row.id)}
                               className={cn(
+                                drag?.row.id === seg.item.row.id && "opacity-45",
                                 "pointer-events-auto flex h-5 items-center gap-1 truncate rounded px-1.5 text-left text-[11px] font-medium transition-colors",
                                 isSpan
                                   ? "bg-accent text-white hover:opacity-90"

@@ -68,6 +68,43 @@ describe("多值单元格的行写入", () => {
     assert.equal(t.props().tags, undefined);
   });
 
+  it("移动：不同行也按发出顺序逐个提交；待确认的移动可以重放；失败退回期间实时更新过的行", async () => {
+    const queue = new RowWriteQueue();
+    const shows: string[] = [];
+    const sent: { id: string; resolve: (r: RowDTO) => void; reject: (e: Error) => void }[] = [];
+    const move = (id: string, anchorId: string, properties?: Record<string, unknown>) =>
+      queue.write(id, { ...(properties ? { properties } : {}), position: { anchorId, place: "after" } } as never, {
+        current: { ...row({ status: "TODO" }), id, sortOrder: 1 },
+        fields: FIELDS,
+        show: (r, stage) => void shows.push(`${stage}:${r.id}:${r.properties.status}:${r.sortOrder}`),
+        write: () => new Promise<RowDTO>((resolve, reject) => sent.push({ id, resolve, reject })),
+      });
+    const first = move("a", "x", { status: "DONE" });
+    const second = move("b", "a");
+    assert.deepEqual(shows, ["pending:a:DONE:1", "pending:b:TODO:1"], "状态随移动一起先显示");
+    assert.deepEqual(queue.pendingMoves().map((m) => m.rowId), ["a", "b"]);
+    await waitUntil(() => sent.length === 1, "第一次移动发出");
+    queue.reconcile({ ...row({ status: "REVIEW" }), id: "a", sortOrder: 7 });
+    sent[0].reject(new Error("目标任务已被删除"));
+    await assert.rejects(first, /已被删除/);
+    assert.equal(shows[2], "reverted:a:REVIEW:7");
+    await waitUntil(() => sent.length === 2, "前一次失败不影响下一次");
+    assert.deepEqual(queue.pendingMoves().map((m) => m.rowId), ["b"]);
+    sent[1].resolve({ ...row({ status: "TODO" }), id: "b", sortOrder: 5 });
+    await second;
+    assert.equal(shows[3], "confirmed:b:TODO:5");
+    assert.equal(queue.pendingMoves().length, 0);
+  });
+
+  it("optimistic：日期等单值字段也先显示，失败退回", async () => {
+    const queue = new RowWriteQueue();
+    let shown = row({ due: "2026-01-01" });
+    const done = queue.write("r1", { properties: { due: "2026-01-03" } }, { current: shown, fields: FIELDS, optimistic: true, show: (r) => void (shown = r), write: () => Promise.reject(new Error("没有权限")) });
+    assert.equal(shown.properties.due, "2026-01-03");
+    await assert.rejects(done, /没有权限/);
+    assert.equal(shown.properties.due, "2026-01-01");
+  });
+
   it("提交期间的实时回读不会盖掉本地改动；状态等单值字段仍等服务端确认", async () => {
     const t = setup({ people: ["a", "b"], status: "TODO" });
     const done = t.write({ people: ["b"], status: "DONE" });

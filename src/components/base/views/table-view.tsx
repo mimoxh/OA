@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type DragEvent, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -31,7 +31,7 @@ import {
   type PropertyValue,
   type TargetDatabaseSummary,
 } from "@/lib/docs/database/types";
-import type { FieldDefinition, RowDTO, TableRef, ViewDefinition } from "@/lib/base/core/types";
+import type { FieldDefinition, RowDTO, RowPosition, TableRef, ViewDefinition } from "@/lib/base/core/types";
 import { BaseCell, FieldTypeIcon } from "../cells/base-cell";
 import { buildDatabaseRowMenuItems } from "@/components/docs/database/db-menu-helpers";
 import {
@@ -42,6 +42,8 @@ import {
   toEngineField,
 } from "../lib/engine-bridge";
 import { buildFieldMenuItems } from "../lib/field-rules";
+import { isInPlace, reorderBlocker, stepPosition } from "../lib/row-ops";
+import { useDragEndFallback } from "../lib/use-drag-end-fallback";
 import { isNearWindowEnd, shouldVirtualize, VIRTUAL_ROW_HEIGHT } from "../lib/virtual-window";
 import { useVirtualRows } from "../lib/use-virtual-rows";
 
@@ -61,6 +63,8 @@ const ROW_MENU_ICONS = {
   copyLink: <Link2 />,
   copyCell: <Copy />,
   clearCell: <Eraser />,
+  moveUp: <ArrowUp />,
+  moveDown: <ArrowDown />,
   duplicate: <Copy />,
   createBelow: <Plus />,
   delete: <Trash2 />,
@@ -104,7 +108,8 @@ export function TableView({
   onUpdateTitle,
   onUpdateProperty,
   onUpdateRelation,
-  onReorderRows,
+  onMoveRow,
+  reorderHint = null,
   onAddProperty,
   onEditProperty,
   onDeleteProperty,
@@ -146,7 +151,10 @@ export function TableView({
   onUpdateTitle: (rowId: string, title: string) => void;
   onUpdateProperty: (rowId: string, propertyId: string, value: PropertyValue | null) => void;
   onUpdateRelation: (rowId: string, propertyId: string, add: string[], remove: string[]) => void;
-  onReorderRows?: (orderedIds: string[]) => void;
+  /** 手动调整顺序；不给就没有拖拽手柄。能不能排、失败提示由上层处理 */
+  onMoveRow?: (rowId: string, position: RowPosition) => void;
+  /** 当前不能手动排序的原因（视图有排序）：手柄显示为禁用 */
+  reorderHint?: string | null;
   onAddProperty: () => void;
   onEditProperty: (prop: FieldDefinition) => void;
   onDeleteProperty: (propId: string) => void;
@@ -159,11 +167,17 @@ export function TableView({
 }) {
   const columns = fieldColumns(properties, view);
   const membersById = useMemo(() => new Map(members.map((m) => [m.id, m])), [members]);
+  // 拖拽状态放在表格上：窗口化会卸载滚出去的源行，行上的状态和 dragend 都会丢
   const [dragRowId, setDragRowId] = useState<string | null>(null);
-  const [dropRowId, setDropRowId] = useState<string | null>(null);
+  const [dropAt, setDropAt] = useState<RowPosition | null>(null);
+  const endDrag = () => {
+    setDragRowId(null);
+    setDropAt(null);
+  };
+  useDragEndFallback(dragRowId !== null, endDrag);
   const [resizingWidth, setResizingWidth] = useState<Record<string, number>>({});
   const [sheetRow, setSheetRow] = useState<RowDTO | null>(null);
-  const canDragReorder = canWrite && !!onReorderRows && view.sorts.length === 0;
+  const canReorder = canWrite && !!onMoveRow && !reorderHint;
   const allSelected = rows.length > 0 && rows.every((r) => selectedIds.has(r.id));
 
   // 固定行高窗口化：行数不超阈值时整表渲染，DOM 与之前完全一致
@@ -214,19 +228,46 @@ export function TableView({
     window.addEventListener("mouseup", onUp);
   };
 
-  const handleRowDrop = (e: DragEvent, targetRowId: string) => {
+  const dragRow = dragRowId ? rows.find((r) => r.id === dragRowId) : undefined;
+  /** 指针在行的上半 / 下半：排到这一行前面 / 后面 */
+  const dropPosition = (e: DragEvent<HTMLElement>, anchorId: string): RowPosition => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    return { anchorId, place: e.clientY < rect.top + rect.height / 2 ? "before" : "after" };
+  };
+  const handleRowDragOver = (e: DragEvent<HTMLElement>, row: RowDTO) => {
+    if (!canReorder || !dragRow) return;
     e.preventDefault();
-    const src = dragRowId;
-    setDragRowId(null);
-    setDropRowId(null);
-    if (!src || src === targetRowId || !onReorderRows) return;
-    const ids = rows.map((r) => r.id);
-    const fromIdx = ids.indexOf(src);
-    const toIdx = ids.indexOf(targetRowId);
-    if (fromIdx < 0 || toIdx < 0) return;
-    ids.splice(fromIdx, 1);
-    ids.splice(toIdx, 0, src);
-    onReorderRows(ids);
+    e.dataTransfer.dropEffect = "move";
+    const at = dropPosition(e, row.id);
+    // 原位和不能排的行不画指示线；后者仍可放下，由上层说明原因
+    const next = isInPlace(rows, dragRow.id, at) || reorderBlocker(dragRow, row) ? null : at;
+    if (next?.anchorId !== dropAt?.anchorId || next?.place !== dropAt?.place) setDropAt(next);
+  };
+  const handleRowDrop = (e: DragEvent<HTMLElement>, row: RowDTO) => {
+    if (!canReorder || !dragRow) return;
+    e.preventDefault();
+    const at = dropPosition(e, row.id);
+    endDrag();
+    if (row.id !== dragRow.id && !isInPlace(rows, dragRow.id, at)) onMoveRow?.(dragRow.id, at);
+  };
+
+  // 键盘移动后行的 DOM 会换位置并丢掉焦点：换位后把焦点还给手柄，才能连续按
+  const refocusHandle = useRef<string | null>(null);
+  useEffect(() => {
+    if (!refocusHandle.current) return;
+    const handle = containerRef.current?.querySelector<HTMLElement>(`[data-db-row-handle="${CSS.escape(refocusHandle.current)}"]`);
+    refocusHandle.current = null;
+    handle?.focus();
+  }, [rows, containerRef]);
+  const moveBy = (rowId: string, direction: -1 | 1) => {
+    const at = stepPosition(rows, rowId, direction);
+    if (at) onMoveRow?.(rowId, at);
+    return !!at;
+  };
+  const handleHandleKey = (e: KeyboardEvent, rowId: string) => {
+    if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+    e.preventDefault();
+    if (canReorder && moveBy(rowId, e.key === "ArrowUp" ? -1 : 1)) refocusHandle.current = rowId;
   };
 
   const getColMenuItems = (col: FieldDefinition) =>
@@ -262,6 +303,7 @@ export function TableView({
         canWrite: rowCanWrite(row),
         selectedIds,
         cell: col ? { col: toEngineField(col), formattedText: fieldCellText(row, col, membersById) } : null,
+        reorder: canReorder && rowCanWrite(row) ? { up: !!stepPosition(rows, row.id, -1), down: !!stepPosition(rows, row.id, 1) } : null,
       },
       {
         onOpenDrawer: () => onOpenRow(row.id),
@@ -273,6 +315,7 @@ export function TableView({
           void copyWithToast(text, "已复制单元格文本");
         },
         onClearCell: col ? () => onUpdateProperty(row.id, col.id, null) : undefined,
+        onMoveBy: (direction) => void moveBy(row.id, direction),
         onDuplicateRows: onDuplicateRows && rowCanWrite(row) ? onDuplicateRows : undefined,
         onCreateBelow: rowCanWrite(row) && onCreateRowAfter ? () => onCreateRowAfter(row.id) : undefined,
         onDeleteRows: rowCanDelete(row) ? onDeleteRows : undefined,
@@ -419,23 +462,17 @@ export function TableView({
                 >
                   <tr
                     data-db-row={row.id}
-                    draggable={canDragReorder}
                     style={virtual ? { height: VIRTUAL_ROW_HEIGHT } : undefined}
-                    onDragStart={() => setDragRowId(row.id)}
-                    onDragEnd={() => {
-                      setDragRowId(null);
-                      setDropRowId(null);
-                    }}
-                    onDragOver={(e) => {
-                      if (!canDragReorder || !dragRowId || dragRowId === row.id) return;
-                      e.preventDefault();
-                      if (dropRowId !== row.id) setDropRowId(row.id);
-                    }}
-                    onDrop={(e) => canDragReorder && handleRowDrop(e, row.id)}
+                    data-db-drop={dropAt?.anchorId === row.id ? dropAt.place : undefined}
+                    onDragOver={(e) => handleRowDragOver(e, row)}
+                    onDrop={(e) => handleRowDrop(e, row)}
                     className={cn(
                       "oa-row-hover group/tr",
                       selectedIds.has(row.id) && "bg-accent-soft/75",
-                      dropRowId === row.id && "border-t-2 border-t-ink",
+                      dragRowId === row.id && "opacity-45",
+                      // 内阴影不占高度：固定行高的窗口化不会被指示线撑开
+                      dropAt?.anchorId === row.id &&
+                        (dropAt.place === "before" ? "[&>td]:shadow-[inset_0_2px_0_0_var(--color-ink)]" : "[&>td]:shadow-[inset_0_-2px_0_0_var(--color-ink)]"),
                     )}
                   >
                     {canWrite && (
@@ -446,8 +483,35 @@ export function TableView({
                         )}
                       >
                         <div className={cn("flex items-center justify-center gap-0.5", virtual && "h-[40px]")}>
-                          {canDragReorder && (
-                            <GripVertical className="size-3.5 cursor-grab text-ink-4 opacity-0 group-hover/tr:opacity-100" />
+                          {onMoveRow && rowCanWrite(row) && (
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              data-db-row-handle={row.id}
+                              draggable={canReorder}
+                              aria-disabled={!canReorder || undefined}
+                              aria-label={`调整顺序：${row.title || "无标题"}`}
+                              aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                              title={reorderHint ?? "拖动调整顺序，或按 Alt+↑ / Alt+↓"}
+                              onKeyDown={(e) => handleHandleKey(e, row.id)}
+                              onDragStart={(e) => {
+                                e.dataTransfer.setData("text/plain", row.title || row.id);
+                                e.dataTransfer.effectAllowed = "move";
+                                const tr = e.currentTarget.closest("tr");
+                                if (tr) {
+                                  const rect = tr.getBoundingClientRect();
+                                  e.dataTransfer.setDragImage(tr, e.clientX - rect.left, e.clientY - rect.top);
+                                }
+                                setDragRowId(row.id);
+                              }}
+                              onDragEnd={endDrag}
+                              className={cn(
+                                "shrink-0 rounded-[3px] text-ink-4 opacity-0 focus-visible:opacity-100 group-hover/tr:opacity-100 max-md:hidden",
+                                canReorder ? "cursor-grab active:cursor-grabbing" : "cursor-not-allowed text-ink-4/60",
+                              )}
+                            >
+                              <GripVertical className="size-3.5" />
+                            </span>
                           )}
                           <input
                             type="checkbox"

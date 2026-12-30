@@ -133,6 +133,8 @@ export function buildDatabaseRowMenuItems(
       options: { key: string | null; label: string }[];
     } | null;
     createBelowLabel?: string;
+    /** 手动排序时能否再往上 / 往下移；不给就没有「上移」「下移」 */
+    reorder?: { up: boolean; down: boolean } | null;
   },
   handlers: {
     onOpenDrawer: () => void;
@@ -141,6 +143,7 @@ export function buildDatabaseRowMenuItems(
     onCopyCellText?: (text: string) => void;
     onClearCell?: () => void;
     onMoveToGroup?: (toKey: string | null) => void;
+    onMoveBy?: (direction: -1 | 1) => void;
     onDuplicateRows?: (rowIds: string[]) => void;
     onCreateBelow?: () => void;
     onDeleteRows?: (rowIds: string[]) => void;
@@ -152,12 +155,14 @@ export function buildDatabaseRowMenuItems(
     copyCell?: ReactNode;
     clearCell?: ReactNode;
     moveGroup?: ReactNode;
+    moveUp?: ReactNode;
+    moveDown?: ReactNode;
     duplicate?: ReactNode;
     createBelow?: ReactNode;
     delete?: ReactNode;
   } = {},
 ): ActionMenuItem[] {
-  const { row, canWrite, selectedIds, cell, boardGroups, createBelowLabel = "在下方新建记录" } = params;
+  const { row, canWrite, selectedIds, cell, boardGroups, createBelowLabel = "在下方新建记录", reorder } = params;
   const target = resolveDatabaseRowTargets(row.id, selectedIds);
   const canClear = cell ? canClearDatabaseCell(canWrite, cell.col) : false;
 
@@ -204,6 +209,13 @@ export function buildDatabaseRowMenuItems(
           onSelect: () => handlers.onMoveToGroup!(opt.key),
         })),
       });
+    }
+
+    if (reorder && handlers.onMoveBy) {
+      items.push(
+        { key: "move-up", label: "上移", icon: icons.moveUp, disabled: !reorder.up, onSelect: () => handlers.onMoveBy!(-1) },
+        { key: "move-down", label: "下移", icon: icons.moveDown, disabled: !reorder.down, onSelect: () => handlers.onMoveBy!(1) },
+      );
     }
 
     if (handlers.onDuplicateRows) {

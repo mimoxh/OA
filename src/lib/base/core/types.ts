@@ -213,8 +213,18 @@ export interface RowInput {
   relations?: Record<string, string[]>;
 }
 
+export const CROSS_PROJECT_ORDER_MESSAGE = "暂不支持跨项目调整顺序，请按项目筛选后或同项目内拖拽";
+
+/** 手动顺序里的落点：排到 anchorId 这一行的紧前 / 紧后（被筛掉的行也算在内） */
+export interface RowPosition {
+  anchorId: string;
+  place: "before" | "after";
+}
+
 export interface RowPatch extends RowInput {
   cover?: string | null;
+  /** 调整手动顺序，与同一次的字段改动一起成功或失败；目前只有任务表支持 */
+  position?: RowPosition;
 }
 
 // ── 视图 ──
