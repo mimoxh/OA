@@ -44,6 +44,7 @@ import { Button, LinkButton } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { Checkbox, Field, Input, Select, Textarea } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
+import { formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import {
   foldChatStreamEntries,
@@ -54,8 +55,7 @@ import {
 import type { ProjectOption } from "@/lib/orca/types";
 
 export function formatShortTime(iso: string | null | undefined) {
-  if (!iso) return "—";
-  return iso.replace("T", " ").slice(0, 16);
+  return formatDateTime(iso);
 }
 
 function ToolGroupChip({ entry }: { entry: SessionEntryDTO }) {
@@ -166,7 +166,7 @@ function FoldedSystemMailChip({
                   {m.mailType && <span className="ml-1.5 font-mono text-[11px] text-ink-4">({m.mailType})</span>}
                 </span>
                 {m.occurredAt && (
-                  <span className="font-mono text-[11px] tabular-nums text-ink-4">
+                  <span className="font-mono text-[11px] tabular-nums text-ink-4" suppressHydrationWarning>
                     {formatShortTime(m.occurredAt)}
                   </span>
                 )}
@@ -345,7 +345,7 @@ export function SessionStreamEntries({
                       </span>
                     )}
                   </span>
-                  <span className="font-mono text-[11px] tabular-nums text-ink-4">
+                  <span className="font-mono text-[11px] tabular-nums text-ink-4" suppressHydrationWarning>
                     #{entry.seq + 1}
                     {entry.occurredAt ? ` · ${formatShortTime(entry.occurredAt)}` : ""}
                   </span>
@@ -973,7 +973,7 @@ export function SessionReader({
                 </span>
               )}
               {detail.agent && <span className="font-mono text-ink-3">{detail.agent}</span>}
-              <span className="font-mono tabular-nums text-ink-4">更新 {formatShortTime(detail.lastActivityAt)}</span>
+              <span className="font-mono tabular-nums text-ink-4" suppressHydrationWarning>更新 {formatShortTime(detail.lastActivityAt)}</span>
             </div>
           </div>
 

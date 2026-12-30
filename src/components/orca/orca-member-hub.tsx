@@ -12,6 +12,7 @@ import {
 import { BOT_ROLE_META, type MemberBoundProjectCardDTO } from "@/lib/orca/types";
 import type { OrcaAttentionItem, OrcaOverviewDTO } from "@/lib/orca/v3/dto";
 import type { DecisionSet } from "@/lib/orca/v3/decision";
+import { formatDateTime } from "@/lib/format";
 import { PROJECT_STATUS } from "@/lib/labels";
 import { DecisionCard, type DecisionSubmitResult } from "@/components/orca/decision-card";
 import { StatusBadge } from "@/components/ui/badge";
@@ -20,11 +21,6 @@ import { EmptyState, Page, PageHeader, TopBar } from "@/components/ui/page";
 import { SpotlightSurface } from "@/components/ui/spotlight";
 import { useAction } from "@/components/ui/use-action";
 import { OrcaNodeAccessDialog } from "@/components/settings/orca-node-access-dialog";
-
-function fmtTime(iso: string | null) {
-  if (!iso) return "—";
-  return iso.replace("T", " ").slice(0, 16);
-}
 
 function Dot({ color }: { color: "green" | "gray" | "orange" | "teal" | "purple" }) {
   const cls = {
@@ -341,7 +337,7 @@ export function OrcaMemberHub({ projects, overview }: { projects: MemberBoundPro
                     <MessageSquareText className="size-3.5 text-ink-4" />
                     已共享会话 <span className="font-mono font-medium tabular-nums text-ink">{p.sharedSessionCount}</span>
                   </span>
-                  <span className="font-mono text-[11.5px] tabular-nums text-ink-4">同步 {fmtTime(p.lastSyncedAt)}</span>
+                  <span className="font-mono text-[11.5px] tabular-nums text-ink-4" suppressHydrationWarning>同步 {formatDateTime(p.lastSyncedAt)}</span>
                 </div>
               </SpotlightSurface>
             ))}

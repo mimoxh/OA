@@ -13,17 +13,13 @@ import { StatusBadge } from "@/components/ui/badge";
 import { EmptyState, Section } from "@/components/ui/page";
 import { ReadOnlyWorktrees, RelatedSessions } from "@/components/orca/workbench/project-sections";
 import type { ProjectOrcaTabView } from "@/lib/orca/project-tab";
+import { formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { DispatchPanel } from "./project-orca/dispatch-panel";
 import { LogicalCheckoutBlock } from "./project-orca/checkouts-section";
 import { BindingPolicyDialog, PolicySummaryLine } from "./project-orca/policy-dialog";
 import { ManageProjectReposDialog } from "./project-orca/repos-dialog";
 import { BotTeamGrid, ManageProjectBotsDialog } from "./project-orca/bots-section";
-
-function fmtTime(iso: string | null | undefined) {
-  if (!iso) return "—";
-  return iso.replace("T", " ").slice(0, 16);
-}
 
 /**
  * 项目「代码与 Orca」：左边是绑定的仓库、会话、Bot、策略与只读工作区，右边常驻派单列。
@@ -84,7 +80,7 @@ export function ProjectOrcaTab({
                 <span className="text-[13.5px] font-medium text-ink">{b.repo.displayName}</span>
                 {b.repo.currentBranch && <span className="break-all font-mono text-[11.5px] text-ink-3">@{b.repo.currentBranch}</span>}
                 {b.targetBranch && <span className="font-mono text-[11.5px] text-ink-4">目标 {b.targetBranch}</span>}
-                <span className="ml-auto font-mono text-[11px] tabular-nums text-ink-4">同步 {fmtTime(b.repo.lastSyncedAt)}</span>
+                <span className="ml-auto font-mono text-[11px] tabular-nums text-ink-4" suppressHydrationWarning>同步 {formatDateTime(b.repo.lastSyncedAt)}</span>
               </div>
             ))}
           </div>
@@ -121,7 +117,7 @@ export function ProjectOrcaTab({
                       <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[11.5px] text-ink-3">
                         <StatusBadge map={SESSION_STATE_META} value={s.state} className="text-[11px]" />
                         {team && <span>{s.botName ?? SESSION_KIND_LABELS[s.sessionKind] ?? s.sessionKind}</span>}
-                        <span className="ml-auto font-mono tabular-nums text-ink-4">{fmtTime(s.lastActivityAt)}</span>
+                        <span className="ml-auto font-mono tabular-nums text-ink-4" suppressHydrationWarning>{formatDateTime(s.lastActivityAt)}</span>
                       </div>
                     </button>
                   );

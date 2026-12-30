@@ -29,7 +29,7 @@ export function EventsTimeline({ ctx }: { ctx: CockpitCtx }) {
                     <div className="font-medium text-ink-2">{ev.title}</div>
                     {ev.actorUserName && <span className="text-[11px] text-ink-4">操作人：{ev.actorUserName}</span>}
                   </div>
-                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-4">{fmtShort(ev.createdAt)}</span>
+                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-4" suppressHydrationWarning>{fmtShort(ev.createdAt)}</span>
                 </div>
               ))}
             </div>

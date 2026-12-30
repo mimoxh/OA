@@ -215,7 +215,7 @@ export function CockpitHeader({ ctx }: { ctx: CockpitCtx }) {
             {runData.statusText}
           </span>
           {runData.statusUpdatedAt && (
-            <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-4">{fmtShort(runData.statusUpdatedAt)}</span>
+            <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-4" suppressHydrationWarning>{fmtShort(runData.statusUpdatedAt)}</span>
           )}
         </div>
       )}

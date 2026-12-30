@@ -88,7 +88,7 @@ export function BotLedPanel({ ctx }: { ctx: CockpitCtx }) {
                 )}
                 <span className="shrink-0 text-[11.5px] text-ink-3">{meta.label}</span>
                 {dur && <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-4">{dur}</span>}
-                {w.settledAt && <span className="hidden shrink-0 font-mono text-[10.5px] tabular-nums text-ink-4 sm:inline">{fmtShort(w.settledAt)}</span>}
+                {w.settledAt && <span className="hidden shrink-0 font-mono text-[10.5px] tabular-nums text-ink-4 sm:inline" suppressHydrationWarning>{fmtShort(w.settledAt)}</span>}
               </div>
             );
           })}

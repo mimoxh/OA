@@ -2,10 +2,10 @@
 import type { OrcaExecutionMode, OrcaMergeStrategy, ProjectOrcaDispatchOptionsDTO, TaskOrcaRunDTO } from "@/lib/orca/types";
 import type { OrcaPlanQuestion } from "@/lib/orca/types";
 import type { useAction } from "@/components/ui/use-action";
+import { formatDateTime } from "@/lib/format";
 
 export function fmtShort(iso: string | null | undefined) {
-  if (!iso) return "—";
-  return iso.replace("T", " ").slice(0, 16);
+  return formatDateTime(iso);
 }
 
 export type DecisionPayload = {

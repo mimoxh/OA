@@ -102,7 +102,7 @@ export function ConsultPanel({ ctx }: { ctx: CockpitCtx }) {
                             查看会话
                           </button>
                         )}
-                        <span className="font-mono text-[11px] tabular-nums text-ink-4">{fmtShort(c.createdAt)}</span>
+                        <span className="font-mono text-[11px] tabular-nums text-ink-4" suppressHydrationWarning>{fmtShort(c.createdAt)}</span>
                       </div>
                     </div>
                     {c.bodyMarkdown && (
