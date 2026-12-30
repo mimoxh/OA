@@ -14,6 +14,8 @@ const STAGE_A_TYPES: ReadonlySet<WorkflowNodeType> = new Set(["start", "end", "a
 type NodeOf<T extends WorkflowNodeType> = Extract<WorkflowNode, { type: T }>;
 /** 表达式所在位置：某个节点上，或某个循环每轮结束时 */
 type Place = { at: "node"; node: WorkflowNode } | { at: "loopEnd"; loop: NodeOf<"loop"> };
+/** 循环节点上在每轮结束时求值的字段 */
+const LOOP_END_FIELDS: ReadonlySet<string> = new Set(["config.continueWhen", "config.result"]);
 type Report = (code: IssueCode, message: string, where?: Omit<ValidationIssue, "code" | "message">) => void;
 
 export function validateDefinition(raw: unknown, options: ValidateOptions): ValidationResult {
@@ -171,6 +173,34 @@ function resolveNode(model: Model, place: Place, loops: readonly NodeOf<"loop">[
     return { code: "not_upstream", message: from !== node ? `节点「${id}」不在上游，此时还没有结果` : place.at === "node" && place.node === node ? "不能引用自己的输出" : "循环体内不能引用所在循环的输出" };
   }
   return { type: cachedOutputType(model, node), mayNotRun: !(from ? graph.alwaysRunsBefore(id, from.id) : graph.alwaysRuns(id)) };
+}
+
+/** 编辑器变量选择器的一个候选。needsDefault：可能没有值，须包在 default() 里 */
+export type AvailableReference = { path: string; ownerId: string; kind: "node" | "loop"; type: ValueType; needsDefault: boolean };
+
+/** 对象字段最多展开的层数 */
+const MAX_REFERENCE_DEPTH = 4;
+
+/** 在节点的某个字段里能引用的全部变量，与校验用同一套规则。definition 须是已解析过的定义 */
+export function availableReferences(definition: WorkflowDefinition, nodeId: string, field: string, actions?: ActionCatalog): AvailableReference[] {
+  const model = buildModel(definition, actions, () => {});
+  const node = model.nodes.get(nodeId);
+  if (!node) return [];
+  const place: Place = node.type === "loop" && LOOP_END_FIELDS.has(field) ? { at: "loopEnd", loop: node } : { at: "node", node };
+  const loops = enclosingLoops(model, place);
+  const out: AvailableReference[] = [];
+  const expand = (owner: Pick<AvailableReference, "ownerId" | "kind">, path: string, type: ValueType, needsDefault: boolean, depth: number) => {
+    const optional = needsDefault || !!type.nullable;
+    // 节点本身是固定字段的对象时只列字段；类型未知的节点（如 OA 动作）才整个引用
+    if (depth > 0 || type.kind !== "object") out.push({ ...owner, path, type, needsDefault: optional });
+    if (type.kind === "object" && depth < MAX_REFERENCE_DEPTH) for (const [key, t] of type.fields) expand(owner, `${path}.${key}`, t, optional, depth + 1);
+  };
+  for (const loop of loops) expand({ ownerId: loop.id, kind: "loop" }, `loops.${loop.id}`, loopVariables(model, loop), false, 0);
+  for (const { id } of model.nodes.values()) {
+    const ref = resolveNode(model, place, loops, id);
+    if (!("code" in ref)) expand({ ownerId: id, kind: "node" }, `nodes.${id}`, ref.type, ref.mayNotRun, 0);
+  }
+  return out;
 }
 
 function cachedOutputType(model: Model, node: WorkflowNode): ValueType {

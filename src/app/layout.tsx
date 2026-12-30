@@ -5,6 +5,7 @@ import { WindowControls } from "@/components/desktop/window-controls";
 import { AppRuntime } from "@/components/mobile/app-runtime";
 import { AppUpdate } from "@/components/mobile/app-update";
 import { THEME_COLOR } from "@/lib/paper";
+import "./layers.css";
 import "./globals.css";
 
 export const metadata: Metadata = {

@@ -140,6 +140,8 @@ export type WorkflowDetail = Omit<WorkflowListItem, "version" | "lastRun" | "rol
   draft: WorkflowDefinition | null;
   /** 保存草稿时原样传回 */
   draftRevision: number;
+  /** 能否改草稿：角色与权限够用，且没有归档 */
+  canEdit: boolean;
 };
 
 /** 流程详情与草稿，须能看流程内容 */
@@ -151,7 +153,13 @@ export async function getWorkflow(client: DbClient, userId: string, workflowId: 
   });
   const parsed = parseDefinitionJson(row.draftJson);
   // view 只对成员放行，role 一定存在
-  return { ...summary(actor, row), role: role!, draft: parsed.ok ? parsed.definition : null, draftRevision: row.draftRevision };
+  return {
+    ...summary(actor, row),
+    role: role!,
+    draft: parsed.ok ? parsed.definition : null,
+    draftRevision: row.draftRevision,
+    canEdit: canOnWorkflow(actor, row, "edit") && !row.archivedAt,
+  };
 }
 
 const INITIAL_DRAFT: WorkflowDefinition = {

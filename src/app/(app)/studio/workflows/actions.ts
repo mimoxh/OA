@@ -10,6 +10,7 @@ import {
   createWorkflow,
   listWorkflowMembers,
   removeWorkflowMember,
+  saveWorkflowDraft,
   setWorkflowArchived,
   setWorkflowEnabled,
   setWorkflowMember,
@@ -43,6 +44,17 @@ export async function setWorkflowArchivedAction(input: z.input<typeof archivedSc
     const v = parseInput(archivedSchema, input);
     await setWorkflowArchived(db, user.id, v.workflowId, v.archived);
     revalidate();
+  });
+}
+
+const draftSchema = z.object({ workflowId: id, definition: z.unknown(), baseRevision: z.int().min(0) });
+/** 内容由 saveWorkflowDraft 校验；他人已保存过时返回 code: "draft_conflict" */
+export async function saveWorkflowDraftAction(input: z.input<typeof draftSchema>) {
+  return runAction("workflow:view", async (user) => {
+    const { workflowId, ...draft } = parseInput(draftSchema, input);
+    const saved = await saveWorkflowDraft(db, user.id, workflowId, draft);
+    revalidate();
+    return saved;
   });
 }
 

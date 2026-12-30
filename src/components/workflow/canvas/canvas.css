@@ -1,0 +1,111 @@
+/* @xyflow/react 的外观换成 OA 的变量。只随编辑器加载；库自带样式在 xyflow 层（src/app/layers.css），这里不分层，直接盖过 */
+.oa-wf {
+  --xy-background-color: var(--surface-panel-soft);
+  --xy-background-pattern-color: var(--line-strong);
+  --xy-edge-stroke: var(--ink-4);
+  --xy-edge-stroke-width: 1.5;
+  --xy-edge-stroke-selected: var(--ink-1);
+  --xy-connectionline-stroke: var(--ink-3);
+  --xy-connectionline-stroke-width: 1.5;
+  --xy-handle-background-color: var(--surface-panel);
+  --xy-handle-border-color: var(--ink-4);
+  --xy-selection-background-color: var(--surface-hover);
+  --xy-selection-border: 1px solid var(--line-strong);
+  --xy-minimap-background-color: var(--surface-panel);
+  --xy-minimap-mask-background-color: var(--surface-pressed);
+  --xy-minimap-node-background-color: var(--ink-4);
+  --xy-attribution-background-color: transparent;
+  font-family: var(--font-sans);
+}
+
+.oa-wf-node {
+  position: relative;
+  height: 100%;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface-panel);
+  box-shadow: var(--keycap-shadow);
+  color: var(--ink-1);
+  transition:
+    border-color var(--duration-instant) var(--ease-standard),
+    box-shadow var(--duration-instant) var(--ease-standard);
+}
+.oa-wf-node[data-kind="loop"] {
+  border-style: dashed;
+  border-radius: 14px;
+  background: var(--surface-hover);
+  box-shadow: none;
+}
+.react-flow__node:hover > .oa-wf-node {
+  border-color: var(--ink-4);
+}
+.react-flow__node.selected > .oa-wf-node {
+  border-color: var(--ink-2);
+  box-shadow: 0 0 0 3px var(--surface-pressed);
+}
+.oa-wf-node[data-invalid],
+.react-flow__node:hover > .oa-wf-node[data-invalid],
+.react-flow__node.selected > .oa-wf-node[data-invalid] {
+  border-color: var(--dot-red);
+}
+.react-flow__node:focus-visible > .oa-wf-node {
+  outline: 2px solid var(--ink-2);
+  outline-offset: 3px;
+}
+
+.oa-wf .react-flow__handle {
+  width: 11px;
+  height: 11px;
+  border-width: 1.5px;
+}
+/* 圆点小，扩大可以按住的范围 */
+.oa-wf .react-flow__handle::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+  border-radius: 50%;
+}
+.oa-wf .react-flow__handle.connectionindicator:hover,
+.oa-wf .react-flow__handle.connectingto,
+.oa-wf .react-flow__handle.connectingfrom {
+  border-color: var(--ink-1);
+  background: var(--ink-1);
+}
+
+.oa-wf .react-flow__edge.selected .react-flow__edge-path,
+.oa-wf .react-flow__edge:focus-visible .react-flow__edge-path {
+  stroke-width: 2.5;
+}
+.oa-wf .react-flow__edge.oa-wf-edge-invalid .react-flow__edge-path {
+  stroke: var(--dot-red);
+  stroke-dasharray: 5 4;
+}
+.oa-wf .react-flow__minimap {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.oa-wf .react-flow__attribution a {
+  color: var(--ink-4);
+}
+.oa-wf .react-flow__resize-control.handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  translate: -100% -100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .oa-wf-node {
+    transition: none;
+  }
+  .oa-wf .react-flow__edge.animated path,
+  .oa-wf .react-flow__connection .animated {
+    animation: none;
+  }
+}
