@@ -102,3 +102,15 @@ describe("镜像版本信息", () => {
     assert.match(out, /docker login ghcr\.io（需带 write:packages/);
   });
 });
+
+describe("容器默认时区：服务端按本地时间渲染页面、解析日程时间", () => {
+  it("镜像运行阶段默认东八区", () => {
+    const docker = read("Dockerfile");
+    assert.match(docker.slice(docker.indexOf("AS runner")), /^(ENV| {4})\s*TZ=Asia\/Shanghai\b/m);
+  });
+
+  it("compose 只给 oa 设默认值，可用 .env 里的 TZ 覆盖", () => {
+    assert.match(oa, /^ {6}TZ: "\$\{TZ:-Asia\/Shanghai\}"$/m);
+    assert.match(read("deploy/.env.example"), /^# TZ=Asia\/Shanghai$/m);
+  });
+});

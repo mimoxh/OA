@@ -38,7 +38,9 @@ FROM node:22-bookworm-slim AS runner
 
 WORKDIR /app
 
+# TZ：服务端渲染的时间、日程等不带时区的输入都按它解析；Node 自带 ICU 时区数据，不依赖系统 tzdata
 ENV NODE_ENV=production \
+    TZ=Asia/Shanghai \
     NEXT_TELEMETRY_DISABLED=1 \
     OA_PORT=3000 \
     OA_BIND=0.0.0.0 \

@@ -31,6 +31,8 @@ services:
     env_file:
       - ${OA_ENV_FILE:-.env}
     environment:
+      # 服务端时区，在 .env 设置 TZ 可覆盖
+      TZ: "${TZ:-Asia/Shanghai}"
       # 固定容器内部标准路径，与下方 volumes 一一对应
       OA_PORT: "3000"
       OA_BIND: "0.0.0.0"
