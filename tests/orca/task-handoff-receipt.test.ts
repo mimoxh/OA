@@ -1,5 +1,6 @@
 // Bridge 3.7.2 起规划 / 改稿 / 未绑定交付 / 会诊直接在 Orca 开话题，回执只带话题信息：
-// 任务显示「已转交 Orca（待你回复）」，不停在规划中、不记失败、不出现空拍板卡；话题标题与会话只有 Bot 的所有者和被授权人看得到。
+// 运行记为已转交，不停在规划中、不记失败、不出现空拍板卡；协同舱只留话题与入口，不写状态文案、不画流程条；
+// 话题标题与会话只有 Bot 的所有者和被授权人看得到。
 import "./setup-db";
 import {
   actorOf, addBotMember, assertNoLeak, botMarkers, createUser, deliverPlan, enableOrcaAndPms, grantAs, mustCreateTask, mustFail, mustSucceed, RealtimeCapture,
@@ -16,7 +17,6 @@ import { TaskOrcaCockpit } from "@/components/orca/task-orca-cockpit";
 import { db } from "@/lib/db";
 import { moveTaskToProject } from "@/lib/pms/service";
 import { ORCA_RUN_STATUS_META, type TaskOrcaRunDTO } from "@/lib/orca/types";
-import { orcaRunStepperState } from "@/lib/orca/v3/ui-shared";
 
 const HANDED_OFF_LABEL = "已转交 Orca（待你回复）";
 
@@ -92,7 +92,7 @@ async function assertTopicHidden(taskId: string, topic: { orcaSessionId: string;
 }
 
 describe("task.plan_requested 转交回执", () => {
-  it("显示「已转交 Orca（待你回复）」，没有失败、没有方案与拍板问题，所有者能打开话题", async () => {
+  it("运行记为已转交，没有失败、没有方案与拍板问题，所有者能打开话题", async () => {
     const id = await plannedTask("规划转交");
     const topic = await handOff(id, "task.plan_requested");
     const run = await runSeenBy(owner, id);
@@ -107,7 +107,6 @@ describe("task.plan_requested 转交回执", () => {
     assert.equal(run.handoff?.sessionId, run.planSessionId);
     assert.equal(run.handoff?.href, `/messages?orcaBot=${node.bots.mimo.id}&topic=${run.planSessionId}`);
     assert.equal(run.events.at(-1)?.title, `已转交 Orca 话题「${topic.topicTitle}」，请在 Orca 中继续沟通`);
-    assert.equal(orcaRunStepperState(run.status).find((s) => s.state === "current")?.key, "plan");
   });
 
   it("话题只给所有者和被授权人看；项目管理者、普通成员、超管只看到已转交", async () => {
@@ -267,28 +266,47 @@ describe("任务详情里的 Orca 区块", () => {
     return renderNode(createElement(TaskOrcaCockpit, { taskId: id, projectId: d.project?.id, initialRun: d.orcaRun ?? null, dispatchOptions: d.orcaDispatchOptions ?? null, orcaLinks: d.orcaLinks, canHandoffToBot: d.canOrcaHandoff }));
   }
 
-  it("已转交：显示状态、话题标题、打开话题与「再发一轮」；没有转圈、失败与拍板卡", async () => {
+  /** 已转交后不再出现的东西：状态文案与圆点、四步流程条、派单方式、执行详情、状态栏 */
+  function assertNoStatus(root: El, who: string) {
+    const text = textOf(root);
+    for (const gone of ["待你回复", "派单与摸底", "需求完善与拍板", "Worker", "PR 评审与合并回收", "执行详情", "执行失败"]) assert.ok(!text.includes(gone), `${who}：不应出现「${gone}」`);
+    for (const attr of ["data-orca-stepper", "data-orca-status-text", "data-orca-cockpit-mode", "data-orca-exec-details-toggle", "data-orca-approval-box"]) assert.equal(part(root, attr), undefined, `${who}：${attr}`);
+    assert.deepEqual(all(root, (e) => classesOf(e).some((c) => c === "animate-spin" || c.startsWith("bg-[var(--dot-"))), [], `${who}：没有转圈与状态圆点`);
+  }
+
+  it("已转交：只留标题、Bot、仓库、话题标题、打开话题与「再发一轮」，会诊与时间线还在", async () => {
     const id = await plannedTask("界面转交");
     const topic = await handOff(id, "task.plan_requested");
     const run = await runSeenBy(owner, id);
     const root = await cockpit(owner, id);
-    const text = textOf(root);
-    assert.ok(text.includes(HANDED_OFF_LABEL));
-    assert.ok(partText(root, "data-orca-handoff").includes(topic.topicTitle));
+    assertNoStatus(root, "所有者");
+    const header = partText(root, "data-orca-cockpit-header");
+    for (const kept of ["Orca 研发协同舱", node.bots.mimo.name, `${run.targetRepo.displayName}@${run.baseBranch}`]) assert.ok(header.includes(kept), kept);
+    assert.equal(partText(root, "data-orca-handoff").replace(/\s+/g, ""), `${topic.topicTitle}再发一轮打开话题`.replace(/\s+/g, ""));
+    assert.ok(part(root, "data-orca-consult-section"));
+    assert.ok(part(root, "data-orca-events-timeline"));
     assert.equal(part(root, "data-orca-handoff-open")?.attrs.href, run.handoff?.href);
     assert.equal(partText(root, "data-orca-retry-run").trim(), "再发一轮");
-    assert.deepEqual(all(root, (e) => classesOf(e).includes("animate-spin")), []);
-    assert.equal(part(root, "data-orca-approval-box"), undefined);
-    assert.ok(!text.includes("执行失败"));
   });
 
-  it("看不到 Bot 的管理者：只有已转交状态，没有话题、链接，也没有点了必失败的「再发一轮」", async () => {
+  it("没转交的运行照旧显示状态与四步流程条", async () => {
+    const root = await cockpit(owner, await plannedTask("还在排队"));
+    assert.ok(partText(root, "data-orca-cockpit-header").includes(ORCA_RUN_STATUS_META.QUEUED.label));
+    assert.ok(part(root, "data-orca-stepper"));
+    assert.ok(part(root, "data-orca-cockpit-mode"));
+  });
+
+  it("看不到 Bot 的人：没有话题、链接、Bot 名（占位名也没有），也没有空的状态圆点和点了必失败的「再发一轮」", async () => {
     const id = await plannedTask("界面隔离");
     const topic = await handOff(id, "task.plan_requested");
-    for (const viewer of [manager, superAdmin]) {
+    for (const viewer of [manager, member, superAdmin]) {
       const root = await cockpit(viewer, id);
-      assert.ok(textOf(root).includes(HANDED_OFF_LABEL));
+      assertNoStatus(root, viewer.name);
+      const header = partText(root, "data-orca-cockpit-header");
+      assert.ok(header.includes("Orca 研发协同舱"));
+      for (const hidden of ["Orca Bot", node.bots.mimo.name]) assert.ok(!header.includes(hidden), hidden);
       assert.ok(!textOf(root).includes(topic.topicTitle));
+      assert.equal(part(root, "data-orca-handoff"), undefined);
       assert.equal(part(root, "data-orca-handoff-open"), undefined);
       assert.equal(part(root, "data-orca-retry-run"), undefined);
     }
@@ -305,9 +323,20 @@ describe("任务详情里的 Orca 区块", () => {
 
     const { id: loose } = await mustCreateTask(owner, unbound.id, { title: "界面交付", assigneeId: node.bots.mimo.virtualUserId });
     const delivered = await handOff(loose, "task.deliver_requested");
-    const links = part(await cockpit(owner, loose), "data-orca-task-links");
-    assert.ok(links && textOf(links).includes(HANDED_OFF_LABEL));
-    assert.ok(textOf(links).includes(delivered.topicTitle));
+    const root = await cockpit(owner, loose);
+    assertNoStatus(root, "未绑定仓库");
+    const links = part(root, "data-orca-task-links");
+    assert.ok(links);
+    assert.equal(textOf(links).replace(/\s+/g, ""), `${node.bots.mimo.name}·话题『${delivered.topicTitle}』打开话题`.replace(/\s+/g, ""));
     assert.ok(part(links, "data-orca-task-link-open"));
+  });
+
+  it("未绑定仓库、没拿到会话 id：所有者看到 Bot 名，看不到 Bot 的人连空行都没有", async () => {
+    const { id } = await mustCreateTask(owner, unbound.id, { title: "无会话交付", assigneeId: node.bots.mimo.virtualUserId });
+    const cmd = await node.bridge.nextTaskCommand(id, "task.deliver_requested");
+    const res = await node.bridge.complete(cmd.id, { handedOff: true, orcaSessionId: null, topicTitle: "[OA] X-2 无会话 id", orcaBotId: node.bots.mimo.orcaBotId, session: null });
+    assert.equal(res.status, 200, res.text);
+    assert.equal(partText(await cockpit(owner, id), "data-orca-task-links").trim(), node.bots.mimo.name);
+    for (const viewer of [manager, member, superAdmin]) assert.equal(part(await cockpit(viewer, id), "data-orca-task-links"), undefined, viewer.name);
   });
 });

@@ -10,7 +10,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowUpRight, Bot, Send } from "lucide-react";
 import { replyTaskBotItemAction } from "@/app/(app)/orca/actions";
-import { ORCA_HANDED_OFF_TEXT, type OrcaMergeStrategy, type OrcaRunStatus, type ProjectOrcaDispatchOptionsDTO, type TaskOrcaRunDTO } from "@/lib/orca/types";
+import type { OrcaMergeStrategy, OrcaRunStatus, ProjectOrcaDispatchOptionsDTO, TaskOrcaRunDTO } from "@/lib/orca/types";
 import type { TaskOrcaLinkDTO } from "@/lib/orca/v3/task-links";
 import { ITEM_BUCKET_META } from "@/lib/orca/v3/ui-shared";
 import { subscribeRealtime } from "@/components/realtime/provider";
@@ -45,7 +45,7 @@ function TaskOrcaBotSection({
   taskCode,
   taskTitle,
   projectId,
-  orcaLinks,
+  orcaLinks: allLinks,
   canHandoffToBot,
   dispatchOptions,
   reloadRun,
@@ -67,6 +67,9 @@ function TaskOrcaBotSection({
   const [hadDispatchBots, setHadDispatchBots] = useState(hasDispatchBots);
   if (hasDispatchBots && !hadDispatchBots) setHadDispatchBots(true);
   const hasDispatchForm = shouldRenderDispatchForm(dispatchOptions, hadDispatchBots);
+
+  // 转交出去的话题只属于这只 Bot：看不到 Bot 也看不到话题的人，这一行没有内容，不留空壳
+  const orcaLinks = allLinks.filter((l) => !l.handedOff || l.botName || l.sessionTitle);
 
   if (orcaLinks.length === 0 && !canHandoffToBot && !hasDispatchForm) {
     return null;
@@ -116,12 +119,12 @@ function TaskOrcaBotSection({
                 data-orca-task-link-row={link.id}
               >
                 <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 text-ink-2">
-                  <Dot color={itemMeta ? (itemMeta.color as never) : link.handedOff ? "orange" : "blue"} />
-                  <span>{link.handedOff ? ORCA_HANDED_OFF_TEXT : "已交给"} {link.botName ?? "Orca Bot"}</span>
+                  {!link.handedOff && <Dot color={itemMeta ? (itemMeta.color as never) : "blue"} />}
+                  <span>{link.handedOff ? link.botName : `已交给 ${link.botName ?? "Orca Bot"}`}</span>
                   {link.sessionTitle && (
                     <span className={cn("text-ink-3", link.handedOff ? "min-w-0 break-words [overflow-wrap:anywhere]" : "max-w-[220px] truncate")}>· 话题『{link.sessionTitle}』</span>
                   )}
-                  {link.item && (
+                  {link.item && !link.handedOff && (
                     <span className="inline-flex items-center gap-1 text-ink-3">
                       {link.item.number != null && (
                         <span className="font-mono text-[11.5px] tabular-nums">· #{link.item.number}</span>

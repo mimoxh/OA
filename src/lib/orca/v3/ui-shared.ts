@@ -459,7 +459,6 @@ export function orcaRunStepperState(status: string): { key: string; label: strin
       case "QUEUED":
         return 0;
       case "PLANNING":
-      case "HANDED_OFF":
       case "AWAITING_APPROVAL":
         return 1;
       case "DEVELOPING":

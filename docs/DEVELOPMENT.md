@@ -214,9 +214,9 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 - 消息由 `composeTaskHandoffBody` 组装：标题 `[OA] <编号> <任务标题>`，正文以 `/grill-me ` 开头，末尾一行是任务编号、id 与链接。正文仍过 `sanitizeOrcaText`。
 - 幂等：同一条指令重领时，本机检查点或服务端检查点里已有话题就直接回执，不再开第二个。「再发一轮」是新指令，会开新话题。
 - 回执是 `{ handedOff, orcaSessionId, topicTitle, orcaBotId, session }`。`src/lib/orca/topic-handoff.ts` 判定回执：`handedOff` 为真或没有任何正文算转交；旧版 Bridge 带正文的回执照旧生成方案、评论或会诊报告。
-- 运行状态 `HANDED_OFF` 显示「已转交 Orca（待你回复）」，不算进行中：可以「再发一轮」、改派、移动项目；拖动任务状态不会自动再派单。话题信息存在运行的 `checkpointJson.handoff`，没有新增列。
+- 运行状态 `HANDED_OFF` 的协同舱只留标题、Bot、仓库、话题标题与「打开话题」「再发一轮」，不写状态、不画流程条。它不算进行中：可以「再发一轮」、改派、移动项目；拖动任务状态不会自动再派单。话题信息存在运行的 `checkpointJson.handoff`，没有新增列。
 - 会诊转交只记一条 `bot_consult` 事件，不改主流程状态；只为会诊建的运行（从没派过单）转为 `HANDED_OFF`。未绑定仓库的任务没有运行，话题经 `OrcaTaskLink` 关联。
-- 隐私：话题存成 Bot 的私有会话，不自动共享到项目。标题、会话 id 与链接只经 `visibleTopicHandoff` 给出，看不到这只 Bot 的人（含超管）只看到「已转交 Orca」。写任务动态、实时推送和通知时不要带话题标题。
+- 隐私：话题存成 Bot 的私有会话，不自动共享到项目。标题、会话 id 与链接只经 `visibleTopicHandoff` 给出，看不到这只 Bot 的人（含超管）在协同舱里只看到标题、仓库、会诊记录与审计时间线，不留占位 Bot 名和空圆点。写任务动态、实时推送和通知时不要带话题标题。
 
 ### 单聊里切换基座 / 模型 / 思考强度
 

@@ -1,6 +1,9 @@
 "use client";
 
-/** 研发协同舱顶部：实时工作实况头 + 四步进度步进条 + 阶段脉冲 + 快捷操作。 */
+/**
+ * 研发协同舱顶部：实时工作实况头 + 四步进度步进条 + 阶段脉冲 + 快捷操作。
+ * 已转交 Orca 后进展都在话题里，这里只留标题、Bot、仓库、话题标题与两个入口，不写状态、不画流程条。
+ */
 import { useEffect, useState } from "react";
 import {
   AlertCircle,
@@ -20,6 +23,7 @@ import {
 import { cancelOrcaRunAction, retryOrcaRunAction } from "@/app/(app)/orca/actions";
 import { ORCA_RUN_STATUS_META, type OrcaRunStatus } from "@/lib/orca/types";
 import { fmtDuration, orcaRunStepperState } from "@/lib/orca/v3/ui-shared";
+import { HIDDEN_VISIBLE_BOT_ID } from "@/lib/orca/visible-bot-shared";
 import { StatusBadge } from "@/components/ui/badge";
 import { Button, LinkButton } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";
@@ -56,6 +60,7 @@ export function CockpitHeader({ ctx }: { ctx: CockpitCtx }) {
   const [execOpen, setExecOpen] = useState(false);
   const exec = runData.execution;
   const steps = orcaRunStepperState(runData.status);
+  const handedOff = runData.status === "HANDED_OFF";
   const modeLabel = runData.workMode === "BOT_LED" ? "Bot 主导" : "直驱 Worker";
 
   return (
@@ -64,13 +69,19 @@ export function CockpitHeader({ ctx }: { ctx: CockpitCtx }) {
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           <Bot className="size-4 shrink-0 text-ink" />
           <span className="text-[14px] font-semibold text-ink">Orca 研发协同舱</span>
-          <StatusBadge map={ORCA_RUN_STATUS_META} value={runData.status} />
-          <span className="text-[11.5px] text-ink-3" data-orca-cockpit-mode>
-            {modeLabel}
-          </span>
-          <span className="inline-flex max-w-full items-center gap-1 rounded-[5px] border border-line bg-canvas px-1.5 py-0.5 text-[11.5px] text-ink-2">
-            {runData.assignedBot.name}
-          </span>
+          {!handedOff && (
+            <>
+              <StatusBadge map={ORCA_RUN_STATUS_META} value={runData.status} />
+              <span className="text-[11.5px] text-ink-3" data-orca-cockpit-mode>
+                {modeLabel}
+              </span>
+            </>
+          )}
+          {!(handedOff && runData.assignedBotId === HIDDEN_VISIBLE_BOT_ID) && (
+            <span className="inline-flex max-w-full items-center gap-1 rounded-[5px] border border-line bg-canvas px-1.5 py-0.5 text-[11.5px] text-ink-2">
+              {runData.assignedBot.name}
+            </span>
+          )}
           <span className="inline-flex min-w-0 max-w-full items-start gap-1 break-all font-mono text-[11.5px] text-ink-3 [overflow-wrap:anywhere]">
             <GitBranch className="mt-0.5 size-3 shrink-0 text-ink-4" />
             <span className="min-w-0 break-all [overflow-wrap:anywhere]">
@@ -80,13 +91,13 @@ export function CockpitHeader({ ctx }: { ctx: CockpitCtx }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {!runData.canApproveOrMerge && (
+          {!runData.canApproveOrMerge && !handedOff && (
             <span className="inline-flex items-center gap-1 text-[11.5px] text-ink-3" data-orca-readonly-lock>
               <Lock className="size-3" />
               仅项目管理员或任务创建人可操作
             </span>
           )}
-          {sessionLinks.length > 0 && !runData.handoff && (
+          {sessionLinks.length > 0 && !handedOff && (
             <Button size="xs" variant="default" onClick={() => setViewerSessionId(sessionLinks[0].id)} data-orca-view-session>
               <MessageSquareText className="size-3" />
               查看完整会话记录
@@ -132,7 +143,7 @@ export function CockpitHeader({ ctx }: { ctx: CockpitCtx }) {
       </div>
 
       {/* 执行详情（宿主机 / 工作区 / 分支 / 基座默认折叠） */}
-      {exec && (
+      {exec && !handedOff && (
         <div className="mt-2">
           <button
             type="button"
@@ -178,40 +189,34 @@ export function CockpitHeader({ ctx }: { ctx: CockpitCtx }) {
       )}
 
       {/* 四步进度步进条 */}
-      <div className="mt-3 grid grid-cols-2 gap-1.5 sm:grid-cols-4" data-orca-stepper>
-        {steps.map((st) => (
-          <div
-            key={st.key}
-            className={cn(
-              "flex items-center gap-1.5 rounded-[6px] border px-2 py-1 text-[11.5px] transition-colors duration-instant",
-              st.state === "done" && "border-line bg-canvas text-ink",
-              st.state === "current" && "border-brand bg-canvas font-medium text-ink",
-              st.state === "todo" && "border-transparent bg-transparent text-ink-4",
-            )}
-          >
-            <span
+      {!handedOff && (
+        <div className="mt-3 grid grid-cols-2 gap-1.5 sm:grid-cols-4" data-orca-stepper>
+          {steps.map((st) => (
+            <div
+              key={st.key}
               className={cn(
-                "inline-block size-[7px] shrink-0 rounded-full",
-                st.state === "done" ? "bg-[var(--dot-teal)]" : st.state === "current" ? "bg-[var(--dot-violet)]" : "bg-[var(--dot-gray)]",
+                "flex items-center gap-1.5 rounded-[6px] border px-2 py-1 text-[11.5px] transition-colors duration-instant",
+                st.state === "done" && "border-line bg-canvas text-ink",
+                st.state === "current" && "border-brand bg-canvas font-medium text-ink",
+                st.state === "todo" && "border-transparent bg-transparent text-ink-4",
               )}
-            />
-            <span className="truncate">{st.label}</span>
-          </div>
-        ))}
-      </div>
+            >
+              <span
+                className={cn(
+                  "inline-block size-[7px] shrink-0 rounded-full",
+                  st.state === "done" ? "bg-[var(--dot-teal)]" : st.state === "current" ? "bg-[var(--dot-violet)]" : "bg-[var(--dot-gray)]",
+                )}
+              />
+              <span className="truncate">{st.label}</span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* 已转交 Orca：话题标题、打开话题、再发一轮（只有看得到这只 Bot 的人有 handoff） */}
       {runData.handoff && (
         <div className="mt-3 flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2.5 border-t border-line pt-3" data-orca-handoff>
-          <div className="min-w-0 flex-1 basis-[240px]">
-            <div className="break-words text-[13.5px] font-medium text-ink [overflow-wrap:anywhere]">{runData.handoff.topicTitle || "Orca 话题"}</div>
-            <div className="mt-0.5 text-[12px] text-ink-3">
-              方案和要你决定的事都在这个 Orca 话题里继续
-              {runData.statusUpdatedAt && (
-                <span className="ml-2 inline-block font-mono text-[11px] tabular-nums text-ink-4" suppressHydrationWarning>{fmtShort(runData.statusUpdatedAt)}</span>
-              )}
-            </div>
-          </div>
+          <div className="min-w-0 flex-1 basis-[240px] break-words text-[13.5px] font-medium text-ink [overflow-wrap:anywhere]">{runData.handoff.topicTitle || "Orca 话题"}</div>
           <div className="flex flex-wrap items-center gap-1.5">
             {runData.canApproveOrMerge && (
               <Button
@@ -238,7 +243,7 @@ export function CockpitHeader({ ctx }: { ctx: CockpitCtx }) {
       )}
 
       {/* 实时阶段进度脉冲栏 */}
-      {runData.statusText && !runData.handoff && (
+      {runData.statusText && !handedOff && (
         <div className="mt-2.5 flex min-w-0 items-center gap-2 text-[12.5px] text-ink-2" data-orca-status-text>
           {isRunningStatus(runData.status) ? (
             <Loader2 className="size-3.5 shrink-0 animate-spin text-[var(--dot-violet)]" />
