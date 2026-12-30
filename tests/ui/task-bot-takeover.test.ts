@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { describeTakeoverOutcome } from "@/lib/orca/task-takeover-shared";
 
 const read = (p: string) => readFileSync(p, "utf8");
 const files = ["src/components/pms/task-dialog.tsx", "src/components/pms/task-center.tsx", "src/components/im/quick-task-dialog.tsx"];
@@ -30,5 +31,14 @@ describe("task-bot-takeover UI 接缝", () => {
     assert.match(src, /orcaTakeover/);
     assert.match(src, /describeTakeoverOutcome/);
     assert.match(src, /toastTakeover/);
+  });
+
+  it("任务多维表格新建与更新行后同样提示接管结果；没有同机检出按警告提示", () => {
+    const src = read("src/components/base/base-workspace.tsx");
+    assert.match(src, /toastTakeover\(orcaTakeover, "create"\)/);
+    assert.match(src, /toastTakeover\(orcaTakeover, "update"\)/);
+    const { tone, message } = describeTakeoverOutcome([{ status: "skipped", reason: "bot_host_no_checkout", hint: "原因说明" }], { context: "update" });
+    assert.equal(tone, "warning");
+    assert.match(message, /原因说明/);
   });
 });

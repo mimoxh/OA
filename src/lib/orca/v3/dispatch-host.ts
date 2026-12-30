@@ -147,7 +147,15 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
   baseBranch: string;
   /** 离线排队（v5 #9 自动接手）：只因主机离线而不可用的检出照常选中，指令排队待节点上线 */
   allowOffline?: boolean;
+  /**
+   * Bot 规划接手：规划由 Bot 本人在自己的机器上完成，检出必须与它同机。没有同机检出、绑定固定在别的主机或同机检出不具备
+   * 配置的 push 远端时抛 409 bot_host_no_checkout，绝不改派到不拥有该 Bot 的机器；同机检出只是离线时照常排队
+   */
+  requireBotHost?: { instanceId: string | null; legacyHostId: string };
 }): Promise<ResolvedDispatchHost> {
+  const botHostError = () => new OrcaPluginError(409, "bot_host_no_checkout", "Bot 所在机器暂无该仓库的可用检出，未派发到其他机器");
+  const onBotHost = (instanceId: string | null, legacyHostId: string | null) =>
+    !input.requireBotHost || (input.requireBotHost.instanceId && instanceId ? instanceId === input.requireBotHost.instanceId : legacyHostId === input.requireBotHost.legacyHostId);
   if (input.binding.hostPolicy === "PINNED" && !input.binding.defaultHostSetupId && !input.requestedHostSetupId) {
     throw new OrcaPluginError(409, "pinned_setup_not_ready", "项目为固定宿主机策略但未配置默认主机检出，已拒绝静默改派");
   }
@@ -185,6 +193,7 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
     // 纯 v2/未升级数据仍走兼容路径：没有 v3 Setup 时回退到 legacy repo/node 路由。
     const legacy = await client.orcaRepo.findUnique({ where: { id: input.legacyRepoId } });
     if (!legacy) throw new OrcaPluginError(409, "host_unmanaged", "绑定项目没有可寻址的 Orca Setup");
+    if (!onBotHost(null, legacy.hostId)) throw botHostError();
     const fallbackSetup = {
       id: null, orcaRepoId: legacy.orcaRepoId, legacyRepoId: legacy.id, projectId: null,
       instanceId: null, displayName: legacy.displayName, pushRemoteName: input.binding.pushRemoteName ?? null,
@@ -222,7 +231,7 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
     aheadScore.set(setups[i].id, score);
   }
 
-  const candidates = setups.map((s) => {
+  const allCandidates = setups.map((s) => {
     const node = s.instance.nodeId ? nodeById.get(s.instance.nodeId) : null;
     return {
       setupId: s.id,
@@ -239,6 +248,9 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
     };
   });
   const pinned = input.requestedHostSetupId ?? (input.binding.hostPolicy === "PINNED" ? input.binding.defaultHostSetupId : null);
+  const botHostSetupIds = new Set(setups.filter((s) => onBotHost(s.instanceId, s.instance.legacyHostId)).map((s) => s.id));
+  if (!botHostSetupIds.size || (pinned && !botHostSetupIds.has(pinned))) throw botHostError();
+  const candidates = allCandidates.filter((c) => botHostSetupIds.has(c.setupId));
   // 未固定/未指定宿主机且明确配置了 push 远端：只在具备该安全远端的就绪检出中选机，
   // 与保存口径（任一检出具备即可）自洽；没有任何就绪检出具备时保持原选机并按契约报 push_remote_forbidden
   const explicitPush = input.requestedPushRemoteName ?? input.binding.pushRemoteName ?? null;
@@ -255,9 +267,9 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
     if (e instanceof HostSelectionError) throw new OrcaPluginError(409, e.code, e.message);
     throw e;
   }
-  if (selectable !== candidates) {
+  if (selectable.length !== allCandidates.length) {
     const kept = new Set(selection.candidates.map((c) => c.setupId));
-    selection = { ...selection, candidates: [...selection.candidates, ...candidates.filter((c) => !kept.has(c.setupId)).map(evaluateHostSetupCandidate)] };
+    selection = { ...selection, candidates: [...selection.candidates, ...allCandidates.filter((c) => !kept.has(c.setupId)).map(evaluateHostSetupCandidate)] };
   }
   if (input.requestedHostSetupId && selection.selected.setupId !== input.requestedHostSetupId) {
     throw new OrcaPluginError(409, "host_setup_not_ready", "指定宿主机当前不可用，已拒绝静默改派");
@@ -274,6 +286,7 @@ export async function resolveDispatchHostSetup(client: DbClient, input: {
     const remote = remotes.find((r) => r.name === requestedPush);
     const key = remote?.url ? canonicalRemoteKey(remote.url) : null;
     if (!remote || requestedPush === "upstream" || (setup.forkOfKey && key === setup.forkOfKey)) {
+      if (input.requireBotHost) throw botHostError();
       throw new OrcaPluginError(400, "push_remote_forbidden", "指定 push 远端不存在、指向上游或不是该 Setup 的安全 fork 远端");
     }
     pushRemoteName = requestedPush;

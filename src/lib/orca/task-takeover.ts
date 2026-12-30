@@ -23,7 +23,7 @@ export type OrcaTakeoverOutcome = {
   botId: string;
   role: "assignee" | "collaborator";
   status: "dispatched" | "already_active" | "skipped" | "denied";
-  reason?: "run_active" | "stale" | "no_ready_host" | "project_not_bound" | "bot_unavailable" | "forbidden" | "error";
+  reason?: "run_active" | "stale" | "no_ready_host" | "bot_host_no_checkout" | "project_not_bound" | "bot_unavailable" | "forbidden" | "error";
   hint?: string;
   runId?: string;
   commandId?: string | null;
@@ -59,16 +59,19 @@ const REASON_HINT: Record<string, string> = {
   run_active: "该任务已有进行中的 Orca 研发流程，未重复派单",
   stale: "任务负责人或协作人已在接手前变更，Bot 未接手",
   no_ready_host: "项目暂无就绪的 Orca 主机检出，Bot 尚未自动接手；主机恢复后可在任务的 Orca 面板手动派发",
+  bot_host_no_checkout: "Bot 所在机器暂无该仓库的可用检出（未检出、项目固定在其他主机，或推送远端不匹配），未派发",
   project_not_bound: "项目尚未绑定 Orca 代码仓库，Bot 尚未自动接手；请先在项目「代码与 Orca」中绑定仓库",
   bot_unavailable: "该 Bot 当前不可用于本项目，未自动接手",
   forbidden: "当前账号无权驱动该 Bot 接手任务",
   error: "自动接手遇到未知错误，可在任务的 Orca 面板手动派发",
 };
 const LEAD_BOT_OFFLINE_HINT = "主责 Bot 所在主机已失管或节点已停用，Bot 尚未自动接手；恢复后可在任务的 Orca 面板手动派发";
+const UNBOUND_HOST_HINT = "Bot 所在主机已失管或同步节点已停用，Bot 尚未自动接手；恢复后请重新指派该 Bot";
 const REASON_LABEL: Record<string, string> = {
   run_active: "已有进行中流程",
   stale: "接手信息已过期",
   no_ready_host: "无就绪主机",
+  bot_host_no_checkout: "Bot 所在机器暂无该仓库可用检出",
   project_not_bound: "项目未绑定仓库",
   bot_unavailable: "Bot 不可用",
   forbidden: "权限不足",
@@ -108,24 +111,29 @@ function unboundOutcome(t: TaskBotTransition, res: UnboundDeliveryResult): OrcaT
   return { ...base, status: "denied", reason: "forbidden", hint: REASON_HINT.forbidden };
 }
 
+/** 两条留痕：操作审计带 Bot 名（无权查看者整条不可见）；任务动态同项目成员都能看到，只写原因，不含 Bot 名称与 id */
 async function writeTakeoverSkippedAudit(client: DbClient, user: OrcaActor, t: TaskBotTransition, outcome: OrcaTakeoverOutcome): Promise<void> {
   const bot = await client.orcaBot.findUnique({ where: { id: t.botId }, select: { name: true } });
+  const label = REASON_LABEL[outcome.reason ?? "error"];
   await audit(client, {
     entityType: "orca_task_run",
     entityId: t.taskId,
     action: "takeover_skipped",
-    detail: `Bot「${bot?.name ?? "未知"}」未自动接手任务：${REASON_LABEL[outcome.reason ?? "error"]}`,
+    detail: `Bot「${bot?.name ?? "未知"}」未自动接手任务：${label}`,
     userId: user.id,
   });
+  await audit(client, { entityType: "task", entityId: t.taskId, action: "updated", detail: `自动接手未启动：${label}`, userId: user.id });
 }
 
-function mapDispatchError(t: TaskBotTransition, err: unknown): OrcaTakeoverOutcome | null {
+function mapDispatchError(t: TaskBotTransition, err: unknown, unbound = false): OrcaTakeoverOutcome | null {
   const base = takeoverBase(t);
   if (err instanceof OrcaPluginError) {
     if (err.code === "takeover_stale") return { ...base, status: "skipped", reason: "stale", hint: REASON_HINT.stale };
     if (RUN_ACTIVE_CODES.has(err.code)) return { ...base, status: "already_active", reason: "run_active", hint: REASON_HINT.run_active };
+    if (err.code === "bot_host_no_checkout") return { ...base, status: "skipped", reason: "bot_host_no_checkout", hint: REASON_HINT.bot_host_no_checkout };
     if (NO_READY_HOST_CODES.has(err.code)) {
-      return { ...base, status: "skipped", reason: "no_ready_host", hint: err.code === "lead_bot_host_offline" ? LEAD_BOT_OFFLINE_HINT : REASON_HINT.no_ready_host };
+      const hint = unbound ? UNBOUND_HOST_HINT : err.code === "lead_bot_host_offline" ? LEAD_BOT_OFFLINE_HINT : REASON_HINT.no_ready_host;
+      return { ...base, status: "skipped", reason: "no_ready_host", hint };
     }
     if (PROJECT_NOT_BOUND_CODES.has(err.code)) return { ...base, status: "skipped", reason: "project_not_bound", hint: REASON_HINT.project_not_bound };
     if (BOT_UNAVAILABLE_CODES.has(err.code)) return { ...base, status: "skipped", reason: "bot_unavailable", hint: REASON_HINT.bot_unavailable };
@@ -151,13 +159,16 @@ export async function takeoverTaskByOrcaBot(
   if (existing && PROTECTED_RUN_STATUSES.has(normalizeRunStatus(existing.status))) {
     return { ...base, status: "already_active", reason: "run_active", hint: REASON_HINT.run_active };
   }
-  // v5 #8：项目没绑 Orca 仓库时 Bot 照常接手，以评论交付方案与成果
-  const task = await db.task.findUnique({ where: { id: t.taskId }, select: { projectId: true } });
-  if (await isProjectUnbound(db, task?.projectId)) {
-    return finish(unboundOutcome(t, await runSqliteImmediateTx(db, (tx) => dispatchUnboundDelivery(tx, user, t, { wakeFetch: opts.wakeFetch }))));
-  }
-
+  // 任务写入此时已提交：两条接手路径的任何失败都只映射为结果，绝不抛给调用方
+  let unbound = false;
   try {
+    // v5 #8：项目没绑 Orca 仓库时 Bot 照常接手，以评论交付方案与成果
+    const task = await db.task.findUnique({ where: { id: t.taskId }, select: { projectId: true } });
+    unbound = await isProjectUnbound(db, task?.projectId);
+    if (unbound) {
+      const delivered = await runSqliteImmediateTx(db, (tx) => dispatchUnboundDelivery(tx, user, t, { wakeFetch: opts.wakeFetch }));
+      return await finish(unboundOutcome(t, delivered));
+    }
     const res = await dispatchTaskToOrca(
       db,
       user,
@@ -172,7 +183,7 @@ export async function takeoverTaskByOrcaBot(
       const mounted = task?.projectId ? await db.projectOrcaBot.count({ where: { projectId: task.projectId, botId: t.botId } }) : 0;
       if (mounted > 0) return finish({ ...base, status: "denied", reason: "forbidden", hint: REASON_HINT.forbidden });
     }
-    const mapped = mapDispatchError(t, err);
+    const mapped = mapDispatchError(t, err, unbound);
     if (mapped) return finish(mapped);
     console.error("[orca-takeover] 自动接手失败（已脱敏）", err instanceof Error ? err.constructor.name : "unknown");
     return finish({ ...base, status: "skipped", reason: "error", hint: REASON_HINT.error });
@@ -229,12 +240,13 @@ async function dispatchCreateTransition(
 ): Promise<OrcaTakeoverOutcome> {
   const custom = t.role === "assignee" ? dispatchConfig : undefined;
   const task = await tx.task.findUnique({ where: { id: t.taskId }, select: { projectId: true } });
-  if (await isProjectUnbound(tx, task?.projectId)) {
-    const outcome = unboundOutcome(t, await dispatchUnboundDelivery(tx, user, t, opts));
-    if (outcome.status === "denied") throw new OrcaPluginError(403, "forbidden", REASON_HINT.forbidden);
-    return outcome;
-  }
+  const unbound = await isProjectUnbound(tx, task?.projectId);
   try {
+    if (unbound) {
+      const outcome = unboundOutcome(t, await dispatchUnboundDelivery(tx, user, t, opts));
+      if (outcome.status === "denied") throw new OrcaPluginError(403, "forbidden", REASON_HINT.forbidden);
+      return outcome;
+    }
     const res = await dispatchTaskToOrca(
       tx,
       user,
@@ -254,17 +266,18 @@ async function dispatchCreateTransition(
     );
     return dispatchedOutcome(t, res);
   } catch (err) {
-    const mapped = mapDispatchError(t, err);
+    const mapped = mapDispatchError(t, err, unbound);
     if (!mapped) throw err;
-    if (mapped.status === "skipped" && mapped.reason === "no_ready_host") await writeTakeoverSkippedAudit(tx, user, t, mapped);
-    if (mapped.status === "already_active" || (mapped.status === "skipped" && ["stale", "no_ready_host"].includes(mapped.reason ?? ""))) return mapped;
+    const hostSkipped = mapped.status === "skipped" && (mapped.reason === "no_ready_host" || mapped.reason === "bot_host_no_checkout");
+    if (hostSkipped) await writeTakeoverSkippedAudit(tx, user, t, mapped);
+    if (hostSkipped || mapped.status === "already_active" || mapped.reason === "stale") return mapped;
     throw err;
   }
 }
 
 /**
  * 原子创建 + Bot 接管：任务、TaskOrcaRun、首轮指令在同一事务内提交。
- * 无就绪主机是环境性跳过（任务照常创建）；权限 / 绑定 / 未知错误一律回滚整个创建，拒绝审计经外层延期存储保留。
+ * 无就绪主机、Bot 所在机器没有可用检出是环境性跳过（任务照常创建）；权限 / 绑定 / 未知错误一律回滚整个创建，拒绝审计经外层延期存储保留。
  */
 export async function runTaskCreateWithOrcaTakeover<T>(
   db: DbClient,

@@ -8,8 +8,8 @@ export async function PATCH(req: Request, ctx: RouteContext<"/api/base/[app]/[ta
   try {
     const { app, table, rowId } = await ctx.params;
     const body = await jsonBody(req);
-    const row = await updateRow(g.ctx, decodeURIComponent(app), decodeURIComponent(table), decodeURIComponent(rowId), body as unknown as RowPatch);
-    return jsonNoStore({ row });
+    const { orcaTakeover, ...row } = await updateRow(g.ctx, decodeURIComponent(app), decodeURIComponent(table), decodeURIComponent(rowId), body as unknown as RowPatch);
+    return jsonNoStore({ row, ...(orcaTakeover ? { orcaTakeover } : {}) });
   } catch (e) {
     return handleBaseError(e);
   }

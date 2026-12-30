@@ -29,6 +29,7 @@ import type { ActionMenuItem } from "@/components/ui/action-menu";
 import { cn } from "@/lib/utils";
 import { checkSystemFieldLocks, makeId } from "@/lib/base/core/fields";
 import { resolveViews } from "@/lib/base/core/view-prefs";
+import { describeTakeoverOutcome, type TakeoverContext } from "@/lib/orca/task-takeover-shared";
 import {
   VIEW_TYPE_LABEL,
   flatFilters,
@@ -39,6 +40,7 @@ import {
 import type {
   FieldDefinition,
   RowDTO,
+  RowWriteDTO,
   ViewDefinition,
   ViewType,
 } from "@/lib/base/core/types";
@@ -577,13 +579,21 @@ export function BaseWorkspace({
   };
 
   // ── 行操作 ──
+  // 任务行新增 Orca Bot 负责人 / 协作人：逐个提示接手或未接手的原因（与任务抽屉同一套文案）
+  const toastTakeover = (outcomes: RowWriteDTO["orcaTakeover"], context: TakeoverContext) => {
+    for (const o of outcomes ?? []) {
+      const { tone, message } = describeTakeoverOutcome([o], { context });
+      toast[tone](message);
+    }
+  };
   const handleCreateRow = async (
     initialProps?: Record<string, PropertyValue | null>,
     afterRowId?: string,
   ) => {
     if (!table || !canWrite) return;
     try {
-      const created = await client.createRow({ title: "", properties: { ...newRowProperties, ...initialProps } });
+      const { orcaTakeover, ...created } = await client.createRow({ title: "", properties: { ...newRowProperties, ...initialProps } });
+      toastTakeover(orcaTakeover, "create");
       if (
         afterRowId &&
         activeView &&
@@ -611,7 +621,8 @@ export function BaseWorkspace({
   ) => {
     if (!table || !canWrite) return;
     try {
-      const updated = await client.updateRow(rowId, patch);
+      const { orcaTakeover, ...updated } = await client.updateRow(rowId, patch);
+      toastTakeover(orcaTakeover, "update");
       data.applyUpdatedRow(updated);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "更新记录失败");
