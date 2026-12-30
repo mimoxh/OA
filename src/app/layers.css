@@ -1,0 +1,2 @@
+/* 层叠顺序：须先于其他样式引入（src/app/layout.tsx）。@xyflow/react 的样式都在 xyflow 层，排在 utilities 之前，工具类才能盖住它 */
+@layer properties, theme, base, xyflow, components, utilities;

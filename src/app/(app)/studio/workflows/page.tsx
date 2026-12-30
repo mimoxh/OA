@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Workflow } from "lucide-react";
 import { UserChip } from "@/components/ui/avatar";
 import { StatusBadge } from "@/components/ui/badge";
@@ -67,7 +68,15 @@ export default async function WorkflowsPage({ searchParams }: PageProps<"/studio
               {list.items.map((w) => (
                 <MobileCard
                   key={w.id}
-                  title={w.name}
+                  title={
+                    w.can.view ? (
+                      <Link href={`/studio/workflows/${w.id}`} className="block">
+                        {w.name}
+                      </Link>
+                    ) : (
+                      w.name
+                    )
+                  }
                   badge={<StatusBadge map={WORKFLOW_STATUS} value={w.status} />}
                   subtitle={w.description}
                   meta={
@@ -104,9 +113,15 @@ export default async function WorkflowsPage({ searchParams }: PageProps<"/studio
                 {list.items.map((w) => (
                   <TR key={w.id} data-workflow={w.id}>
                     <TD className="w-full max-w-0 min-w-52">
-                      <div className="truncate font-medium text-ink" title={w.name}>
-                        {w.name}
-                      </div>
+                      {w.can.view ? (
+                        <Link href={`/studio/workflows/${w.id}`} className="block truncate font-medium text-ink hover:underline" title={w.name}>
+                          {w.name}
+                        </Link>
+                      ) : (
+                        <div className="truncate font-medium text-ink" title={w.name}>
+                          {w.name}
+                        </div>
+                      )}
                       {w.description && (
                         <div className="mt-0.5 truncate text-[12.5px] text-ink-3" title={w.description}>
                           {w.description}

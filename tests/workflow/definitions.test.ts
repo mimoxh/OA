@@ -263,6 +263,13 @@ describe("新建、启停与归档", () => {
 });
 
 describe("成员", () => {
+  it("canEdit：编辑者可以改草稿，查看者不行，归档后谁都不行", async () => {
+    const canEdit = async (userId: string) => (await getWorkflow(db, userId, WF)).canEdit;
+    assert.deepEqual([await canEdit("owner"), await canEdit("editor"), await canEdit("viewer")], [true, true, false]);
+    await setWorkflowArchived(db, "owner", WF, true);
+    assert.deepEqual([await canEdit("owner"), await canEdit("editor")], [false, false]);
+  });
+
   it("添加、改角色、移除立即影响访问，并留痕", async () => {
     assert.equal(await code(() => getWorkflow(db, "outsider", WF)), "not_found");
     await setWorkflowMember(db, "owner", WF, { userId: "outsider", role: "VIEWER" });
