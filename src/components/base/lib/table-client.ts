@@ -22,6 +22,7 @@ import {
   type RowInput,
   type RowPage,
   type RowPatch,
+  type RowWriteDTO,
   type TableClient,
   type TablePayload,
   type TableRef,
@@ -418,6 +419,12 @@ function viewBody(view: ViewDefinition, scope: ViewScope): Raw {
   return body;
 }
 
+/** 行写入响应 { row, orcaTakeover? } → 行，自动接手结果并在行上交给调用方提示 */
+function rowWrite(json: Raw): RowWriteDTO {
+  const row = json.row as RowDTO;
+  return Array.isArray(json.orcaTakeover) ? { ...row, orcaTakeover: json.orcaTakeover as RowWriteDTO["orcaTakeover"] } : row;
+}
+
 export function createBaseTableClient(
   appKey: string,
   tableKey: string,
@@ -486,14 +493,12 @@ export function createBaseTableClient(
       return Array.isArray(json.rows) ? (json.rows as RowDTO[]) : [];
     },
 
-    async createRow(input: RowInput): Promise<RowDTO> {
-      const json = await send("POST", urls.rows, hasScope ? { ...input, scope: fixedScope } : input, "新建记录失败");
-      return json.row as RowDTO;
+    async createRow(input: RowInput): Promise<RowWriteDTO> {
+      return rowWrite(await send("POST", urls.rows, hasScope ? { ...input, scope: fixedScope } : input, "新建记录失败"));
     },
 
-    async updateRow(rowId, patch): Promise<RowDTO> {
-      const json = await send("PATCH", urls.row(rowId), patch, "更新记录失败");
-      return json.row as RowDTO;
+    async updateRow(rowId, patch): Promise<RowWriteDTO> {
+      return rowWrite(await send("PATCH", urls.row(rowId), patch, "更新记录失败"));
     },
 
     async removeRows(rowIds) {

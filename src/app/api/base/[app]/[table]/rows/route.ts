@@ -9,8 +9,8 @@ export async function POST(req: Request, ctx: RouteContext<"/api/base/[app]/[tab
   try {
     const { app, table } = await ctx.params;
     const { scope, ...input } = await jsonBody(req);
-    const row = await createRow(g.ctx, decodeURIComponent(app), decodeURIComponent(table), input as unknown as RowInput, sanitizeScope(scope));
-    return jsonNoStore({ row }, 201);
+    const { orcaTakeover, ...row } = await createRow(g.ctx, decodeURIComponent(app), decodeURIComponent(table), input as unknown as RowInput, sanitizeScope(scope));
+    return jsonNoStore({ row, ...(orcaTakeover ? { orcaTakeover } : {}) }, 201);
   } catch (e) {
     return handleBaseError(e);
   }

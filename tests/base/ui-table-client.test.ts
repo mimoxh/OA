@@ -274,6 +274,15 @@ describe("createBaseTableClient", () => {
     assert.equal(calls.length, 4, "空 id 列表不发请求");
   });
 
+  it("行写入响应带 orcaTakeover 时随行交给调用方", async () => {
+    const row = { id: "t1", title: "任务" };
+    const orcaTakeover = [{ status: "skipped", reason: "bot_host_no_checkout" }];
+    const { fetch } = makeFetch(() => ({ status: 200, body: { row, orcaTakeover } }));
+    const client = createBaseTableClient("pms", "task", {}, { fetch });
+    assert.deepEqual(await client.createRow({ title: "任务" }), { ...row, orcaTakeover });
+    assert.deepEqual(await client.updateRow("t1", { title: "任务" }), { ...row, orcaTakeover });
+  });
+
   it("视图：新视图 POST（id 由服务端分配），已下发的视图 PUT 带 id，删除走 DELETE ?id=；请求体不带 id / ownerId / sortOrder / preset", async () => {
     let seq = 0;
     const { calls, fetch } = makeFetch((call) => {

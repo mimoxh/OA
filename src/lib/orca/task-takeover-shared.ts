@@ -61,7 +61,7 @@ export function describeTakeoverOutcome(
     return { tone: "success", message: first.hostOffline ? `${prefix}，Orca Bot 已排队，主机上线后开始规划` : `${prefix}，${who} 已接手，已排入规划队列，等待 Bridge 认领` };
   }
   if (first.status === "already_active") return { tone: "info", message: `${prefix}，该任务已有进行中的 Orca 研发流程` };
-  if (first.status === "skipped" && first.reason === "no_ready_host") {
+  if (first.status === "skipped" && (first.reason === "no_ready_host" || first.reason === "bot_host_no_checkout")) {
     // 服务端 hint 区分检出主机不可用与 BOT_LED 主责 Bot 主机离线
     return { tone: "warning", message: `${prefix}，${first.hint ?? "项目暂无就绪的 Orca 主机，Bot 暂未自动接手；可在任务的 Orca 面板一键重试派发"}` };
   }

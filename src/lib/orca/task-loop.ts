@@ -753,7 +753,7 @@ export async function dispatchTaskToOrca(
   client: DbClient,
   user: OrcaActor,
   rawInput: DispatchTaskToOrcaInput,
-  opts: { wakeFetch?: typeof fetch; beforeCommit?: () => Promise<void>; deferWake?: (wake: () => Promise<boolean>) => void; takeoverRole?: "assignee" | "collaborator"; takeoverExpect?: TakeoverExpect } = {},
+  opts: { wakeFetch?: typeof fetch; beforeCommit?: () => Promise<void>; deferWake?: (wake: () => Promise<boolean>) => void; takeoverRole?: "assignee" | "collaborator"; takeoverExpect?: TakeoverExpect; requireBotHost?: boolean } = {},
 ): Promise<{
   runId: string;
   commandId: string | null;
@@ -878,6 +878,10 @@ export async function dispatchTaskToOrca(
   }
   const bot = workMode === "BOT_LED" && leadBot ? leadBot : chosenProjectBot.bot;
   if (opts.takeoverExpect) await assertTakeoverExpectCurrent(client, task.id, chosenProjectBot.botId, opts.takeoverExpect);
+  // 自动接手的首轮规划交给 Bot 本人，指令按检出所在机器投递，所以检出必须与 Bot 同机；手动派单、直接开发与 BOT_LED 保持原选机规则
+  const requireBotHost = (!!takeoverRole || opts.requireBotHost) && executionMode === "PLAN_FIRST" && workMode !== "BOT_LED"
+    ? { instanceId: bot.instanceId, legacyHostId: bot.host.id }
+    : undefined;
   await resolveDispatchHostSetup(client, {
     binding: chosenBinding,
     legacyRepoId: repo.id,
@@ -886,6 +890,7 @@ export async function dispatchTaskToOrca(
     requestedPushRemoteName: v.pushRemoteName ?? null,
     baseBranch,
     allowOffline: !!takeoverRole,
+    requireBotHost,
   });
   const acceptanceNotes = sanitizeOrcaOptional(v.acceptanceNotes?.trim() || null);
 
@@ -1036,6 +1041,7 @@ export async function dispatchTaskToOrca(
         requestedPushRemoteName: v.pushRemoteName ?? null,
         baseBranch,
         allowOffline: !!takeoverRole,
+        requireBotHost,
       });
     } catch (error) {
       if (error instanceof OrcaPluginError) deniedAudit = `越权拦截：派单提交前目标检出已失效（${error.code}）`;
@@ -1285,7 +1291,7 @@ export async function maybeAutoTriggerOrcaForTask(
     executionMode: opts.executionMode ?? normalizeExecutionMode(binding.defaultExecutionMode),
     acceptanceNotes: opts.acceptanceNotes ?? undefined,
     startNow: shouldStart,
-  });
+  }, { requireBotHost: true });
   return shouldStart;
 }
 

@@ -18,6 +18,7 @@ import {
   type ViewFilterEntry,
   type ViewSort,
 } from "@/lib/docs/database/types";
+import type { TakeoverOutcomeLike } from "@/lib/orca/task-takeover-shared";
 
 // ── 表引用 ──
 
@@ -337,14 +338,17 @@ export interface TablePayload {
   page?: RowPage;
 }
 
+/** 写入一行的结果：任务行新增 Orca Bot 负责人 / 协作人时带上自动接手结果（只含提示所需字段，不含 Bot id） */
+export type RowWriteDTO = RowDTO & { orcaTakeover?: TakeoverOutcomeLike[] };
+
 /** 前端访问一张表的统一入口（HTTP 实现与测试替身都实现它） */
 export interface TableClient {
   readonly table: TableRef;
   load(query?: ViewQuery): Promise<TablePayload>;
   query(query: ViewQuery): Promise<RowPage>;
   getRows(rowIds: string[]): Promise<RowDTO[]>;
-  createRow(input: RowInput): Promise<RowDTO>;
-  updateRow(rowId: string, patch: RowPatch): Promise<RowDTO>;
+  createRow(input: RowInput): Promise<RowWriteDTO>;
+  updateRow(rowId: string, patch: RowPatch): Promise<RowWriteDTO>;
   /** 返回实际删除的行 id */
   removeRows(rowIds: string[]): Promise<string[]>;
   saveView(view: ViewDefinition): Promise<ViewDefinition>;

@@ -5,7 +5,7 @@
  */
 import "./sources/entity";
 import { getDisabledApps } from "@/lib/apps-store";
-import { BASE_CUSTOM_FIELD_TYPES, isBaseKey, type FieldDefinition, type RowDTO, type RowInput, type RowPage, type RowPatch, type TablePayload, type ViewQuery } from "@/lib/base/core/types";
+import { BASE_CUSTOM_FIELD_TYPES, isBaseKey, type FieldDefinition, type RowDTO, type RowInput, type RowPage, type RowPatch, type RowWriteDTO, type TablePayload, type ViewQuery } from "@/lib/base/core/types";
 import { isBuiltinAppKey } from "@/lib/base/core/builtin-apps";
 import { DATABASE_LIMITS } from "@/lib/docs/database/types";
 import { migrateLegacyPersonalTodoProjects } from "@/lib/pms/personal";
@@ -19,7 +19,7 @@ import { loadViewPrefs, removeView, resetViewPrefs, saveView, saveViewPrefs, typ
 import type { ViewPrefs } from "@/lib/base/core/view-prefs";
 import { withPmsDenialAudit } from "@/lib/pms/service";
 import { maybeAutoTriggerOrcaForTask } from "@/lib/orca/task-loop";
-import { runTaskCreateWithOrcaTakeover, runTaskWriteWithOrcaTakeover } from "@/lib/orca/task-takeover";
+import { runTaskCreateWithOrcaTakeover, runTaskWriteWithOrcaTakeover, type OrcaTakeoverOutcome } from "@/lib/orca/task-takeover";
 
 export interface ResolvedTable {
   tableRef: string;
@@ -253,19 +253,25 @@ function applyScopeDefaults(tableRef: string, input: RowInput, scope: Record<str
   return { ...input, properties, relations };
 }
 
-export async function createRow(ctx: BaseContext, appKey: string, tableKey: string, input: RowInput, scope?: Record<string, string>) {
+/** 接手结果 → 行写入响应：只带提示所需字段，没有接手时原样返回行 */
+function withTakeover(row: RowDTO, outcomes: readonly OrcaTakeoverOutcome[]): RowWriteDTO {
+  if (!outcomes.length) return row;
+  return { ...row, orcaTakeover: outcomes.map(({ status, reason, hint, hostOffline, mode, queued, targetBotName }) => ({ status, reason, hint, hostOffline, mode, queued, targetBotName })) };
+}
+
+export async function createRow(ctx: BaseContext, appKey: string, tableKey: string, input: RowInput, scope?: Record<string, string>): Promise<RowWriteDTO> {
   const { tableRef, source } = await resolveTable(ctx, appKey, tableKey);
   const data = applyScopeDefaults(tableRef, input, scope);
   const write = () => inTransaction(ctx, (tx) => source.create(tx, tableRef, data));
   // pms.task 行：根连接可走原子创建 + 接管；已经处于调用方事务时保留原作用域接管（无法再开外层原子事务）
   const canOuterTx = typeof (ctx.client as unknown as { $transaction?: unknown }).$transaction === "function";
-  const row = tableRef === "pms.task"
-    ? canOuterTx
-      ? (await runTaskCreateWithOrcaTakeover(ctx.client as never, ctx.user as never, (tx) => source.create({ ...ctx, client: tx as never }, tableRef, data))).value
-      : (await runTaskWriteWithOrcaTakeover(ctx.client as never, ctx.user as never, write)).value
-    : await withPmsDenialAudit(ctx.user, write);
+  let row: RowDTO;
+  let takeover: OrcaTakeoverOutcome[] = [];
+  if (tableRef !== "pms.task") row = await withPmsDenialAudit(ctx.user, write);
+  else if (canOuterTx) ({ value: row, takeover } = await runTaskCreateWithOrcaTakeover(ctx.client as never, ctx.user as never, (tx) => source.create({ ...ctx, client: tx as never }, tableRef, data)));
+  else ({ value: row, orcaTakeover: takeover } = await runTaskWriteWithOrcaTakeover(ctx.client as never, ctx.user as never, write));
   await publishRows(tableRef, await audienceOf(ctx, tableRef, source, [row.id]), [row.id]);
-  return row;
+  return withTakeover(row, takeover);
 }
 
 /** 按 id 批量取行（单行刷新、交付物提交后回读）：只返回当前用户可见的行，顺序与 rowIds 一致 */
@@ -275,20 +281,20 @@ export async function getRows(ctx: BaseContext, appKey: string, tableKey: string
   return source.getRows(ctx, tableRef, rowIds);
 }
 
-export async function updateRow(ctx: BaseContext, appKey: string, tableKey: string, rowId: string, patch: RowPatch) {
+export async function updateRow(ctx: BaseContext, appKey: string, tableKey: string, rowId: string, patch: RowPatch): Promise<RowWriteDTO> {
   const { tableRef, source } = await resolveTable(ctx, appKey, tableKey);
   const before = tableRef === "pms.task" ? await audienceOf(ctx, tableRef, source, [rowId]) : [ctx.user.id];
   const write = () => inTransaction(ctx, (tx) => source.update(tx, tableRef, rowId, patch));
-  const row = tableRef === "pms.task"
-    ? (await runTaskWriteWithOrcaTakeover(ctx.client as never, ctx.user as never, write)).value
-    : await withPmsDenialAudit(ctx.user, write);
+  const { value: row, orcaTakeover } = tableRef === "pms.task"
+    ? await runTaskWriteWithOrcaTakeover(ctx.client as never, ctx.user as never, write)
+    : { value: await withPmsDenialAudit(ctx.user, write), orcaTakeover: [] };
   // 与任务抽屉改状态（pms/actions.ts 的 updateTask）一致：改为待办时按仓库策略 ON_TODO 自动触发，触发失败不影响本次修改
   if (tableRef === "pms.task" && patch.properties?.sys_status === "TODO") {
     await maybeAutoTriggerOrcaForTask(ctx.client as never, ctx.user as never, rowId).catch(() => {});
   }
   const after = await audienceOf(ctx, tableRef, source, [rowId]);
   await publishRows(tableRef, [...new Set([...before, ...after])], [rowId]);
-  return row;
+  return withTakeover(row, orcaTakeover);
 }
 
 export async function removeRows(ctx: BaseContext, appKey: string, tableKey: string, rowIds: string[]): Promise<{ deleted: string[] }> {
