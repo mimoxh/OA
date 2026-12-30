@@ -1,0 +1,28 @@
+/** AI 工作流的规模与运行上限，编辑器、校验与执行器共用 */
+
+export const MAX_NODES = 100;
+export const MAX_EDGES = 200;
+/** 整份定义 JSON 的 UTF-8 字节数 */
+export const MAX_DEFINITION_BYTES = 512 * 1024;
+/** 单个节点一次执行的输入、输出各自的上限；表达式结果与模板渲染结果同此上限 */
+export const MAX_NODE_PAYLOAD_BYTES = 64 * 1024;
+/** 遍历循环最多处理的项数 */
+export const MAX_FOREACH_ITEMS = 100;
+export const MAX_WHILE_ITERATIONS = 20;
+/** 循环套循环的层数 */
+export const MAX_LOOP_DEPTH = 2;
+/** 单次运行的节点执行次数，循环内每轮分别计数 */
+export const MAX_NODE_EXECUTIONS = 500;
+/** 单次运行的活动时间，不含等待审批等挂起时间 */
+export const MAX_ACTIVE_MS = 30 * 60_000;
+export const MAX_AI_CALLS = 30;
+
+export const MAX_EXPRESSION_LENGTH = 2000;
+/** 括号、一元运算、三元、函数参数与下标的嵌套层数 */
+export const MAX_EXPRESSION_DEPTH = 32;
+export const MAX_EXPRESSION_STEPS = 10_000;
+
+/** 定义 JSON 的嵌套层数，先于其他解析检查，防止深层嵌套撑爆调用栈 */
+export const MAX_DEFINITION_DEPTH = 64;
+/** 一次校验最多返回的错误条数 */
+export const MAX_ISSUES = 200;

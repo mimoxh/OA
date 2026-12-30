@@ -1,0 +1,181 @@
+/**
+ * 流程定义 JSON 的结构。只管形状：允许没填完的草稿（空表达式、空提示词），是否完整由 validate.ts 判断。
+ *
+ * - 名称里带「表达式」的字段是一段表达式；带「模板」的是文字夹 {{ 表达式 }}。
+ * - 键值一律用 [{ key, value }] 数组，不用对象，避免 __proto__ 之类的键。
+ * - 循环是容器节点：循环体节点的 parentId 指向它，连线只连同一层的节点，没有回边。
+ */
+import { z } from "zod";
+import { isReservedKey } from "./expression/ast";
+import { MAX_DEFINITION_BYTES, MAX_DEFINITION_DEPTH, MAX_ISSUES } from "./limits";
+import type { ValidationIssue, ValidationResult } from "./types";
+
+export const SCHEMA_VERSION = 1;
+/** 条件节点「否则」出口的 sourceHandle */
+export const ELSE_HANDLE = "else";
+
+const nodeId = z
+  .string()
+  .regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/, "只能用字母、数字和下划线，不能以数字开头，最长 64 个字符")
+  .refine((s) => !isReservedKey(s), "不能使用保留名称");
+/** 字段名可用中文，在表达式里直接写 nodes.a.标题 */
+const fieldKey = z
+  .string()
+  .regex(/^[\p{L}_][\p{L}\p{N}_]{0,63}$/u, "只能用文字、数字和下划线，不能以数字开头，最长 64 个字符")
+  .refine((s) => !isReservedKey(s), "不能使用保留名称");
+const label = z.string().max(200);
+const expression = z.string();
+const template = z.string();
+
+export type TypeDecl = { type: "string" | "number" | "boolean" | "any" } | { type: "array"; items: TypeDecl } | { type: "object"; fields: { key: string; type: TypeDecl }[] };
+
+const typeDecl: z.ZodType<TypeDecl> = z.lazy(() =>
+  z.discriminatedUnion("type", [
+    z.strictObject({ type: z.enum(["string", "number", "boolean", "any"]) }),
+    z.strictObject({ type: z.literal("array"), items: typeDecl }),
+    z.strictObject({ type: z.literal("object"), fields: z.array(z.strictObject({ key: fieldKey, type: typeDecl })) }),
+  ]),
+);
+
+const args = z.array(z.strictObject({ key: fieldKey, value: expression }));
+
+const node = <T extends string, C extends z.ZodType>(type: T, config: C) =>
+  z.strictObject({
+    id: nodeId,
+    type: z.literal(type),
+    name: label,
+    /** 所在的循环节点 */
+    parentId: nodeId.optional(),
+    position: z.strictObject({ x: z.number(), y: z.number() }),
+    /** 画布上的尺寸，循环容器用 */
+    size: z.strictObject({ width: z.number().positive(), height: z.number().positive() }).optional(),
+    config,
+  });
+
+const nodeSchema = z.discriminatedUnion("type", [
+  /** 输出：各字段；选填字段没填时为 null */
+  node("start", z.strictObject({ fields: z.array(z.strictObject({ key: fieldKey, label: label.optional(), type: typeDecl, required: z.boolean() })) })),
+  node("end", z.strictObject({ outputs: args })),
+  /** 输出：text，或声明的字段 */
+  node(
+    "ai",
+    z.strictObject({
+      /** 空为系统默认模型 */
+      modelId: z.string().optional(),
+      system: template.optional(),
+      prompt: template,
+      output: z.discriminatedUnion("mode", [
+        z.strictObject({ mode: z.literal("text") }),
+        z.strictObject({ mode: z.literal("fields"), fields: z.array(z.strictObject({ key: fieldKey, label: label.optional(), type: typeDecl })) }),
+      ]),
+    }),
+  ),
+  /** 从上到下取第一个成立的分支，都不成立走 else。输出：branch（所走分支的 id） */
+  node(
+    "condition",
+    z.strictObject({ branches: z.array(z.strictObject({ id: nodeId.refine((s) => s !== ELSE_HANDLE, "不能使用保留名称"), label, when: expression })) }),
+  ),
+  node("transform", z.strictObject({ fields: z.array(z.strictObject({ key: fieldKey, type: typeDecl, value: expression })) })),
+  /**
+   * 体内可用 loops.<id>.index；遍历另有 item，条件循环另有 previous（上一轮的 result，第一轮为 null）。
+   * result 在每轮结束时求值。输出：count，以及遍历的 results（数组）或条件循环的 last。
+   */
+  node(
+    "loop",
+    z.discriminatedUnion("mode", [
+      z.strictObject({ mode: z.literal("forEach"), items: expression, result: expression }),
+      /** 至少执行一轮；每轮结束后 continueWhen 成立才继续 */
+      z.strictObject({ mode: z.literal("while"), continueWhen: expression, maxIterations: z.int().positive(), result: expression }),
+    ]),
+  ),
+  /** OA 动作。读写属性、参数与输出由动作目录决定，不写在定义里 */
+  node("action", z.strictObject({ actionKey: z.string().max(200), args })),
+  // 以下为阶段 B 节点，输出类型未定，按 any 处理
+  node(
+    "http",
+    z.strictObject({ method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]), url: template, headers: z.array(z.strictObject({ key: z.string().max(200), value: template })), body: template }),
+  ),
+  node("mcp", z.strictObject({ serverId: z.string().max(200), toolName: z.string().max(200), args })),
+  node("skill", z.strictObject({ skillId: z.string().max(200), args })),
+  node("approval", z.strictObject({ flowKey: z.string().max(200), title: template, args })),
+]);
+
+const edgeSchema = z.strictObject({
+  id: z.string().min(1).max(200),
+  source: nodeId,
+  target: nodeId,
+  /** 条件节点的分支 id 或 else；其他节点不填 */
+  sourceHandle: z.string().max(200).nullish(),
+});
+
+const definitionSchema = z.strictObject({
+  schemaVersion: z.literal(SCHEMA_VERSION),
+  nodes: z.array(nodeSchema),
+  edges: z.array(edgeSchema),
+});
+
+export type WorkflowDefinition = z.infer<typeof definitionSchema>;
+export type WorkflowNode = WorkflowDefinition["nodes"][number];
+export type WorkflowNodeType = WorkflowNode["type"];
+export type WorkflowEdge = WorkflowDefinition["edges"][number];
+
+const NODE_TYPES = new Set<unknown>(nodeSchema.options.map((o) => o.shape.type.value));
+
+export const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
+
+const fail = (issue: ValidationIssue): ValidationResult => ({ ok: false, issues: [issue] });
+const tooLarge = () => fail({ code: "definition_too_large", message: `流程定义超过 ${MAX_DEFINITION_BYTES / 1024} KB` });
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+
+/** 逐层展开，不递归 */
+function tooDeep(root: unknown): boolean {
+  let level = [root].filter(isObject);
+  for (let depth = 0; level.length; depth++) {
+    if (depth > MAX_DEFINITION_DEPTH) return true;
+    level = level.flatMap((o) => Object.values(o).filter(isObject));
+  }
+  return false;
+}
+
+/** 把 zod 的路径换成 nodeId / edgeId + 字段 */
+function locate(raw: Record<string, unknown>, path: readonly PropertyKey[]): Pick<ValidationIssue, "nodeId" | "edgeId" | "field"> {
+  const join = (p: readonly PropertyKey[]) => (p.length ? { field: p.map(String).join(".") } : {});
+  const [list, index, ...rest] = path;
+  if ((list === "nodes" || list === "edges") && typeof index === "number") {
+    const item = (raw[list] as unknown[])[index];
+    const id = isObject(item) ? item.id : null;
+    if (typeof id === "string") return { ...(list === "nodes" ? { nodeId: id } : { edgeId: id }), ...join(rest) };
+  }
+  return join(path);
+}
+
+/** 检查大小、版本与形状 */
+export function parseDefinition(raw: unknown): ValidationResult {
+  if (!isObject(raw) || Array.isArray(raw)) return fail({ code: "invalid_schema", message: "流程定义必须是 JSON 对象" });
+  if (tooDeep(raw)) return fail({ code: "invalid_schema", message: "流程定义嵌套过深" });
+  if (utf8Bytes(JSON.stringify(raw)) > MAX_DEFINITION_BYTES) return tooLarge();
+  if (raw.schemaVersion !== SCHEMA_VERSION) return fail({ code: "unsupported_version", field: "schemaVersion", message: `不支持的流程定义版本，当前版本为 ${SCHEMA_VERSION}` });
+  const parsed = definitionSchema.safeParse(raw, { error: (i) => (i.code === "unrecognized_keys" ? `包含无法识别的字段：${i.keys.join("、")}` : "缺少该字段，或类型、取值不正确") });
+  if (parsed.success) return { ok: true, issues: [], definition: parsed.data };
+  return {
+    ok: false,
+    issues: parsed.error.issues.slice(0, MAX_ISSUES).map((i) => {
+      const at = locate(raw, i.path);
+      const node = i.path.length === 3 && i.path[0] === "nodes" && i.path[2] === "type" ? (raw.nodes as Record<string, unknown>[])[i.path[1] as number] : null;
+      if (node && !NODE_TYPES.has(node.type)) return { code: "unknown_node_type", message: "未知的节点类型", ...at };
+      return { code: "invalid_schema", message: i.message, ...at };
+    }),
+  };
+}
+
+/** 解析数据库或请求里的 JSON 文本；先看长度再解析 */
+export function parseDefinitionJson(text: string): ValidationResult {
+  if (utf8Bytes(text) > MAX_DEFINITION_BYTES) return tooLarge();
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return fail({ code: "invalid_schema", message: "流程定义不是合法的 JSON" });
+  }
+  return parseDefinition(raw);
+}
