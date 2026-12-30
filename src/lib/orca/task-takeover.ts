@@ -8,10 +8,11 @@ import type { DbClient } from "@/lib/db";
 import { audit } from "@/lib/services/notify";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { OrcaPluginError, withDeferredDeniedAudits, type OrcaActor } from "./guard";
+import { hasOrcaBotCapability } from "./ownership";
 import { dispatchTaskToOrca, PROTECTED_RUN_STATUSES, stopTaskBotRun } from "./task-loop";
 import { normalizeRunStatus } from "./types";
 import { withPmsDenialAudit } from "@/lib/pms/service";
-import { currentTakeoverStore, newTakeoverStore, runInTakeoverScope, type TaskBotTransition } from "./task-takeover-scope";
+import { currentTakeoverStore, newTakeoverStore, runInTakeoverScope, type TaskBotRemoval, type TaskBotTransition } from "./task-takeover-scope";
 import { orcaCreateDispatchSchema, type OrcaCreateDispatchConfig, type TakeoverMode } from "./task-takeover-shared";
 import { dispatchUnboundDelivery, isProjectUnbound, type UnboundDeliveryResult } from "./unbound-delivery";
 import { runSqliteImmediateTx, type OrcaWriteTx } from "./v3/tx";
@@ -22,7 +23,8 @@ export type OrcaTakeoverOutcome = {
   taskId: string;
   botId: string;
   role: "assignee" | "collaborator";
-  status: "dispatched" | "already_active" | "skipped" | "denied";
+  /** canceled：Bot 被移出任务，它在该任务上的执行已随之取消 */
+  status: "dispatched" | "already_active" | "skipped" | "denied" | "canceled";
   reason?: "run_active" | "stale" | "no_ready_host" | "bot_host_no_checkout" | "project_not_bound" | "bot_unavailable" | "forbidden" | "error";
   hint?: string;
   runId?: string;
@@ -109,6 +111,16 @@ function unboundOutcome(t: TaskBotTransition, res: UnboundDeliveryResult): OrcaT
   if (res.status === "already_active") return { ...base, status: "already_active", reason: "run_active", hint: REASON_HINT.run_active };
   if (res.status === "stale") return { ...base, status: "skipped", reason: "stale", hint: REASON_HINT.stale };
   return { ...base, status: "denied", reason: "forbidden", hint: REASON_HINT.forbidden };
+}
+
+/**
+ * 移出即停的结果 → 取消提示。确实停掉了执行才有；操作人看不到这只 Bot（读侧显示为引入人）时不返回任何结果，
+ * 否则提示本身就暴露了任务里有一只别人的私有 Bot。
+ */
+async function canceledOutcome(db: DbClient, user: OrcaActor, r: TaskBotRemoval): Promise<OrcaTakeoverOutcome | null> {
+  if (!(await hasOrcaBotCapability(db, user, r.botId, "view"))) return null;
+  const bot = await db.orcaBot.findUnique({ where: { id: r.botId }, select: { name: true } });
+  return { taskId: r.taskId, botId: r.botId, role: r.role, status: "canceled", targetBotName: bot?.name ?? null };
 }
 
 /** 两条留痕：操作审计带 Bot 名（无权查看者整条不可见）；任务动态同项目成员都能看到，只写原因，不含 Bot 名称与 id */
@@ -216,9 +228,12 @@ export async function runTaskWriteWithOrcaTakeover<T>(
       const value = await runInTakeoverScope(store, write);
       // 至此 write（调用方事务）已提交；回滚时根本不会走到这里
       // v5 #8 移出即停：先停被移出的 Bot（同一 Bot 同时被重新指派的除外），再派发新的接手
+      const canceled: OrcaTakeoverOutcome[] = [];
       for (const r of store.removals) {
         if (store.transitions.some((t) => t.taskId === r.taskId && t.botId === r.botId)) continue;
-        await stopTaskBotRun(db, user, r, { wakeFetch: opts.wakeFetch });
+        const { stopped, canceledDeliveries } = await stopTaskBotRun(db, user, r, { wakeFetch: opts.wakeFetch });
+        const outcome = stopped || canceledDeliveries > 0 ? await canceledOutcome(db, user, r) : null;
+        if (outcome) canceled.push(outcome);
       }
       await opts.beforeTakeover?.();
       const ordered = [...store.transitions].sort((a, b) => (a.role === b.role ? 0 : a.role === "assignee" ? -1 : 1));
@@ -226,7 +241,7 @@ export async function runTaskWriteWithOrcaTakeover<T>(
       for (const t of ordered) {
         orcaTakeover.push(await takeoverTaskByOrcaBot(db, user, t, { wakeFetch: opts.wakeFetch }));
       }
-      return { value, orcaTakeover };
+      return { value, orcaTakeover: [...orcaTakeover, ...canceled] };
     }),
   );
 }

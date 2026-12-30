@@ -20,7 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const BRIDGE_VERSION = "3.7.0";
+export const BRIDGE_VERSION = "3.7.1";
 const USER_AGENT = `oa-orca-bridge/${BRIDGE_VERSION}`;
 const REDACTED = "[REDACTED]";
 
@@ -1163,9 +1163,40 @@ export function sanitizeExternalUrl(rawUrl) {
   }
 }
 
+/**
+ * 桥接器发信用的自有署名。`orca orchestration send` 必须知道发件人：依次取注入的 Orca 会话、--from、ORCA_TERMINAL_HANDLE，
+ * 都没有就报 no_active_sender_terminal。插件后台进程本来就不在任何 Orca 会话或终端里，所以报自己的名字；
+ * Orca 把这类发件人标成「没有 Orca 会话的本机命令」。它不是任何窗格的句柄，不会借用别人的收件箱。
+ */
+export const BRIDGE_SENDER = "oa-orca-bridge";
+/** Orca 注入给它所启动进程的「我是谁」。从 Orca 聊天或终端里手动启动桥接器时会继承到，与自有署名冲突（consumer_fenced） */
+const ORCA_IDENTITY_ENV_KEYS = new Set([
+  "ORCA_AGENT_SESSION_ID", "ORCA_TERMINAL_HANDLE", "ORCA_PANE_KEY", "ORCA_AGENT_PANE", "ORCA_STRUCTURED_SESSION",
+  "ORCA_AGENT_SESSION_SPAWN_TOKEN", "ORCA_AGENT_SESSION_TOOL_TOKEN", "ORCA_BOT_TOOLS_TOKEN", "ORCA_MCP_TOKEN",
+  "ORCA_TAB_ID", "ORCA_WORKTREE_ID", "ORCA_WORKSPACE_ID",
+]);
+
+/** 以自有署名发信的 orca 子进程去掉继承来的会话身份；其余命令（worker-start 要用真实的协调者身份、git 等）原样继承 */
+export function childEnvFor(args, env = process.env) {
+  const at = args.indexOf("--from");
+  if (at < 0 || args[at + 1] !== BRIDGE_SENDER) return env;
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !ORCA_IDENTITY_ENV_KEYS.has(key.toUpperCase())));
+}
+
+/** 所有 `orca orchestration send` 都从这里拼参数：带自有署名；--full 才会在回执里给出新会话 id */
+export function orchestrationSendArgs({ to, type, subject, bodyFile, newChat = false, item = null, envArgs = [] }) {
+  return [
+    "orchestration", "send", "--from", BRIDGE_SENDER, "--to", to,
+    ...(newChat ? ["--chat", "new"] : []),
+    ...(item != null ? ["--item", String(item)] : []),
+    "--type", type, `--subject=${subject}`, "--body-file", bodyFile,
+    ...envArgs, "--full", "--json",
+  ];
+}
+
 function execFileAsync(bin, args, timeoutMs = DEFAULT_ENV_TIMEOUT_MS) {
   return new Promise((resolve) => {
-    execFile(bin, args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(bin, args, { timeout: timeoutMs, env: childEnvFor(args), windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) {
         resolve({ ok: false, code: err.code ?? "ERR", stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), error: err.message });
         return;
@@ -1349,6 +1380,25 @@ function parseOrcaJson(stdout) {
     // ignore
   }
   return { ok: false, error: "无法解析 Orca JSON 输出" };
+}
+
+/** 命令以非零码退出时，真实原因在 stdout 的 JSON 里（error.message 只是整条命令行） */
+function orcaFailureText(res) {
+  try {
+    const error = JSON.parse(res.stdout)?.error;
+    if (error?.message) return error.code ? `${error.code}：${error.message}` : String(error.message);
+  } catch {
+    // 不是 JSON：退回进程错误
+  }
+  return res.error || res.stderr || "orca cli failed";
+}
+
+/** worker-start 只认绑定了 Run 的 Orca 会话或终端窗格，自有署名不够格：把这类拒绝说成人话，附上原始错误码 */
+function workerStartFailure(error) {
+  const text = sanitizeOrcaText(String(error ?? ""));
+  return /no_active_sender_terminal|consumer_fenced|active sender terminal|coordinator bound to the Run/i.test(text)
+    ? `Orca 只允许 Orca 会话或终端启动 Worker，后台运行的桥接器没有这个身份；请在 Orca 终端里运行桥接器后重试（${text}）`
+    : text;
 }
 
 function normalizeSessionState(raw) {
@@ -1822,7 +1872,7 @@ export function limitCliConcurrency(run, max = 4) {
 function v3JsonRunner(orcaBin, exec, timeoutMs = DEFAULT_ENV_TIMEOUT_MS) {
   return async (args, t = timeoutMs) => {
     const res = await exec(orcaBin, args, t);
-    if (!res.ok) return { ok: false, error: res.error || res.stderr || "orca cli failed", stdout: res.stdout || "" };
+    if (!res.ok) return { ok: false, error: orcaFailureText(res), stdout: res.stdout || "" };
     const parsed = parseOrcaJson(res.stdout);
     if (!parsed.ok) return { ...parsed, stdout: res.stdout || "" };
     return { ...parsed, stdout: res.stdout || "" };
@@ -3726,7 +3776,7 @@ async function resolveVerifiedRepoSetup(runOrca, envArgs, orcaRepoId) {
 
 function execFileWithCwd(bin, args, timeoutMs = DEFAULT_ENV_TIMEOUT_MS, cwd = undefined) {
   return new Promise((resolve) => {
-    execFile(bin, args, { timeout: timeoutMs, cwd, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(bin, args, { timeout: timeoutMs, cwd, env: childEnvFor(args), windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) {
         resolve({ ok: false, code: err.code ?? "ERR", stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), error: err.message });
         return;
@@ -3747,6 +3797,79 @@ function lastAssistantTextFromEntries(entries) {
 }
 
 /**
+ * 读 `orchestration send` 的回执。--full 回执里新话题的会话 id 在 message.to_handle（orca_session_id:<id>）；
+ * 旧版 CLI 直接给 orcaSessionId / requestId / reply。
+ */
+export function readSendReceipt(result) {
+  const handle = /^orca_session_id:(.+)$/.exec(String(result?.message?.to_handle ?? ""));
+  return {
+    orcaSessionId: result?.orcaSessionId || result?.sessionId || result?.chatId || handle?.[1] || null,
+    requestId: result?.requestId || null,
+    messageId: result?.messageId || result?.message?.id || null,
+    reply: typeof result?.reply === "string" ? result.reply : "",
+  };
+}
+
+const BOT_REPLY_QUIET_MS = 5 * 60_000;
+
+/**
+ * 等 Bot 在新话题里答完再读回复。`agent wait` 只认 `agent send` 的请求 id，orchestration send 没有可等的 id，
+ * 所以轮询会话：不再 working 且已有助手消息才算答完；读不到状态时，要么 waited（旧版 CLI 已用 agent wait 等过），要么连续两次读到同一段文字。
+ * 指令在 OA 端已被中止时，reportProgress 会抛出，轮询随之结束。
+ */
+async function awaitBotReply(runOrca, orcaSessionId, envArgs, { timeoutMs, pollMs, reportProgress, statusText, waited = false, now = Date.now }) {
+  const args = ["agent", "read", `--id=orca_session_id:${orcaSessionId}`, "--limit", "100", ...envArgs, "--json"];
+  const startedAt = now();
+  let quietSince = startedAt;
+  let reportedAt = startedAt;
+  let previous = null;
+  let settled = waited;
+  for (;;) {
+    const res = await runOrca(args, 30_000);
+    const entries = res.ok && Array.isArray(res.result?.entries) ? collapseEntries(res.result.entries) : [];
+    const replyText = lastAssistantTextFromEntries(entries);
+    const state = res.ok && res.result?.state ? normalizeSessionState(res.result.state) : null;
+    const answered = Boolean(replyText) && (state ? state !== "working" : settled || replyText === previous);
+    if (answered) return { replyText, entries, isPartialTail: Boolean(res.result?.limited) };
+    if (state === "working" || replyText !== previous) quietSince = now();
+    previous = replyText;
+    settled = false;
+    const t = now();
+    if (t - startedAt >= timeoutMs || t - quietSince >= BOT_REPLY_QUIET_MS) return { replyText: "", entries, isPartialTail: Boolean(res.result?.limited) };
+    if (t - reportedAt >= 30_000) {
+      reportedAt = t;
+      await reportProgress({ statusText });
+    }
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
+/**
+ * 给 Bot 开独立新话题并取回答复（规划 / 评论交付 / 会诊 / 群话题共用），绝不发进 Bot 的 Home 会话。
+ * 会话 id 先写进检查点：桥接器中途重启后重领同一条指令时接着等原话题，不会再开第二个。
+ */
+async function askBotInNewTopic({ cmd, runOrca, reportProgress, envArgs, botId, subject, bodyFile, failLabel, waitingText, timeoutMs, pollMs, toolPollMs = null }) {
+  const resumed = typeof cmd.checkpoint?.topicSessionId === "string" ? cmd.checkpoint.topicSessionId : null;
+  let receipt = { orcaSessionId: resumed, requestId: null, reply: "" };
+  if (!resumed) {
+    const sendRes = await runOrca(orchestrationSendArgs({ to: `bot:${botId}`, type: "question", subject, bodyFile, newChat: true, envArgs }), 60_000);
+    if (!sendRes.ok) throw new Error(`${failLabel}：${sanitizeOrcaText(sendRes.error)}`);
+    receipt = readSendReceipt(sendRes.result);
+  }
+  const orcaSessionId = receipt.orcaSessionId ? assertSafeOrcaIdentifier(String(receipt.orcaSessionId), "orcaSessionId") : null;
+  await reportProgress({ statusText: waitingText, ...(orcaSessionId && !resumed ? { checkpoint: { topicSessionId: orcaSessionId } } : {}) });
+  if (receipt.requestId) {
+    // 旧版 CLI：回执自带可等待的请求 id
+    const safeReqId = assertSafeOrcaIdentifier(String(receipt.requestId), "requestId");
+    if (toolPollMs != null) await waitWithToolProgress(runOrca, safeReqId, orcaSessionId, envArgs, reportProgress, { timeoutSec: 240, toolPollMs });
+    else await runOrca(["agent", "wait", `--request-id=${safeReqId}`, "--timeout", "240", ...envArgs, "--json"], 250_000);
+  }
+  if (!orcaSessionId) return { orcaSessionId, replyText: receipt.reply, entries: [], isPartialTail: false };
+  const answer = await awaitBotReply(runOrca, orcaSessionId, envArgs, { timeoutMs, pollMs, reportProgress, statusText: waitingText, waited: Boolean(receipt.requestId) });
+  return { orcaSessionId, ...answer, replyText: answer.replyText || receipt.reply };
+}
+
+/**
  * 执行单条认领到的 OA 指令（覆盖 6 类处理器），支持注入依赖便于单元与集成测试。
  * @returns {Promise<Record<string, any>>}
  */
@@ -3757,6 +3880,8 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
   const env = deps.env ?? process.env;
   const pollDelayMs = deps.pollDelayMs ?? 2_500;
   const maxWorkerPolls = deps.maxWorkerPolls ?? 180;
+  const replyPollMs = deps.pollDelayMs ?? 5_000;
+  const planTimeoutMs = deps.replyTimeoutMs ?? 30 * 60_000;
   const gitCollector = deps.collectLocalGitInfo ?? collectLocalGitInfo;
   const statePath = ctxConfig.statePath || null;
   const memoryHandles = deps.worktreeHandles ?? new Map();
@@ -3770,7 +3895,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
 
   const runOrca = async (args, t = 60_000) => {
     const res = await exec(orcaBin, args, t);
-    if (!res.ok) return { ok: false, error: res.error || res.stderr || "orca cli failed" };
+    if (!res.ok) return { ok: false, error: orcaFailureText(res) };
     return parseOrcaJson(res.stdout);
   };
 
@@ -3837,34 +3962,18 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
       const tmp = writeTempPromptFile("im-thread", bodyForTopic);
       try {
         const subject = sanitizeOrcaText(String(p.subject || "OA 项目群话题")).slice(0, 120);
-        const sendRes = await runOrca(
-          ["orchestration", "send", "--to", `bot:${safeBotId}`, "--chat", "new", "--type", "question", `--subject=${subject}`, "--body-file", tmp.filePath, ...envArgs, "--json"],
-          60_000,
-        );
-        if (!sendRes.ok) throw new Error(`发起专职 Bot 独立话题失败：${sanitizeOrcaText(sendRes.error)}`);
-        targetOrcaSessionId = String(sendRes.result?.orcaSessionId || sendRes.result?.sessionId || sendRes.result?.chatId || "");
-        const reqId = sendRes.result?.requestId;
-        if (reqId) {
-          const safeReqId = assertSafeOrcaIdentifier(String(reqId), "requestId");
-          await reportProgress({ statusText: `正在等待专职 Bot「${p.botName || safeBotId}」回复…` });
-          await waitWithToolProgress(runOrca, safeReqId, targetOrcaSessionId || null, envArgs, reportProgress, {
-            timeoutSec: 180,
-            toolPollMs: deps.toolPollMs ?? 5_000,
-          });
-        }
-        if (targetOrcaSessionId) {
-          const safeSessId = assertSafeOrcaIdentifier(targetOrcaSessionId, "orcaSessionId");
-          targetOrcaSessionId = safeSessId;
-          const readRes = await runOrca(["agent", "read", `--id=orca_session_id:${safeSessId}`, "--limit", "100", ...envArgs, "--json"], 30_000);
-          if (readRes.ok && Array.isArray(readRes.result?.entries)) {
-            collapsed = collapseEntries(readRes.result.entries);
-            isPartialTail = Boolean(readRes.result?.limited);
-            replyText = lastAssistantTextFromEntries(collapsed);
-          }
-        }
-        if (!replyText && typeof sendRes.result?.reply === "string") {
-          replyText = sanitizeOrcaText(sendRes.result.reply);
-        }
+        const answer = await askBotInNewTopic({
+          cmd, runOrca, reportProgress, envArgs, botId: safeBotId, subject, bodyFile: tmp.filePath,
+          failLabel: "发起专职 Bot 独立话题失败",
+          waitingText: `正在等待专职 Bot「${p.botName || safeBotId}」回复…`,
+          timeoutMs: deps.replyTimeoutMs ?? 5 * 60_000,
+          pollMs: replyPollMs,
+          toolPollMs: deps.toolPollMs ?? 5_000,
+        });
+        targetOrcaSessionId = answer.orcaSessionId;
+        collapsed = answer.entries;
+        isPartialTail = answer.isPartialTail;
+        replyText = answer.replyText;
       } finally {
         tmp.cleanup();
       }
@@ -3941,32 +4050,15 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
     try {
       await reportProgress({ phaseStatus: "PLANNING", statusText: `正在由 ${p.botName || "Orca Bot"} 只读摸底代码并完善需求方案…` });
       const subject = sanitizeOrcaText(`[OA 需求规划] ${taskCtx.taskCode} ${taskCtx.title}`).slice(0, 120);
-      const sendRes = await runOrca(
-        ["orchestration", "send", "--to", `bot:${safeBotId}`, "--chat", "new", "--type", "question", `--subject=${subject}`, "--body-file", promptTmp.filePath, ...envArgs, "--json"],
-        60_000,
-      );
-      if (!sendRes.ok) throw new Error(`启动只读需求规划失败：${sanitizeOrcaText(sendRes.error)}`);
-
-      const orcaSessionId = assertSafeOrcaIdentifier(
-        String(sendRes.result?.orcaSessionId || sendRes.result?.sessionId || sendRes.result?.chatId || `plan-${cmd.id}`),
-        "orcaSessionId",
-      );
-      const reqId = sendRes.result?.requestId;
-      if (reqId) {
-        const safeReqId = assertSafeOrcaIdentifier(String(reqId), "requestId");
-        await runOrca(["agent", "wait", `--request-id=${safeReqId}`, "--timeout", "240", ...envArgs, "--json"], 250_000);
-      }
-
-      let entries = [];
-      let isPartialTail = false;
-      let replyText = typeof sendRes.result?.reply === "string" ? sendRes.result.reply : "";
-      const readRes = await runOrca(["agent", "read", `--id=orca_session_id:${orcaSessionId}`, "--limit", "100", ...envArgs, "--json"], 30_000);
-      if (readRes.ok && Array.isArray(readRes.result?.entries)) {
-        entries = collapseEntries(readRes.result.entries);
-        isPartialTail = Boolean(readRes.result?.limited);
-        const last = lastAssistantTextFromEntries(entries);
-        if (last) replyText = last;
-      }
+      const { orcaSessionId, replyText, entries, isPartialTail } = await askBotInNewTopic({
+        cmd, runOrca, reportProgress, envArgs, botId: safeBotId, subject, bodyFile: promptTmp.filePath,
+        failLabel: "启动只读需求规划失败",
+        waitingText: `${p.botName || "Orca Bot"} 正在只读摸底代码并完善需求方案…`,
+        timeoutMs: planTimeoutMs,
+        pollMs: replyPollMs,
+      });
+      // 没等到答复就按失败回写（可在任务里重试），绝不把空方案送去拍板
+      if (!replyText) throw new Error(`${p.botName || "Orca Bot"} 没有在限定时间内交回方案，请到 Orca 话题「${subject}」查看后重试`);
 
       const structured = extractStructuredPlanFromReply(replyText);
       return {
@@ -3982,7 +4074,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
           })),
         })),
         session: {
-          orcaSessionId,
+          orcaSessionId: orcaSessionId ?? `plan-${cmd.id}`,
           sessionKind: "bot_chat",
           orcaBotId: safeBotId,
           title: subject,
@@ -4016,26 +4108,14 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
     const promptTmp = writeTempPromptFile("deliver", instruction);
     try {
       const subject = sanitizeOrcaText(`[OA 任务交付] ${String(p.title || "")}`).slice(0, 120);
-      const sendRes = await runOrca(
-        ["orchestration", "send", "--to", `bot:${safeBotId}`, "--chat", "new", "--type", "question", `--subject=${subject}`, "--body-file", promptTmp.filePath, ...envArgs, "--json"],
-        60_000,
-      );
-      if (!sendRes.ok) throw new Error(`启动评论交付失败：${sanitizeOrcaText(sendRes.error)}`);
-      const reqId = sendRes.result?.requestId;
-      if (reqId) {
-        const safeReqId = assertSafeOrcaIdentifier(String(reqId), "requestId");
-        await runOrca(["agent", "wait", `--request-id=${safeReqId}`, "--timeout", "240", ...envArgs, "--json"], 250_000);
-      }
-      let replyText = typeof sendRes.result?.reply === "string" ? sendRes.result.reply : "";
-      const orcaSessionId = sendRes.result?.orcaSessionId || sendRes.result?.sessionId || sendRes.result?.chatId;
-      if (orcaSessionId) {
-        const safeSession = assertSafeOrcaIdentifier(String(orcaSessionId), "orcaSessionId");
-        const readRes = await runOrca(["agent", "read", `--id=orca_session_id:${safeSession}`, "--limit", "100", ...envArgs, "--json"], 30_000);
-        if (readRes.ok && Array.isArray(readRes.result?.entries)) {
-          const last = lastAssistantTextFromEntries(collapseEntries(readRes.result.entries));
-          if (last) replyText = last;
-        }
-      }
+      const { replyText } = await askBotInNewTopic({
+        cmd, runOrca, reportProgress, envArgs, botId: safeBotId, subject, bodyFile: promptTmp.filePath,
+        failLabel: "启动评论交付失败",
+        waitingText: `${p.botName || "Orca Bot"} 正在整理方案与成果…`,
+        timeoutMs: planTimeoutMs,
+        pollMs: replyPollMs,
+      });
+      if (!replyText) throw new Error(`${p.botName || "Orca Bot"} 没有在限定时间内交回成果，请到 Orca 话题「${subject}」查看后重试`);
       const structured = extractStructuredPlanFromReply(replyText);
       return {
         refinedSpecMarkdown: sanitizeOrcaText(structured.refinedSpecMarkdown),
@@ -4071,34 +4151,19 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
     const tmp = writeTempPromptFile("consult", promptBody);
     try {
       const subject = sanitizeOrcaText(`[专项会诊] ${p.taskCode || p.taskId} · ${p.botName}`).slice(0, 120);
-      const sendRes = await runOrca(
-        ["orchestration", "send", "--to", `bot:${safeBotId}`, "--chat", "new", "--type", "question", `--subject=${subject}`, "--body-file", tmp.filePath, ...envArgs, "--json"],
-        60_000,
-      );
-      if (!sendRes.ok) throw new Error(`呼叫专职 Bot「${p.botName}」失败：${sanitizeOrcaText(sendRes.error)}`);
-      const orcaSessionId = assertSafeOrcaIdentifier(
-        String(sendRes.result?.orcaSessionId || sendRes.result?.sessionId || `consult-${cmd.id}`),
-        "orcaSessionId",
-      );
-      if (sendRes.result?.requestId) {
-        const safeReqId = assertSafeOrcaIdentifier(String(sendRes.result.requestId), "requestId");
-        await runOrca(["agent", "wait", `--request-id=${safeReqId}`, "--timeout", "240", ...envArgs, "--json"], 250_000);
-      }
-      let entries = [];
-      let isPartialTail = false;
-      let reportMarkdown = typeof sendRes.result?.reply === "string" ? sendRes.result.reply : "";
-      const readRes = await runOrca(["agent", "read", `--id=orca_session_id:${orcaSessionId}`, "--limit", "100", ...envArgs, "--json"], 30_000);
-      if (readRes.ok && Array.isArray(readRes.result?.entries)) {
-        entries = collapseEntries(readRes.result.entries);
-        isPartialTail = Boolean(readRes.result?.limited);
-        const last = lastAssistantTextFromEntries(entries);
-        if (last) reportMarkdown = last;
-      }
-      const cleanReport = sanitizeOrcaText(reportMarkdown || "专项会诊已完成。");
+      const { orcaSessionId, replyText, entries, isPartialTail } = await askBotInNewTopic({
+        cmd, runOrca, reportProgress, envArgs, botId: safeBotId, subject, bodyFile: tmp.filePath,
+        failLabel: `呼叫专职 Bot「${p.botName}」失败`,
+        waitingText: `正在等待专职 Bot「${p.botName}」的专项分析…`,
+        timeoutMs: planTimeoutMs,
+        pollMs: replyPollMs,
+      });
+      if (!replyText) throw new Error(`专职 Bot「${p.botName}」没有在限定时间内交回分析，请到 Orca 话题「${subject}」查看后重试`);
+      const cleanReport = sanitizeOrcaText(replyText);
       return {
         reportMarkdown: cleanReport,
         session: {
-          orcaSessionId,
+          orcaSessionId: orcaSessionId ?? `consult-${cmd.id}`,
           sessionKind: "bot_chat",
           orcaBotId: safeBotId,
           title: subject,
@@ -4234,7 +4299,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
       if (cmd.commandType === "task.changes_requested" && dispatchId) {
         await reportProgress({ phaseStatus: "DEVELOPING", statusText: "正在唤醒原开发 Worker 执行增量修改…" });
         const followRes = await runOrca(
-          ["orchestration", "send", "--to", dispatchId, "--type", "followup", `--subject=PR 修改意见 · ${taskCtx.taskCode}`, "--body-file", specTmp.filePath, ...envArgs, "--json"],
+          orchestrationSendArgs({ to: `dispatch:${dispatchId}`, type: "question", subject: `PR 修改意见 · ${taskCtx.taskCode}`, bodyFile: specTmp.filePath, envArgs }),
           45_000,
         );
         if (!followRes.ok) {
@@ -4262,7 +4327,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
           "--json",
         ];
         const startRes = await runOrca(startArgs, 60_000);
-        if (!startRes.ok) throw new Error(`启动开发 Worker 失败：${sanitizeOrcaText(startRes.error)}`);
+        if (!startRes.ok) throw new Error(`启动开发 Worker 失败：${workerStartFailure(startRes.error)}`);
         dispatchId = assertSafeOrcaIdentifier(String(startRes.result?.dispatchId || startRes.result?.id || ""), "dispatchId");
         if (startRes.result?.worktreePath || startRes.result?.worktreeRef) {
           devWorktreePath = String(startRes.result.worktreePath || startRes.result.worktreeRef);
@@ -4357,7 +4422,7 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
               const fixTmp = writeTempPromptFile("qa-fix", `独立 QA 挑刺发现以下阻断项，请立即修复并复跑测试：\n\n${qaDone.summary}`);
               try {
                 await runOrca(
-                  ["orchestration", "send", "--to", dispatchId, "--type", "followup", `--subject=QA 挑刺修复 · ${taskCtx.taskCode}`, "--body-file", fixTmp.filePath, ...envArgs, "--json"],
+                  orchestrationSendArgs({ to: `dispatch:${dispatchId}`, type: "question", subject: `QA 挑刺修复 · ${taskCtx.taskCode}`, bodyFile: fixTmp.filePath, envArgs }),
                   45_000,
                 );
                 const fixed = await pollWorkerToSettle(dispatchId, "DEVELOPING", "开发 Worker 正在修复 QA 阻断项", {
@@ -4936,12 +5001,12 @@ async function v3StartTopicLike(cmd, deps, kind) {
   const body = bodyIsWrapped ? bodyText : wrapUntrustedTaskData(bodyText);
   const tmp = writeTempPromptFile(kind === "handoff" ? "bot-handoff" : "bot-topic", body);
   try {
-    const args = ["orchestration", "send", "--to", `bot:${botId}`, "--chat", "new", "--type", kind, "--subject", subject, "--body-file", tmp.filePath, ...envArgs, "--json"];
-    const res = await deps.runOrca(args, 60_000);
+    const res = await deps.runOrca(orchestrationSendArgs({ to: `bot:${botId}`, type: kind, subject, bodyFile: tmp.filePath, newChat: true, envArgs }), 60_000);
     if (!res.ok) throw new Error(`发送 ${kind} 失败：${sanitizeOrcaText(res.error)}`);
+    const { orcaSessionId } = readSendReceipt(res.result);
     return {
-      chatId: res.result?.chatId || res.result?.orcaSessionId || res.result?.sessionId || null,
-      orcaSessionId: res.result?.orcaSessionId || res.result?.sessionId || res.result?.chatId || null,
+      chatId: res.result?.chatId || orcaSessionId,
+      orcaSessionId,
       botItemUid: res.result?.itemUid || res.result?.botItemUid || null,
       itemNumber: typeof res.result?.itemNumber === "number" ? res.result.itemNumber : null,
     };
@@ -5094,22 +5159,7 @@ async function executeBotItemReplyV4(cmd, deps) {
     // 重要：兜底必须用 --type handoff（不能用 --type status，status 不会唤醒同机 Bot），且不对答案套不可信围栏
     const tmp = writeTempPromptFile("bot-item-reply-handoff", answerText);
     try {
-      const mailArgs = [
-        "orchestration",
-        "send",
-        "--to",
-        `bot:${safeBotId}`,
-        ...(effectiveNum != null ? ["--item", String(effectiveNum)] : []),
-        "--type",
-        "handoff",
-        "--subject",
-        subject,
-        "--body-file",
-        tmp.filePath,
-        ...envArgs,
-        "--json",
-      ];
-      const mailRes = await deps.runOrca(mailArgs, 60_000);
+      const mailRes = await deps.runOrca(orchestrationSendArgs({ to: `bot:${safeBotId}`, type: "handoff", subject, bodyFile: tmp.filePath, item: effectiveNum, envArgs }), 60_000);
       if (!mailRes.ok) {
         const mailErr = sanitizeOrcaText(String(mailRes.error || "投递失败"));
         throw new Error(`送达 Bot 工作项 ${label} 拍板失败：${primaryError ? `${primaryError}；兜底亦失败：` : ""}${mailErr}`);
@@ -5118,7 +5168,7 @@ async function executeBotItemReplyV4(cmd, deps) {
       via = "mail";
       const nextReqId = mailRes.result?.requestId || mailRes.result?.id;
       if (nextReqId) requestId = safeId(String(nextReqId), "requestId");
-      const nextMessageId = mailRes.result?.messageId;
+      const nextMessageId = readSendReceipt(mailRes.result).messageId;
       if (typeof nextMessageId === "string" && nextMessageId.trim()) messageId = sanitizeOrcaText(nextMessageId.trim()).slice(0, 200);
     } finally {
       tmp.cleanup();
@@ -5262,18 +5312,15 @@ async function v3SimpleCommand(cmd, deps) {
     else args.push("--spec", sanitizeOrcaText(String(p.spec || `重试 Worker ${id}`)).slice(0, 1000));
     args.push(...envArgs, "--json");
     const res = await deps.runOrca(args, 60_000);
-    if (!res.ok) throw new Error(`重试 Worker 失败：${sanitizeOrcaText(res.error)}`);
+    if (!res.ok) throw new Error(`重试 Worker 失败：${workerStartFailure(res.error)}`);
     return { retried: true, retryOfDispatchId: id, dispatchId: res.result?.dispatchId || res.result?.id || null };
   }
   if (cmd.commandType === "worker.send") {
     const id = safeId(p.dispatchId || p.remoteDispatchId, "dispatchId");
     const tmp = writeTempPromptFile("worker-send", wrapUntrustedTaskData(String(p.message || p.body || p.prompt || "")));
     try {
-      const res = await deps.runOrca([
-        "orchestration", "send", "--to", `dispatch:${id}`, "--type", "question",
-        "--subject", sanitizeOrcaText(String(p.subject || "OA 指令")).slice(0, 160), "--body-file", tmp.filePath,
-        ...envArgs, "--json",
-      ], 45_000);
+      const subject = sanitizeOrcaText(String(p.subject || "OA 指令")).slice(0, 160);
+      const res = await deps.runOrca(orchestrationSendArgs({ to: `dispatch:${id}`, type: "question", subject, bodyFile: tmp.filePath, envArgs }), 45_000);
       if (!res.ok) throw new Error(`发送 Worker 消息失败：${sanitizeOrcaText(res.error)}`);
       return { sent: true, dispatchId: id };
     } finally {
@@ -5425,7 +5472,7 @@ async function engineInitiate(cmd, deps, cp, runtime) {
         // 请求 ID 先落盘再调用 CLI：重启后以同一 ID 重发，Orca 回放首次结果，不会双开 Worker
         await deps.saveCheckpoint(cp, "INITIATE", "正在启动开发 Worker…");
         const started = await deps.runOrca(startArgs, 60_000);
-        if (!started.ok) throw new Error(`启动开发 Worker 失败：${sanitizeOrcaText(started.error)}`);
+        if (!started.ok) throw new Error(`启动开发 Worker 失败：${workerStartFailure(started.error)}`);
         cp.dispatchId = assertSafeOrcaIdentifier(String(started.result?.dispatchId || started.result?.id || ""), "dispatchId");
         const wtPath = started.result?.worktreePath || started.result?.worktreeRef || null;
         if (wtPath) {
@@ -5548,7 +5595,7 @@ async function engineRunQa(cmd, deps, cp, runtime) {
       ];
       await deps.saveCheckpoint(cp, "FINALIZE", "正在启动独立 QA Worker…", { phaseStatus: "QA_REVIEWING" });
       const res = await deps.runOrca(args, 60_000);
-      if (!res.ok) throw new Error(`启动 QA Worker 失败：${sanitizeOrcaText(res.error)}`);
+      if (!res.ok) throw new Error(`启动 QA Worker 失败：${workerStartFailure(res.error)}`);
       cp.qaDispatchId = assertSafeOrcaIdentifier(String(res.result?.dispatchId || res.result?.id || ""), "qaDispatchId");
       cp.step = "qa-track";
       await deps.saveCheckpoint(cp, "FINALIZE", "QA Worker 已启动", { phaseStatus: "QA_REVIEWING", qaDispatchId: cp.qaDispatchId });
@@ -5582,10 +5629,9 @@ async function engineRunQa(cmd, deps, cp, runtime) {
       cp.qaRound += 1;
       const fix = writeTempPromptFile("v3-qa-fix", `独立 QA 发现阻断项，请修复并复跑测试：\n\n${summary}`);
       try {
-        await deps.runOrca([
-          "orchestration", "send", "--to", `dispatch:${cp.dispatchId}`, "--type", "question",
-          "--subject", "QA 阻断项修复", "--body-file", fix.filePath, ...envArgs, "--json",
-        ], 45_000);
+        const sent = await deps.runOrca(orchestrationSendArgs({ to: `dispatch:${cp.dispatchId}`, type: "question", subject: "QA 阻断项修复", bodyFile: fix.filePath, envArgs }), 45_000);
+        // 没送到就不能回到「开发 Worker 修复中」空等：那个 Worker 已经收工，不会再有动静
+        if (!sent.ok) throw new Error(`QA 阻断项未能发回开发 Worker：${sanitizeOrcaText(sent.error)}`);
       } finally {
         fix.cleanup();
       }
@@ -6125,7 +6171,7 @@ export async function runCommandsOnce(opts, io = {}) {
     const runCli = io.runOrca ?? (async (args, t = 60_000) => {
       const bin = resolveOrcaBin(io.env ?? process.env, io.platform ?? process.platform, opts.orcaBin);
       const res = await (io.exec ?? execFileWithCwd)(bin, args, t);
-      if (!res.ok) return { ok: false, error: res.error || res.stderr || "orca cli failed" };
+      if (!res.ok) return { ok: false, error: orcaFailureText(res) };
       return parseOrcaJson(res.stdout);
     });
 

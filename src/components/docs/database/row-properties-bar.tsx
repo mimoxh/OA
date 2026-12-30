@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { Table2 } from "lucide-react";
 import { toast } from "sonner";
+import { RowWriteQueue } from "@/components/base/lib/row-writes";
 import { activeProperties } from "@/lib/docs/database/engine";
 import type {
   DatabaseRow,
@@ -27,18 +28,27 @@ export interface RowPropertiesContext {
 
 export function RowPropertiesBar({ initial }: { initial: RowPropertiesContext }) {
   const [row, setRow] = useState<DatabaseRow>(initial.row);
+  const [writes] = useState(() => new RowWriteQueue());
   const fields = activeProperties(initial.properties).filter((p) => p.type !== "title");
 
   const updateProp = async (propertyId: string, value: PropertyValue | null) => {
+    const patch = { properties: { [propertyId]: value } };
     try {
-      const res = await fetch(`/api/docs/databases/${initial.databaseId}/rows/${row.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ properties: { [propertyId]: value } }),
+      await writes.write<DatabaseRow>(row.id, patch, {
+        current: row,
+        fields,
+        show: setRow,
+        write: async () => {
+          const res = await fetch(`/api/docs/databases/${initial.databaseId}/rows/${row.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(patch),
+          });
+          const data = (await res.json()) as { row?: DatabaseRow; error?: string };
+          if (!res.ok || !data.row) throw new Error(data.error ?? "更新属性失败");
+          return data.row;
+        },
       });
-      const data = (await res.json()) as { row?: DatabaseRow; error?: string };
-      if (!res.ok || !data.row) throw new Error(data.error ?? "更新属性失败");
-      setRow(data.row);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "更新属性失败");
     }

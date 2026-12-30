@@ -201,6 +201,13 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 - 上报的群组先按「所有者 + `groupKey`」找群聊。找不到时，如果它的席位已经在某个群聊里，而那个群聊的席位又全在这台机器上，就是同一个群改了名，沿用原来的群聊。只有完整盘点会改写 `groupKey`。
 - 删除：`/messages` 的「删除此群聊」走 `deleteStaleOrcaNativeGroup`。只有所有者能删，会话、成员和消息一起删除；还有席位时返回 409 `native_group_active`。其他人（含超管）得到和群聊不存在时一样的 404，另记一条不含群名的 `denied` 审计。
 
+### Bridge 3.7.1 的发信身份
+
+- `orca orchestration send` 依次从注入的 Orca 会话（`ORCA_AGENT_SESSION_ID`）、`--from`、`ORCA_TERMINAL_HANDLE` 取发件人，都没有就报 `no_active_sender_terminal`。插件后台进程不在任何会话或终端里，所以桥接器一律以自有署名 `--from oa-orca-bridge` 发信。它不是窗格句柄，不会借用别人的收件箱。
+- 从 Orca 聊天或终端里手动启动时会继承到会话身份，与自有署名冲突（`consumer_fenced`），发信的子进程因此去掉这些环境变量（`childEnvFor`）。发信只走 `orchestrationSendArgs`，不要另拼参数。
+- 等答复：`--full` 回执的 `message.to_handle` 是新话题的会话 id，`agent wait` 不认这类发信，桥接器改为轮询 `agent read`，不再 `working` 且有助手消息才算答完；超时按失败回写。会话 id 写进指令检查点，重领时接着等原话题。
+- `orca orchestration worker-start` 只接受绑定了 Run 的 Orca 会话或终端，自有署名会被拒绝。所以后台运行的插件能完成规划、交付和会诊，不能启动开发 / QA Worker，会以明确原因失败。在 Orca 终端里运行桥接器时会保留终端身份给 `worker-start`，按 CLI 的规则应当可用，但还没有用真实派单验证过。
+
 ### 单聊里切换基座 / 模型 / 思考强度
 
 - 接口：`GET / POST /api/orca/bots/[id]/model`（`src/lib/orca/bot-model.ts`）。读取返回当前配置、挂起中的切换、最近一次失败、该 Bot 所在主机上报的目录与是否可切换（`host_unmanaged` / `node_unavailable` / `bridge_upgrade_required` / `cli_unsupported` / `catalog_empty`）。

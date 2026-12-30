@@ -621,9 +621,8 @@ export function BaseWorkspace({
   ) => {
     if (!table || !canWrite) return;
     try {
-      const { orcaTakeover, ...updated } = await client.updateRow(rowId, patch);
+      const { orcaTakeover } = await data.writeRow(rowId, patch);
       toastTakeover(orcaTakeover, "update");
-      data.applyUpdatedRow(updated);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "更新记录失败");
     }
@@ -648,8 +647,8 @@ export function BaseWorkspace({
         const current = row.relations?.[propertyId]?.items.map((item) => item.id) ?? [];
         const nextIds = [...current.filter((id) => !remove.includes(id))];
         for (const id of add) if (!nextIds.includes(id)) nextIds.push(id);
-        const updated = await client.updateRow(rowId, { relations: { [propertyId]: nextIds } });
-        data.applyUpdatedRow(updated);
+        const { orcaTakeover } = await data.writeRow(rowId, { relations: { [propertyId]: nextIds } });
+        toastTakeover(orcaTakeover, "update");
       }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "更新关联失败");

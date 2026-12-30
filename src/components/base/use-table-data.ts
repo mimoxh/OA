@@ -13,11 +13,14 @@ import {
   type FieldDefinition,
   type GroupPage,
   type RowDTO,
+  type RowPatch,
+  type RowWriteDTO,
   type ViewDefinition,
 } from "@/lib/base/core/types";
 import { evaluateRows, isCalendarField } from "./lib/engine-bridge";
 import { serializeViewQuery } from "./lib/field-rules";
 import { insertRowAfter as insertRowAfterRows } from "./lib/row-ops";
+import { RowWriteQueue } from "./lib/row-writes";
 import type { SchemaSaveResult, WorkspaceClient, WorkspacePayload } from "./lib/table-client";
 
 export interface TableData {
@@ -44,6 +47,8 @@ export interface TableData {
   setCalendarRange: (startDay: string, endDay: string) => void;
   applyCreatedRow: (row: RowDTO) => void;
   applyUpdatedRow: (row: RowDTO) => void;
+  /** 写一行并显示结果；多值字段先显示后确认，失败时退回并抛出 */
+  writeRow: (rowId: string, patch: RowPatch) => Promise<RowWriteDTO>;
   applyRemovedRows: (rowIds: readonly string[]) => void;
   applyReorderedRows: (orderedRowIds: readonly string[]) => void;
   insertRowAfter: (row: RowDTO, afterRowId: string) => string[] | null;
@@ -347,12 +352,31 @@ export function useTableData({
     [patchRows, isLoaded],
   );
 
-  const applyUpdatedRow = useCallback(
+  const showRow = useCallback(
     (row: RowDTO) => {
       if (onRowChange?.(loadedRows.current.get(row.id), row) === false) dropRows([row.id]);
       else patchRows((rows) => rows.map((r) => (r.id === row.id ? row : r)));
     },
     [patchRows, dropRows, onRowChange],
+  );
+
+  const [rowWrites] = useState(() => new RowWriteQueue());
+  const applyUpdatedRow = useCallback((row: RowDTO) => showRow(rowWrites.reconcile(row)), [rowWrites, showRow]);
+
+  const writeRow = useCallback(
+    (rowId: string, patch: RowPatch): Promise<RowWriteDTO> =>
+      rowWrites.write<RowWriteDTO>(rowId, patch, {
+        current: loadedRows.current.get(rowId),
+        fields,
+        write: () => client.updateRow(rowId, patch),
+        // 接手结果只交给调用方提示，不留在行上
+        show: (row) => {
+          const shown: RowWriteDTO = { ...row };
+          delete shown.orcaTakeover;
+          showRow(shown);
+        },
+      }),
+    [rowWrites, fields, client, showRow],
   );
 
   const applyRemovedRows = useCallback(
@@ -459,6 +483,7 @@ export function useTableData({
     setCalendarRange,
     applyCreatedRow,
     applyUpdatedRow,
+    writeRow,
     applyRemovedRows,
     applyReorderedRows,
     insertRowAfter,

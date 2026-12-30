@@ -26,7 +26,6 @@ import {
   Type,
   User as UserIcon,
   UserRoundPlus,
-  X,
 } from "lucide-react";
 import { keepSoftKeyboardClosed } from "@/components/mobile/use-mobile-layout";
 import { Avatar } from "@/components/ui/avatar";
@@ -42,6 +41,7 @@ import {
 import type { FieldDefinition, FieldType, RowDTO, TableRef } from "@/lib/base/core/types";
 import { effectiveFieldType, fieldCellValue, fieldLookupTexts } from "../lib/engine-bridge";
 import { isMultiPersonField, personIds } from "../lib/field-rules";
+import { ChipRemoveButton } from "./chip-remove-button";
 import { defaultRelationHref, isNoopChange } from "../lib/relation-picker";
 import { useBaseCellHost } from "./cell-host";
 import { DeliverableCell } from "./deliverable-cell";
@@ -118,17 +118,7 @@ export function OptionPill({ name, color, onRemove }: { name: string; color: Opt
       <span className={cn("size-[7px] shrink-0 rounded-full", dotCls)} aria-hidden />
       <span className="truncate">{name}</span>
       {onRemove && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onRemove();
-          }}
-          className="rounded text-ink-3 hover:bg-hover hover:text-ink"
-          aria-label="移除选项"
-        >
-          <X className="size-3" />
-        </button>
+        <ChipRemoveButton label={`移除${name}`} onRemove={onRemove} />
       )}
     </span>
   );
@@ -531,6 +521,21 @@ export function BaseCell({
         }
       >
         <div className="w-52 space-y-1 p-1.5">
+          {def.type === "multi_select" && selectedOpts.length > 0 && (
+            <div className="mb-1 flex flex-wrap gap-1 border-b border-line pb-1.5" data-selected-chips>
+              {selectedOpts.map((o) => (
+                <OptionPill
+                  key={o.id}
+                  name={o.name}
+                  color={o.color}
+                  onRemove={() => {
+                    const next = selectedIds.filter((id) => id !== o.id);
+                    onUpdateProperty(def.id, next.length ? next : null);
+                  }}
+                />
+              ))}
+            </div>
+          )}
           {options.length === 0 && <div className="px-2 py-2 text-xs text-ink-3">暂无选项，请在列菜单中添加</div>}
           {options.map((opt) => {
             const active = selectedIds.includes(opt.id);
@@ -757,19 +762,12 @@ function MultiPersonCell({
     >
       <div className="w-56 p-1.5">
         {selected.length > 0 && (
-          <div className="mb-1 flex flex-wrap gap-1 border-b border-line pb-1.5">
+          <div className="mb-1 flex flex-wrap gap-1 border-b border-line pb-1.5" data-selected-chips>
             {selected.map((m) => (
-              <span key={m.id} className="inline-flex items-center gap-1 rounded bg-sidebar px-1 py-0.5 text-xs">
+              <span key={m.id} className="inline-flex max-w-full items-center gap-1 rounded bg-sidebar px-1 py-0.5 text-xs">
                 <Avatar name={m.name} color={m.avatarColor} size={14} />
-                <span className="text-ink">{m.name}</span>
-                <button
-                  type="button"
-                  aria-label={`移除${m.name}`}
-                  onClick={() => onChange(ids.filter((id) => id !== m.id))}
-                  className="rounded text-ink-3 hover:text-danger"
-                >
-                  <X className="size-3" />
-                </button>
+                <span className="min-w-0 truncate text-ink">{m.name}</span>
+                <ChipRemoveButton label={`移除${m.name}`} onRemove={() => onChange(ids.filter((id) => id !== m.id))} />
               </span>
             ))}
           </div>

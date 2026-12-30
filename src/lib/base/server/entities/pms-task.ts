@@ -363,12 +363,15 @@ function mapTaskInput(properties: Record<string, unknown>): { input: pms.TaskInp
   if (typeof properties.sys_status === "string") input.status = properties.sys_status as never;
   if (typeof properties.sys_priority === "string") input.priority = properties.sys_priority as never;
   if (properties.sys_assignee !== undefined) input.assigneeId = typeof properties.sys_assignee === "string" && properties.sys_assignee ? properties.sys_assignee : null;
-  if (Array.isArray(properties.sys_collaborators)) input.collaboratorIds = properties.sys_collaborators.filter((x): x is string => typeof x === "string");
+  // 多值字段清空时前端写 null：与空数组同义，漏掉会让「移除最后一位协作人」静默无效
+  if (properties.sys_collaborators === null) input.collaboratorIds = [];
+  else if (Array.isArray(properties.sys_collaborators)) input.collaboratorIds = properties.sys_collaborators.filter((x): x is string => typeof x === "string");
   if (properties.sys_startDate !== undefined) input.startDate = typeof properties.sys_startDate === "string" ? properties.sys_startDate : null;
   if (properties.sys_dueDate !== undefined) input.dueDate = typeof properties.sys_dueDate === "string" ? properties.sys_dueDate : null;
   if (properties.sys_estimateHours !== undefined) input.estimateHours = typeof properties.sys_estimateHours === "number" ? properties.sys_estimateHours : null;
   if (properties.sys_description !== undefined) input.description = typeof properties.sys_description === "string" ? properties.sys_description : null;
-  if (Array.isArray(properties.sys_milestone)) input.milestoneId = properties.sys_milestone[0] ?? null;
+  if (properties.sys_milestone === null) input.milestoneId = null;
+  else if (Array.isArray(properties.sys_milestone)) input.milestoneId = properties.sys_milestone[0] ?? null;
   const ext: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(properties)) {
     if (!isSystemFieldId(key)) ext[key] = value;

@@ -27,7 +27,7 @@ import { REAL_BOT_IDS, REAL_BOT_NAMES, realShapeCliResults, type RealBotKey } fr
 
 const ROOT = path.resolve(__dirname, "../..");
 const BRIDGE = path.join(ROOT, "scripts/orca/oa-orca-bridge.mjs");
-const EXPECTED_VERSION = "3.7.0";
+const EXPECTED_VERSION = "3.7.1";
 
 type Group = { name: string; home: string; bots: RealBotKey[] };
 type CliState = { live?: Group[]; deleted?: Group[]; failingBot?: RealBotKey };

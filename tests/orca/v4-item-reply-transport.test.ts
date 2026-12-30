@@ -255,7 +255,7 @@ describe("v4 拍板服务端校验与回写传输（D7 ~ D10, D15）", () => {
     assert.equal(orchCall[orchCall.indexOf("--item") + 1], "99");
     assert.equal(orchCall[orchCall.indexOf("--type") + 1], "handoff", "兜底必须用 --type handoff 以唤醒同机 Bot，严禁用 status");
     assert.notEqual(orchCall[orchCall.indexOf("--type") + 1], "status");
-    assert.match(orchCall[orchCall.indexOf("--subject") + 1], /主人拍板：Item #99/);
+    assert.match(orchCall.find((a) => a.startsWith("--subject=")) ?? "", /主人拍板：Item #99/);
     assert.equal(bodyFileContent, "【OA 拍板】Item #99「兜底事项」\n采用方案 A");
     assert.equal(fs.existsSync(bodyFilePath), false, "临时 body 文件必须在发送后清理");
   });

@@ -5,10 +5,11 @@
  * 单值关联（如任务的「所属项目」）点选即替换、可一键清空；多值关联逐个勾选 / 取消。
  */
 import { useEffect, useState } from "react";
-import { Check, Loader2, Plus, Search, X } from "lucide-react";
+import { Check, Loader2, Plus, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { FieldDefinition } from "@/lib/base/core/types";
 import type { RelationTarget } from "../lib/table-client";
+import { ChipRemoveButton } from "./chip-remove-button";
 import { relationClear, relationToggle, type RelationChange } from "../lib/relation-picker";
 
 export function ServerRelationPicker({
@@ -69,14 +70,7 @@ export function ServerRelationPicker({
             <span key={item.id} className="inline-flex max-w-full items-center gap-1 rounded bg-accent-soft/70 px-1.5 py-0.5 text-xs text-accent">
               {item.icon && <span className="shrink-0">{item.icon}</span>}
               <span className="truncate">{item.title || "无标题"}</span>
-              <button
-                type="button"
-                aria-label={`移除 ${item.title}`}
-                onClick={() => onChange({ add: [], remove: [item.id] }, single)}
-                className="shrink-0 rounded text-accent/70 hover:text-danger"
-              >
-                <X className="size-3" />
-              </button>
+              <ChipRemoveButton label={`移除${item.title || "无标题"}`} onRemove={() => onChange({ add: [], remove: [item.id] }, single)} />
             </span>
           ))}
         </div>

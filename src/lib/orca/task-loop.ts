@@ -2471,11 +2471,11 @@ export async function stopTaskBotRun(
   actor: { id: string } | null,
   removal: { taskId: string; botId: string; role?: "assignee" | "collaborator" },
   opts: { wakeFetch?: typeof fetch; reason?: string } = {},
-): Promise<{ stopped: boolean }> {
+): Promise<{ stopped: boolean; canceledDeliveries: number }> {
   const now = new Date();
   const statusText = opts.reason ?? "Bot 已移出任务，研发流程已停止（已有评论、附件与 PR 保留）";
   const wakes: (() => Promise<boolean>)[] = [];
-  const stopped = await runSqliteImmediateTx(client, async (tx) => {
+  const { stopped, canceledDeliveries } = await runSqliteImmediateTx(client, async (tx) => {
     const deliveries = await cancelUnboundDeliveries(tx, removal.taskId, removal.botId);
     const run = await tx.taskOrcaRun.findUnique({
       where: { taskId: removal.taskId },
@@ -2538,11 +2538,11 @@ export async function stopTaskBotRun(
     if (runActive || deliveries > 0) {
       await audit(tx, { entityType: "task", entityId: removal.taskId, action: "updated", detail: "Orca Bot 已停止在本任务上的工作（已有评论、附件与 PR 保留）", userId: actor?.id ?? null });
     }
-    return runActive ? run : null;
+    return { stopped: runActive ? run : null, canceledDeliveries: deliveries };
   });
   for (const wake of wakes) void wake();
   if (stopped) await publishTaskRunEvent(client, removal.taskId, stopped.projectId, "CANCELED", statusText);
-  return { stopped: !!stopped };
+  return { stopped: !!stopped, canceledDeliveries };
 }
 
 /**

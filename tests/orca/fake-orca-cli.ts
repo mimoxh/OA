@@ -1,6 +1,7 @@
 /**
  * 假 orca 可执行文件：真跑 Bridge 脚本的测试用它代替 CLI。按参数前缀（可再按 --bot）返回登记好的结果，外壳与退出码照真实 CLI：
  * 成功 { ok: true, result, _meta }、退出码 0；失败 { ok: false, error: { code, message } }、退出码 1。没登记的命令返回空结果。
+ * `orchestration send` 先过与真实 CLI（1.4.327 实测）相同的发件人与类型检查，再看登记的结果；每次调用的参数记进 calls()。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -12,7 +13,18 @@ const args = process.argv.slice(2);
 const joined = args.join(" ");
 const bot = args.includes("--bot") ? args[args.indexOf("--bot") + 1] : undefined;
 const table = JSON.parse(fs.readFileSync(process.env.OA_FAKE_ORCA_TABLE, "utf8"));
-const route = table.routes.find((r) => joined.startsWith(r.prefix) && (r.bot === undefined || r.bot === bot));
+fs.appendFileSync(process.env.OA_FAKE_ORCA_TABLE + ".log", JSON.stringify({ args, sessionEnv: process.env.ORCA_AGENT_SESSION_ID ?? null }) + "\\n");
+const refusal = (() => {
+  if (args[0] !== "orchestration" || !["send", "reply", "ask"].includes(args[1])) return null;
+  const from = args.includes("--from") ? args[args.indexOf("--from") + 1] : null;
+  const session = process.env.ORCA_AGENT_SESSION_ID;
+  if (session && from && from !== "orca_session_id:" + session) return { code: "consumer_fenced", message: "--from " + from + " would act as a different caller." };
+  if (!session && !from && !process.env.ORCA_TERMINAL_HANDLE) return { code: "no_active_sender_terminal", message: "No active sender terminal." };
+  const type = args[args.indexOf("--type") + 1];
+  if (!["status", "dispatch", "worker_done", "merge_ready", "escalation", "handoff", "decision_gate", "question"].includes(type)) return { code: "invalid_argument", message: "Invalid --type: " + type };
+  return null;
+})();
+const route = refusal ? { error: refusal } : table.routes.find((r) => joined.startsWith(r.prefix) && (r.bot === undefined || r.bot === bot));
 if (route && route.error) {
   process.stdout.write(JSON.stringify({ id: "local", ok: false, error: route.error, _meta: { runtimeId: null } }));
   process.exitCode = 1;
@@ -56,6 +68,12 @@ ${FAKE_ORCA_BODY}process.exit();
     }
     const nodeOptions = [process.env.NODE_OPTIONS, `--require "${preload.replace(/\\/g, "/")}"`].filter(Boolean).join(" ");
     this.env = { ...base, NODE_OPTIONS: nodeOptions };
+  }
+
+  /** 到目前为止的全部调用：参数与子进程看到的 Orca 会话身份 */
+  calls(): { args: string[]; sessionEnv: string | null }[] {
+    const log = `${this.table}.log`;
+    return fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [];
   }
 
   setRoutes(routes: readonly FakeOrcaRoute[], runtimeId = "runtime-fake-orca"): void {
