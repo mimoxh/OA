@@ -122,19 +122,19 @@ export async function sweepStagedTaskUploads(client: DbClient, now = new Date())
   return handled;
 }
 
-/** 上传一个暂存文件（与正式任务附件同一套魔数 + 扩展名校验，INLINE 仅限安全图片），返回只对上传人本人有效的令牌 */
+/** 上传一个暂存文件（与正式任务附件同一套魔数 + 扩展名校验，INLINE 仅限安全图片），返回只对上传人本人有效的令牌。文件名原样保留，挂到任务上时才由 addTaskAttachment 处理重名 */
 export async function stageTaskUpload(
   client: DbClient,
   actor: { id: string },
   file: { name: string; bytes: Uint8Array; width?: number | null; height?: number | null },
-  opts: { scope?: StagedTaskUploadScope; now?: Date } = {},
+  opts: { scope?: StagedTaskUploadScope; now?: Date; signal?: AbortSignal } = {},
 ): Promise<StagedTaskUploadDTO> {
   const scope: StagedTaskUploadScope = opts.scope === "INLINE" ? "INLINE" : "ATTACHMENT";
   const check = await vetTaskUpload(actor.id, file, scope);
   const now = opts.now ?? new Date();
   await sweepStagedTaskUploads(client, now).catch(() => 0);
 
-  const { storagePath, sha256 } = await writeTaskUploadFile(file.bytes);
+  const { storagePath, sha256 } = await writeTaskUploadFile(file.bytes, opts.signal);
   const id = storagePath.slice("task-files/".length);
   const image = isImageAttachmentMime(check.mediaType);
   const meta: StagedMeta = {
@@ -152,8 +152,13 @@ export async function stageTaskUpload(
   try {
     await mkdir(taskStagingDir(), { recursive: true });
     const tmp = path.join(taskStagingDir(), `${id}.json.tmp-${randomUUID()}`);
-    await writeFile(tmp, JSON.stringify(meta));
-    await rename(tmp, metaPath(id));
+    try {
+      await writeFile(tmp, JSON.stringify(meta), { signal: opts.signal });
+      await rename(tmp, metaPath(id));
+    } catch (e) {
+      await unlink(tmp).catch(() => {});
+      throw e;
+    }
   } catch (e) {
     await removeTaskUploadFile(storagePath);
     throw e;

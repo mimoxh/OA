@@ -4,11 +4,11 @@
  * 任务描述与任务评论富文本插图编辑器（<TaskRichEditor />）与渲染器（<TaskRichContent />）：
  * - 存储格式为标准 GFM Markdown，100% 向下兼容历史纯文本与带 @成员 的评论；
  * - 工具栏支持粗体、斜体、无序列表、有序列表、待办勾选框、引用、代码块、链接、插入图片，以及「编辑 / 预览」切换；
- * - 支持剪贴板 Ctrl/Cmd+V 粘贴截图与拖拽图片：已有 taskId 直接上传 scope="INLINE"，新建任务弹窗内先用 blob: 预览并在创建后自动上传替换；
+ * - 支持剪贴板 Ctrl/Cmd+V 粘贴截图与拖拽图片：已有 taskId 直接上传 scope="INLINE"（进度排在编辑区下方，传完才插入），新建任务弹窗内先用 blob: 预览并在创建后自动上传替换；
  * - 评论框（allowFiles）还能带文档：上传 scope="COMMENT"，正文里插成链接，渲染成文件胶囊，点开页内预览；
  * - 评论模式完整保留输入 @ 弹出候选成员列表；渲染态自动把 /docs/<id> 转为 DocLinkChip（点击滑出 DocPeekPanel），点击内联图片打开灯箱放大预览。
  */
-import { Fragment, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from "react";
 import {
   Bold,
   CheckSquare,
@@ -19,7 +19,6 @@ import {
   Link2,
   List,
   ListOrdered,
-  Loader2,
   Paperclip,
   Pencil,
   Quote,
@@ -29,9 +28,10 @@ import { Avatar } from "@/components/ui/avatar";
 import { SimpleMarkdown } from "@/components/oa/markdown";
 import { DocLinkChip } from "@/components/base/cells/doc-link-cell";
 import { parseDocLinkId } from "@/lib/base/core/doc-link";
-import { UPLOAD_ACCEPT, UPLOAD_MAX_BYTES } from "@/lib/docs/upload-formats";
+import { extractClipboardFiles } from "@/lib/clipboard";
+import { UPLOAD_ACCEPT } from "@/lib/docs/upload-formats";
 import type { UserOption } from "@/lib/members";
-import { isInlineDisplayImageMime, isTaskAttachmentFileUrl, type TaskAttachmentDTO } from "@/lib/pms/task-attachment-types";
+import { isTaskAttachmentFileUrl } from "@/lib/pms/task-attachment-types";
 import {
   applyToolbarCommand,
   extractMarkdownImages,
@@ -40,34 +40,13 @@ import {
   splitMentionSegments,
   type ToolbarAction,
 } from "@/lib/pms/task-rich";
+import { INLINE_IMAGE_ACCEPT, isInlineImageFile, MAX_FILES_PER_BATCH, rejectedUploadsText, validateTaskUploadFiles } from "@/lib/pms/task-upload-client";
 import { cn } from "@/lib/utils";
+import { TaskFileDropZone } from "./task-file-drop-zone";
 import { TaskFileLink } from "./task-file-link";
 import { TaskImageLightbox, type LightboxImage } from "./task-image-lightbox";
-
-const INLINE_IMAGE_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,image/bmp,.png,.jpg,.jpeg,.webp,.gif,.bmp";
-
-const isInlineImageFile = (f: File) => isInlineDisplayImageMime(f.type) || /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name);
-
-function fallbackInlineFileName(): string {
-  return `screenshot-${Date.now()}.png`;
-}
-
-function readImageDimensions(file: File): Promise<{ width: number; height: number } | null> {
-  return new Promise((resolve) => {
-    if (typeof window === "undefined") return resolve(null);
-    const url = URL.createObjectURL(file);
-    const img = new window.Image();
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      resolve({ width: img.naturalWidth, height: img.naturalHeight });
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      resolve(null);
-    };
-    img.src = url;
-  });
-}
+import { TaskUploadQueueList } from "./task-upload-queue-list";
+import { useTaskUploadQueue } from "./use-task-upload-queue";
 
 // ───────────── 富文本渲染器（描述 / 评论 / 编辑器预览共用） ─────────────
 
@@ -246,16 +225,17 @@ export function TaskRichEditor({
   testId?: string;
   className?: string;
 }) {
+  const rootRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const latestValue = useRef(value);
+  /** 刚插入链接、光标还没落位时的目标位置 */
+  const pendingCursor = useRef<number | null>(null);
   useEffect(() => {
     latestValue.current = value;
   }, [value]);
   const [mode, setMode] = useState<"edit" | "preview">("edit");
-  const [uploading, setUploading] = useState(false);
-  const [dragOver, setDragOver] = useState(false);
   const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
   const [activeMention, setActiveMention] = useState(0);
 
@@ -304,92 +284,67 @@ export function TaskRichEditor({
     });
   };
 
-  /** 上传一个文件到任务；失败时提示原因并返回 null */
-  const uploadFile = async (file: File, id: string) => {
-    if (file.size > UPLOAD_MAX_BYTES) {
-      toast.error(`「${file.name}」超过 50MB 大小限制`);
-      return null;
-    }
-    const image = isInlineImageFile(file);
-    const dims = image ? await readImageDimensions(file) : null;
-    const fd = new FormData();
-    fd.set("scope", image ? "INLINE" : "COMMENT");
-    fd.append("files", file, file.name || fallbackInlineFileName());
-    if (dims) {
-      fd.set("width", String(dims.width));
-      fd.set("height", String(dims.height));
-    }
-    const res = await fetch(`/api/pms/tasks/${encodeURIComponent(id)}/attachments`, { method: "POST", body: fd });
-    const body = (await res.json().catch(() => null)) as { attachment?: TaskAttachmentDTO; error?: string } | null;
-    if (!res.ok || !body?.attachment?.url) {
-      toast.error(body?.error ?? `上传失败（${res.status}）`);
-      return null;
-    }
-    return { name: body.attachment.fileName, url: body.attachment.url, image };
-  };
-
-  const setBusy = (busy: boolean) => {
-    setUploading(busy);
-    onUploadingChange?.(busy);
-  };
-
-  const insertFiles = async (files: File[]) => {
-    if (disabled || uploading) return;
-    const picked = files.filter((f) => allowFiles || isInlineImageFile(f));
-    if (!picked.length) {
-      toast.error("内联插图仅支持 PNG / JPG / WebP / GIF / BMP 格式图片");
-      return;
-    }
-    const added: { name: string; url: string; image: boolean }[] = [];
-    if (taskId) {
-      setBusy(true);
-      try {
-        for (const file of picked) {
-          const item = await uploadFile(file, taskId);
-          if (item) added.push(item);
-        }
-      } catch {
-        toast.error("网络错误，上传失败");
-      } finally {
-        setBusy(false);
-      }
-    } else if (onStageInlineImage) {
-      for (const file of picked) added.push({ name: file.name || "截图.png", url: onStageInlineImage(file), image: true });
-    } else {
-      toast.error("暂不支持在此处插入图片");
-    }
-    if (!added.length) return;
-
-    // 上传期间可能又打了字：插到此刻的内容和光标处，不用上传前的旧内容覆盖
+  /** 把图片 / 文件链接插到此刻的内容和光标处（上传期间可能又打了字）。几个文件可能在同一帧里先后传完，所以内容和光标都当场记下，不等重新渲染 */
+  const insertLinks = (links: { name: string; url: string; image: boolean }[]) => {
+    const el = textareaRef.current;
     let text = latestValue.current;
-    let cursor = textareaRef.current?.selectionStart ?? text.length;
-    for (const f of added) {
+    const caret = pendingCursor.current ?? el?.selectionStart ?? text.length;
+    // 插到光标所在行的行尾：光标可能停在一句话或前一个链接中间，从那里断开会弄坏它
+    const lineEnd = text.indexOf("\n", caret);
+    let cursor = lineEnd < 0 ? text.length : lineEnd;
+    for (const f of links) {
       const next = (f.image ? insertMarkdownImage : insertMarkdownFile)(text, cursor, f.name, f.url);
-      text = next.value.slice(0, maxLength);
-      cursor = Math.min(next.cursor, text.length);
+      if (next.value.length > maxLength) {
+        toast.error(`已到字数上限，「${f.name}」没有插入`);
+        continue;
+      }
+      text = next.value;
+      cursor = next.cursor;
     }
+    if (text === latestValue.current) return;
+    latestValue.current = text;
+    pendingCursor.current = cursor;
     onChange(text);
+    // 用户已经去了别的输入框时不抢焦点
+    const focused = document.activeElement;
+    const takeFocus = !focused || focused === document.body || !!rootRef.current?.contains(focused);
     requestAnimationFrame(() => {
-      textareaRef.current?.focus();
+      pendingCursor.current = null;
+      if (takeFocus) textareaRef.current?.focus();
       textareaRef.current?.setSelectionRange(cursor, cursor);
     });
   };
 
-  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = Array.from(e.clipboardData?.items ?? []).flatMap((item) => (item.kind === "file" && (allowFiles || item.type.startsWith("image/")) ? (item.getAsFile() ?? []) : []));
-    if (!files.length) return;
-    e.preventDefault();
-    void insertFiles(files);
+  const { items: uploads, active: uploading, queue } = useTaskUploadQueue(taskId, (attachment, scope) => {
+    if (attachment.url) insertLinks([{ name: attachment.fileName, url: attachment.url, image: scope === "INLINE" }]);
+  });
+  useEffect(() => {
+    onUploadingChange?.(uploading);
+  }, [uploading, onUploadingChange]);
+
+  const insertFiles = (files: File[]) => {
+    if (disabled) return;
+    if (mode !== "edit") setMode("edit");
+    const scopeOf = (f: File) => (allowFiles && !isInlineImageFile(f) ? "COMMENT" : "INLINE");
+    const images = validateTaskUploadFiles(files.filter((f) => scopeOf(f) === "INLINE"), { scope: "INLINE" });
+    const docs = validateTaskUploadFiles(files.filter((f) => scopeOf(f) === "COMMENT"), { scope: "COMMENT", maxFiles: MAX_FILES_PER_BATCH - images.accepted.length });
+    const problem = rejectedUploadsText([...images.rejected, ...docs.rejected]);
+    if (problem) toast.error(problem);
+    if (taskId) {
+      if (images.accepted.length) queue.enqueue(images.accepted, "INLINE");
+      if (docs.accepted.length) queue.enqueue(docs.accepted, "COMMENT");
+    } else if (onStageInlineImage) {
+      insertLinks(images.accepted.map((file) => ({ name: file.name, url: onStageInlineImage(file), image: true })));
+    } else if (images.accepted.length) {
+      toast.error("暂不支持在此处插入图片");
+    }
   };
 
-  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
-    const files = Array.from(e.dataTransfer?.files ?? []);
+  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = extractClipboardFiles(e.clipboardData).filter((f) => allowFiles || f.type.startsWith("image/"));
     if (!files.length) return;
     e.preventDefault();
-    e.stopPropagation();
-    setDragOver(false);
-    if (mode !== "edit") setMode("edit");
-    void insertFiles(files);
+    insertFiles(files);
   };
 
   const pickers = [
@@ -399,200 +354,190 @@ export function TaskRichEditor({
 
   return (
     <div
+      ref={rootRef}
       data-testid={testId}
       data-task-rich-editor
-      onDragOver={(e) => {
-        if (Array.from(e.dataTransfer?.types ?? []).includes("Files")) {
-          e.preventDefault();
-          setDragOver(true);
-        }
-      }}
-      onDragLeave={() => setDragOver(false)}
-      onDrop={handleDrop}
       className={cn(
-        "relative min-w-0 rounded-md border border-line-strong bg-canvas transition-colors focus-within:border-accent focus-within:ring-[3px] focus-within:ring-accent/15",
-        dragOver && "border-accent bg-accent/5 ring-[3px] ring-accent/20",
+        "min-w-0 rounded-md border border-line-strong bg-canvas transition-colors focus-within:border-accent focus-within:ring-[3px] focus-within:ring-accent/15",
         disabled && "opacity-70",
         className,
       )}
     >
-      {/* 工具栏 */}
-      <div className="flex flex-wrap items-center justify-between gap-1 border-b border-line bg-sidebar/60 px-1.5 py-1">
-        <div className="flex flex-wrap items-center gap-0.5">
-          {TOOLBAR_ITEMS.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              disabled={disabled || uploading}
-              title={item.shortcut ? `${item.label}（${item.shortcut}）` : item.label}
-              aria-label={item.label}
-              data-rich-tool={item.key}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => runToolbar(item.key)}
-              className="flex size-6 items-center justify-center rounded text-ink-2 hover:bg-hover hover:text-ink disabled:opacity-40"
-            >
-              {item.icon}
-            </button>
-          ))}
-          <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden />
-          {pickers.map((p) => (
-            <Fragment key={p.tool}>
+      <TaskFileDropZone onFiles={insertFiles}>
+        {/* 工具栏 */}
+        <div className="flex flex-wrap items-center justify-between gap-1 border-b border-line bg-sidebar/60 px-1.5 py-1">
+          <div className="flex flex-wrap items-center gap-0.5">
+            {TOOLBAR_ITEMS.map((item) => (
               <button
+                key={item.key}
                 type="button"
-                disabled={disabled || uploading}
-                title={`${p.action}（${p.hint}）`}
-                aria-label={p.action}
-                data-rich-tool={p.tool}
-                onClick={() => p.ref.current?.click()}
-                className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-xs text-ink-2 hover:bg-hover hover:text-ink disabled:opacity-40"
+                disabled={disabled}
+                title={item.shortcut ? `${item.label}（${item.shortcut}）` : item.label}
+                aria-label={item.label}
+                data-rich-tool={item.key}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => runToolbar(item.key)}
+                className="flex size-6 items-center justify-center rounded text-ink-2 hover:bg-hover hover:text-ink disabled:opacity-40"
               >
-                {p.icon}
-                <span className="max-sm:hidden">{p.label}</span>
+                {item.icon}
               </button>
-              <input
-                ref={p.ref}
-                type="file"
-                accept={p.accept}
-                multiple
-                className="hidden"
-                onChange={(e) => {
-                  const list = Array.from(e.target.files ?? []);
-                  e.target.value = "";
-                  if (list.length) void insertFiles(list);
-                }}
-              />
-            </Fragment>
-          ))}
-          {uploading && (
-            <span className="inline-flex items-center gap-1 px-1 text-xs text-ink-3" role="status">
-              <Loader2 className="size-3.5 animate-spin text-accent" />
-              上传中…
-            </span>
-          )}
+            ))}
+            <span className="mx-0.5 h-3.5 w-px bg-line" aria-hidden />
+            {pickers.map((p) => (
+              <Fragment key={p.tool}>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  title={`${p.action}（${p.hint}）`}
+                  aria-label={p.action}
+                  data-rich-tool={p.tool}
+                  onClick={() => p.ref.current?.click()}
+                  className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-xs text-ink-2 hover:bg-hover hover:text-ink disabled:opacity-40"
+                >
+                  {p.icon}
+                  <span className="max-sm:hidden">{p.label}</span>
+                </button>
+                <input
+                  ref={p.ref}
+                  type="file"
+                  accept={p.accept}
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    const list = Array.from(e.target.files ?? []);
+                    e.target.value = "";
+                    if (list.length) insertFiles(list);
+                  }}
+                />
+              </Fragment>
+            ))}
+          </div>
+
+          <div className="inline-flex shrink-0 items-center rounded bg-hover/80 p-0.5 text-[11px]">
+            <button
+              type="button"
+              data-rich-mode="edit"
+              onClick={() => setMode("edit")}
+              className={cn(
+                "inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium transition-colors",
+                mode === "edit" ? "bg-canvas text-ink shadow-2xs" : "text-ink-2 hover:text-ink",
+              )}
+            >
+              <Pencil className="size-3" />
+              编辑
+            </button>
+            <button
+              type="button"
+              data-rich-mode="preview"
+              onClick={() => setMode("preview")}
+              className={cn(
+                "inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium transition-colors",
+                mode === "preview" ? "bg-canvas text-ink shadow-2xs" : "text-ink-2 hover:text-ink",
+              )}
+            >
+              <Eye className="size-3" />
+              预览
+            </button>
+          </div>
         </div>
 
-        <div className="inline-flex shrink-0 items-center rounded bg-hover/80 p-0.5 text-[11px]">
-          <button
-            type="button"
-            data-rich-mode="edit"
-            onClick={() => setMode("edit")}
-            className={cn(
-              "inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium transition-colors",
-              mode === "edit" ? "bg-canvas text-ink shadow-2xs" : "text-ink-2 hover:text-ink",
-            )}
-          >
-            <Pencil className="size-3" />
-            编辑
-          </button>
-          <button
-            type="button"
-            data-rich-mode="preview"
-            onClick={() => setMode("preview")}
-            className={cn(
-              "inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium transition-colors",
-              mode === "preview" ? "bg-canvas text-ink shadow-2xs" : "text-ink-2 hover:text-ink",
-            )}
-          >
-            <Eye className="size-3" />
-            预览
-          </button>
-        </div>
-      </div>
-
-      {/* 编辑区 / 预览区 */}
-      {mode === "edit" ? (
-        <textarea
-          ref={textareaRef}
-          autoFocus={autoFocus}
-          rows={rows}
-          value={value}
-          maxLength={maxLength}
-          disabled={disabled}
-          placeholder={placeholder}
-          onPaste={handlePaste}
-          onChange={(e) => {
-            onChange(e.target.value);
-            detectMention(e.target.value, e.target.selectionStart);
-          }}
-          onKeyDown={(e) => {
-            if (mention && matches.length) {
-              if (e.key === "ArrowDown") {
+        {/* 编辑区 / 预览区 */}
+        {mode === "edit" ? (
+          <textarea
+            ref={textareaRef}
+            autoFocus={autoFocus}
+            rows={rows}
+            value={value}
+            maxLength={maxLength}
+            disabled={disabled}
+            placeholder={placeholder}
+            onPaste={handlePaste}
+            onChange={(e) => {
+              onChange(e.target.value);
+              detectMention(e.target.value, e.target.selectionStart);
+            }}
+            onKeyDown={(e) => {
+              if (mention && matches.length) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setActiveMention((a) => (a + 1) % matches.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setActiveMention((a) => (a - 1 + matches.length) % matches.length);
+                  return;
+                }
+                if (e.key === "Enter" || e.key === "Tab") {
+                  e.preventDefault();
+                  pickMention(matches[activeMention]);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setMention(null);
+                  return;
+                }
+              }
+              if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
                 e.preventDefault();
-                setActiveMention((a) => (a + 1) % matches.length);
+                runToolbar("bold");
                 return;
               }
-              if (e.key === "ArrowUp") {
+              if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "i") {
                 e.preventDefault();
-                setActiveMention((a) => (a - 1 + matches.length) % matches.length);
+                runToolbar("italic");
                 return;
               }
-              if (e.key === "Enter" || e.key === "Tab") {
+              if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && onSubmitShortcut) {
                 e.preventDefault();
-                pickMention(matches[activeMention]);
+                onSubmitShortcut();
                 return;
               }
-              if (e.key === "Escape") {
+              if (e.key === "Escape" && onCancel) {
                 e.preventDefault();
                 e.stopPropagation();
-                setMention(null);
-                return;
+                onCancel();
               }
-            }
-            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
-              e.preventDefault();
-              runToolbar("bold");
-              return;
-            }
-            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "i") {
-              e.preventDefault();
-              runToolbar("italic");
-              return;
-            }
-            if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && onSubmitShortcut) {
-              e.preventDefault();
-              onSubmitShortcut();
-              return;
-            }
-            if (e.key === "Escape" && onCancel) {
-              e.preventDefault();
-              e.stopPropagation();
-              onCancel();
-            }
-          }}
-          className="block w-full resize-y bg-transparent px-2.5 py-2 text-sm leading-relaxed text-ink placeholder:text-ink-3 focus:outline-none"
-        />
-      ) : (
-        <div
-          className={cn("min-h-[84px] overflow-x-hidden px-3 py-2", compact && "min-h-[68px]")}
-          data-rich-preview-pane
-        >
-          {value.trim() ? (
-            <TaskRichContent content={value} memberNames={memberNames} compact={compact} />
-          ) : (
-            <div className="py-3 text-center text-xs text-ink-3">暂无内容可预览</div>
-          )}
-        </div>
-      )}
+            }}
+            className="block w-full resize-y bg-transparent px-2.5 py-2 text-sm leading-relaxed text-ink placeholder:text-ink-3 focus:outline-none"
+          />
+        ) : (
+          <div
+            className={cn("min-h-[84px] overflow-x-hidden px-3 py-2", compact && "min-h-[68px]")}
+            data-rich-preview-pane
+          >
+            {value.trim() ? (
+              <TaskRichContent content={value} memberNames={memberNames} compact={compact} />
+            ) : (
+              <div className="py-3 text-center text-xs text-ink-3">暂无内容可预览</div>
+            )}
+          </div>
+        )}
 
-      {/* @成员 提及下拉 */}
-      {mode === "edit" && mention && matches.length > 0 && (
-        <div className="absolute left-2 top-full z-30 mt-1 w-56 rounded-md border border-line bg-canvas p-1 shadow-pop" data-testid="mention-list">
-          {matches.map((u, i) => (
-            <button
-              key={u.id}
-              type="button"
-              onMouseDown={(e) => {
-                e.preventDefault();
-                pickMention(u);
-              }}
-              className={cn("flex h-7 w-full items-center gap-2 rounded px-2 text-left text-sm", i === activeMention ? "bg-hover" : "hover:bg-hover")}
-            >
-              <Avatar name={u.name} color={u.avatarColor} size={18} />
-              <span className="truncate">{u.name}</span>
-            </button>
-          ))}
-        </div>
-      )}
+        <TaskUploadQueueList items={uploads} queue={queue} className="border-t border-line" />
+
+        {/* @成员 提及下拉 */}
+        {mode === "edit" && mention && matches.length > 0 && (
+          <div className="absolute left-2 top-full z-30 mt-1 w-56 rounded-md border border-line bg-canvas p-1 shadow-pop" data-testid="mention-list">
+            {matches.map((u, i) => (
+              <button
+                key={u.id}
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  pickMention(u);
+                }}
+                className={cn("flex h-7 w-full items-center gap-2 rounded px-2 text-left text-sm", i === activeMention ? "bg-hover" : "hover:bg-hover")}
+              >
+                <Avatar name={u.name} color={u.avatarColor} size={18} />
+                <span className="truncate">{u.name}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </TaskFileDropZone>
     </div>
   );
 }

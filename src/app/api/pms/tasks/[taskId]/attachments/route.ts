@@ -17,6 +17,8 @@ import { isTaskAttachmentScope, type ImFileAttachInput, type TaskAttachmentDTO }
 const MAX_FILES_PER_BATCH = 20;
 
 function errorResponse(e: unknown) {
+  // 上传途中客户端取消或断开：没有人在等回应，也不是故障
+  if (e instanceof Error && e.name === "AbortError") return new NextResponse(null, { status: 499 });
   if (e instanceof TaskAttachmentError) {
     return NextResponse.json({ error: e.message }, { status: e.status, headers: { "Cache-Control": "no-store" } });
   }
@@ -84,7 +86,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ taskId: st
         const bytes = new Uint8Array(await file.arrayBuffer());
         const width = parseImageDim(widths[i] ?? null) ?? (fileEntries.length === 1 ? singleW : null);
         const height = parseImageDim(heights[i] ?? null) ?? (fileEntries.length === 1 ? singleH : null);
-        const dto = await uploadTaskAttachment(db, user, taskId, { name: file.name, bytes, width, height }, { scope });
+        const dto = await uploadTaskAttachment(db, user, taskId, { name: file.name, bytes, width, height }, { scope, signal: req.signal });
         created.push(dto);
       }
       if (scope === "ATTACHMENT" && created.length) {

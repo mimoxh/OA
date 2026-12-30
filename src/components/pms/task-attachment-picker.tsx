@@ -2,7 +2,7 @@
 
 /**
  * 统一三页签任务资料选择弹窗（<TaskAttachmentPickerDialog />）：
- * ① 本地上传（多文件拖拽 / 点选 / 粘贴，格式与 50MB 前置校验）
+ * ① 本地上传（多文件拖拽 / 点选 / 粘贴，先选后确认；预检与逐个上传同附件面板共用 task-upload-client）
  * ② OA 云文档（多选搜索 + 直接粘贴 /docs/<id> 链接，实时格式图标）
  * ③ 聊天文件（跨会话按会话、类型[全部/图片/文件]、文件名搜索多选，带缩略图与分页加载）
  *
@@ -10,7 +10,7 @@
  * - taskId 非空：确认时直接提交到 POST /api/pms/tasks/[taskId]/attachments，并回调 onAttached；
  * - taskId 为空（新建任务弹窗草稿态）：确认时回调 onDraftPick 返回所选的本地文件 / 云文档 / 聊天文件。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent } from "react";
 import { Dialog as D } from "radix-ui";
 import { format } from "date-fns";
 import {
@@ -30,7 +30,8 @@ import { Button } from "@/components/ui/button";
 import { DocKindIcon, useDocSummary } from "@/components/docs/doc-peek-panel";
 import { FileKindIcon } from "@/components/file-preview/file-kind-icon";
 import { parseDocLinkId } from "@/lib/base/core/doc-link";
-import { UPLOAD_ACCEPT, UPLOAD_MAX_BYTES, uploadFormatOf } from "@/lib/docs/upload-formats";
+import { extractClipboardFiles } from "@/lib/clipboard";
+import { UPLOAD_ACCEPT } from "@/lib/docs/upload-formats";
 import { formatBytes } from "@/lib/file-preview/kinds";
 import {
   isInlineDisplayImageMime,
@@ -39,7 +40,11 @@ import {
   type TaskAttachmentDTO,
 } from "@/lib/pms/task-attachment-types";
 import { blockUnsavedClose } from "@/components/ui/dialog";
+import { MAX_FILES_PER_BATCH, rejectedUploadsText, TaskUploadError, uploadTaskFileWithProgress, validateTaskUploadFiles } from "@/lib/pms/task-upload-client";
 import { cn } from "@/lib/utils";
+import { TaskFileDropZone } from "./task-file-drop-zone";
+import { TaskUploadProgress } from "./task-upload-queue-list";
+import { notifyRenamedUpload } from "./use-task-upload-queue";
 
 export interface DraftDocPick {
   docId: string;
@@ -119,6 +124,8 @@ export function TaskAttachmentPickerDialog(props: {
   initialTab?: TabKey;
   existingDocIds?: readonly string[];
   existingImAttachmentIds?: readonly string[];
+  /** 还能选几个本地文件（草稿里已有的占名额） */
+  maxFiles?: number;
   onAttached?: (created: TaskAttachmentDTO[]) => void;
   onDraftPick?: (pick: DraftMediaPick) => void;
 }) {
@@ -136,6 +143,7 @@ function PickerDialogBody({
   initialTab = "upload",
   existingDocIds = [],
   existingImAttachmentIds = [],
+  maxFiles = MAX_FILES_PER_BATCH,
   onAttached,
   onDraftPick,
 }: {
@@ -145,6 +153,7 @@ function PickerDialogBody({
   initialTab?: TabKey;
   existingDocIds?: readonly string[];
   existingImAttachmentIds?: readonly string[];
+  maxFiles?: number;
   onAttached?: (created: TaskAttachmentDTO[]) => void;
   onDraftPick?: (pick: DraftMediaPick) => void;
 }) {
@@ -155,7 +164,9 @@ function PickerDialogBody({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [files, setFiles] = useState<File[]>([]);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [dragOver, setDragOver] = useState(false);
+  const [progress, setProgress] = useState<{ index: number; total: number; percent: number; name: string } | null>(null);
+  const currentUpload = useRef<{ abort: () => void } | null>(null);
+  useEffect(() => () => currentUpload.current?.abort(), []);
 
   // ② OA 云文档状态
   const [docQ, setDocQ] = useState("");
@@ -178,40 +189,15 @@ function PickerDialogBody({
 
   // ── 本地文件选择 ──
   const addLocalFiles = (incoming: File[]) => {
-    const errors: string[] = [];
-    const accepted: File[] = [];
-    for (const f of incoming) {
-      if (f.size === 0) {
-        errors.push(`「${f.name}」是空文件`);
-        continue;
-      }
-      if (f.size > UPLOAD_MAX_BYTES) {
-        errors.push(`「${f.name}」超过 50MB 限制`);
-        continue;
-      }
-      if (!uploadFormatOf(f.name)) {
-        errors.push(`不支持上传「${f.name}」`);
-        continue;
-      }
-      accepted.push(f);
-    }
-    if (errors.length) setUploadError(errors[0]);
-    else setUploadError(null);
-    if (accepted.length) {
-      setFiles((prev) => [...prev, ...accepted].slice(0, 20));
-    }
-  };
-
-  const handleUploadDrop = (e: DragEvent<HTMLDivElement>) => {
-    if (!e.dataTransfer?.files?.length) return;
-    e.preventDefault();
-    setDragOver(false);
-    addLocalFiles(Array.from(e.dataTransfer.files));
+    if (submitting) return;
+    const { accepted, rejected } = validateTaskUploadFiles(incoming, { scope: "ATTACHMENT", maxFiles: maxFiles - files.length });
+    setUploadError(rejectedUploadsText(rejected));
+    if (accepted.length) setFiles((prev) => [...prev, ...accepted]);
   };
 
   const handlePaste = (e: ClipboardEvent<HTMLDivElement>) => {
     if (tab !== "upload") return;
-    const pasted = Array.from(e.clipboardData?.files ?? []);
+    const pasted = extractClipboardFiles(e.clipboardData);
     if (pasted.length) {
       e.preventDefault();
       addLocalFiles(pasted);
@@ -355,20 +341,21 @@ function PickerDialogBody({
     setSubmitting(true);
     const createdAll: TaskAttachmentDTO[] = [];
     try {
-      if (files.length > 0) {
-        const fd = new FormData();
-        fd.set("scope", "ATTACHMENT");
-        for (const f of files) fd.append("files", f, f.name);
-        const res = await fetch(`/api/pms/tasks/${encodeURIComponent(taskId)}/attachments`, {
-          method: "POST",
-          body: fd,
+      // 逐个上传：传完一个就从待传列表移走，中途失败或取消时剩下的留着，再点一次接着传
+      for (const [index, file] of files.entries()) {
+        setProgress({ index: index + 1, total: files.length, percent: 0, name: file.name });
+        const handle = uploadTaskFileWithProgress({
+          mode: "direct",
+          taskId,
+          file,
+          scope: "ATTACHMENT",
+          onProgress: (percent) => setProgress((prev) => prev && { ...prev, percent }),
         });
-        const body = (await res.json().catch(() => null)) as { attachments?: TaskAttachmentDTO[]; error?: string } | null;
-        if (!res.ok) {
-          toast.error(body?.error ?? `本地上传失败（${res.status}）`);
-          return;
-        }
-        if (body?.attachments) createdAll.push(...body.attachments);
+        currentUpload.current = handle;
+        const attachment = await handle.promise;
+        createdAll.push(attachment);
+        notifyRenamedUpload(file.name, attachment.fileName);
+        setFiles((prev) => prev.filter((f) => f !== file));
       }
 
       const docIds = [...pickedDocs.keys()];
@@ -393,11 +380,15 @@ function PickerDialogBody({
       }
 
       toast.success(`已添加 ${createdAll.length || totalPicked} 项资料`);
-      onAttached?.(createdAll);
       onOpenChange(false);
-    } catch {
-      toast.error("网络错误，添加资料失败");
+    } catch (e) {
+      if (!(e instanceof TaskUploadError)) toast.error("网络错误，添加资料失败");
+      else if (e.code !== "canceled") toast.error(e.message);
     } finally {
+      // 中途失败时，已经传上去的也要出现在任务里
+      if (createdAll.length) onAttached?.(createdAll);
+      currentUpload.current = null;
+      setProgress(null);
       setSubmitting(false);
     }
   };
@@ -465,13 +456,8 @@ function PickerDialogBody({
             {/* Tab 1: 本地上传 */}
             {tab === "upload" && (
               <div className="space-y-3" data-picker-panel="upload">
-                <div
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setDragOver(true);
-                  }}
-                  onDragLeave={() => setDragOver(false)}
-                  onDrop={handleUploadDrop}
+                <TaskFileDropZone
+                  onFiles={addLocalFiles}
                   onClick={() => fileInputRef.current?.click()}
                   role="button"
                   tabIndex={0}
@@ -481,10 +467,7 @@ function PickerDialogBody({
                       fileInputRef.current?.click();
                     }
                   }}
-                  className={cn(
-                    "flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-4 py-7 text-center transition-colors duration-instant",
-                    dragOver ? "border-accent bg-accent/5" : "border-line-strong bg-sidebar/40 hover:border-accent/60 hover:bg-hover/40",
-                  )}
+                  className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-line-strong bg-sidebar/40 px-4 py-7 text-center transition-colors duration-instant hover:border-accent/60 hover:bg-hover/40"
                 >
                   <FileUp className="size-7 text-ink-3" />
                   <div className="text-sm font-medium text-ink">点击选择文件、拖拽到此处，或直接 Ctrl/Cmd+V 粘贴</div>
@@ -502,7 +485,7 @@ function PickerDialogBody({
                       if (picked.length) addLocalFiles(picked);
                     }}
                   />
-                </div>
+                </TaskFileDropZone>
 
                 {uploadError && <div className="rounded-md bg-danger/10 px-3 py-2 text-xs text-danger">{uploadError}</div>}
 
@@ -514,9 +497,10 @@ function PickerDialogBody({
                         <span className="min-w-0 flex-1 truncate text-[13px] text-ink" title={f.name}>
                           {f.name}
                         </span>
-                        <span className="shrink-0 text-xs tabular-nums text-ink-3">{formatBytes(f.size)}</span>
+                        <span className="shrink-0 font-mono text-xs tabular-nums text-ink-3">{formatBytes(f.size)}</span>
                         <button
                           type="button"
+                          disabled={submitting}
                           aria-label={`移除 ${f.name}`}
                           onClick={() => setFiles((prev) => prev.filter((_, i) => i !== idx))}
                           className="rounded p-1 text-ink-3 hover:bg-hover hover:text-danger"
@@ -714,6 +698,21 @@ function PickerDialogBody({
               </div>
             )}
           </div>
+
+          {progress && (
+            <div className="border-t border-line px-4 py-2" data-picker-progress>
+              <div className="mb-1.5 flex min-w-0 items-center gap-2 text-xs text-ink-2">
+                <span className="shrink-0">
+                  正在上传 <span className="font-mono tabular-nums">{progress.index}/{progress.total}</span>
+                </span>
+                <span className="min-w-0 flex-1 truncate text-ink" title={progress.name}>
+                  {progress.name}
+                </span>
+                <span className="shrink-0 font-mono tabular-nums">{progress.percent}%</span>
+              </div>
+              <TaskUploadProgress percent={progress.percent} label={`${progress.name} 上传进度`} />
+            </div>
+          )}
 
           {/* 底部栏 */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3">

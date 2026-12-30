@@ -108,6 +108,7 @@ function TaskDescriptionSection({
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value ?? "");
+  const [uploading, setUploading] = useState(false);
   const { run, pending } = useAction();
 
   const beginEdit = () => {
@@ -117,6 +118,8 @@ function TaskDescriptionSection({
   };
 
   const commit = () => {
+    // 图片传完才插入正文，这时保存会关掉编辑器、丢掉还在传的图
+    if (uploading) return;
     const cleaned = draft.trim() ? draft : null;
     run(() => onSave(cleaned), {
       success: "描述已保存",
@@ -146,6 +149,7 @@ function TaskDescriptionSection({
             maxLength={50000}
             autoFocus
             disabled={pending}
+            onUploadingChange={setUploading}
             placeholder="输入任务描述（支持 Markdown 排版、直接粘贴截图或拖入图片）…"
             onSubmitShortcut={commit}
             onCancel={() => setEditing(false)}
@@ -157,7 +161,7 @@ function TaskDescriptionSection({
               <Button size="xs" variant="ghost" disabled={pending} onClick={() => setEditing(false)}>
                 取消
               </Button>
-              <Button size="xs" variant="primary" loading={pending} onClick={commit} data-task-save-description>
+              <Button size="xs" variant="primary" loading={pending} disabled={uploading} onClick={commit} data-task-save-description>
                 保存
               </Button>
             </div>

@@ -21,6 +21,8 @@ import {
  * DELETE 撤回本人尚未被消费的令牌（逐件上传中途失败时）。
  */
 function errorResponse(e: unknown) {
+  // 上传途中客户端取消或断开：没有人在等回应，也不是故障
+  if (e instanceof Error && e.name === "AbortError") return new NextResponse(null, { status: 499 });
   if (e instanceof TaskAttachmentError) {
     return NextResponse.json({ error: e.message }, { status: e.status, headers: { "Cache-Control": "no-store" } });
   }
@@ -52,7 +54,7 @@ export async function POST(req: NextRequest) {
   try {
     for (let i = 0; i < files.length; i++) {
       const bytes = new Uint8Array(await files[i].arrayBuffer());
-      uploads.push(await stageTaskUpload(db, user, { name: files[i].name, bytes, width: parseImageDim(widths[i] ?? null), height: parseImageDim(heights[i] ?? null) }, { scope }));
+      uploads.push(await stageTaskUpload(db, user, { name: files[i].name, bytes, width: parseImageDim(widths[i] ?? null), height: parseImageDim(heights[i] ?? null) }, { scope, signal: req.signal }));
     }
     return NextResponse.json({ uploads }, { status: 201, headers: { "Cache-Control": "no-store" } });
   } catch (e) {

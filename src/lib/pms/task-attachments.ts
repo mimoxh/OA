@@ -7,6 +7,7 @@
  *   原消息撤回后任何人都读不到文件，列表里也不再有原文件名（recalledAttachmentIds，桥接节点同样适用）；
  * - INLINE：描述/评论富文本内联插图，与显式 ATTACHMENT 共用 canViewTask 鉴权与级联清盘，但互不污染；
  * - COMMENT：随评论上传的文档，同样只由正文里的链接引用；删评论后不再被引用的 INLINE / COMMENT 一起清掉；
+ * - 同一任务同一用途（scope）里上传的文件不重名：addTaskAttachment 在写事务里自动加序号，返回值与审计都是最终名；
  * - 增删附件一律在写事务里留审计（addTaskAttachment / deleteTaskAttachment），任务动态里也看得到；
  * - 删除任务 / 项目时同步清理 UPLOAD 磁盘物理文件。
  */
@@ -88,14 +89,20 @@ export function resolveTaskUploadPath(storagePath: string): string {
   return full;
 }
 
-export async function writeTaskUploadFile(bytes: Uint8Array): Promise<{ storagePath: string; sha256: string }> {
+/** 先写临时文件再改名。写盘失败或请求中断（signal）时删掉临时文件再抛出 */
+export async function writeTaskUploadFile(bytes: Uint8Array, signal?: AbortSignal): Promise<{ storagePath: string; sha256: string }> {
   const id = randomUUID();
   const storagePath = `task-files/${id}`;
   const dir = taskFilesDir();
   await mkdir(dir, { recursive: true });
   const tmp = path.join(dir, `${id}.tmp-${randomUUID()}`);
-  await writeFile(tmp, bytes);
-  await rename(tmp, resolveTaskUploadPath(storagePath));
+  try {
+    await writeFile(tmp, bytes, { signal });
+    await rename(tmp, resolveTaskUploadPath(storagePath));
+  } catch (e) {
+    await unlink(tmp).catch(() => {});
+    throw e;
+  }
   return { storagePath, sha256: createHash("sha256").update(bytes).digest("hex") };
 }
 
@@ -158,9 +165,47 @@ async function auditTaskAttachment(client: DbClient, action: "attachment_added" 
   await audit(client, { entityType: "task", entityId: row.taskId, action, detail: verb + what, userId });
 }
 
-/** 落一行附件并留痕：所有入口（上传、云文档、聊天文件、暂存挂接）都经过这里。调用方须在写事务里，附件与审计同时成立或同时回滚 */
+export const ATTACHMENT_NAME_MAX = 200;
+/** 点后面超过这个长度就不当扩展名（多半是带句点的长标题） */
+const EXTENSION_MAX = 32;
+
+/** 主体与扩展名（含点）。没有扩展名、仅以点开头（.env）或以点结尾的整个算主体 */
+function splitAttachmentName(name: string): [stem: string, ext: string] {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && dot < name.length - 1 && name.length - dot <= EXTENSION_MAX ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+}
+
+/** 主体 + 后缀，总长不超过上限：只截主体，不切断代理对 */
+function joinAttachmentName(stem: string, suffix: string): string {
+  let kept = stem.slice(0, ATTACHMENT_NAME_MAX - suffix.length);
+  if (kept.length < stem.length && /[\uD800-\uDBFF]$/.test(kept)) kept = kept.slice(0, -1);
+  return kept + suffix;
+}
+
+/** 过长的文件名截短主体，保留扩展名 */
+export const clampAttachmentFileName = (name: string): string => joinAttachmentName(...splitAttachmentName(name));
+
+/** 与 existingNames 重名（不分大小写）时在扩展名前加 (1)、(2)…，取最小的可用序号 */
+export function dedupeAttachmentFileName(rawName: string, existingNames: Iterable<string>): string {
+  const key = (name: string) => name.normalize("NFC").toLowerCase();
+  const taken = new Set(Array.from(existingNames, key));
+  const [stem, ext] = splitAttachmentName(rawName);
+  let name = joinAttachmentName(stem, ext);
+  for (let n = 1; taken.has(key(name)); n += 1) name = joinAttachmentName(stem, ` (${n})${ext}`);
+  return name;
+}
+
+/**
+ * 落一行附件并留痕：所有入口（上传、云文档、聊天文件、暂存挂接）都经过这里。调用方须在写事务里，附件与审计同时成立或同时回滚。
+ * UPLOAD 与同任务同 scope 已上传的文件重名时自动加序号；只和 UPLOAD 比，否则改名会透露查看者无权看到的云文档标题或已撤回的文件名
+ */
 export async function addTaskAttachment(tx: DbClient, actorId: string, data: Omit<Prisma.TaskAttachmentUncheckedCreateInput, "createdById">): Promise<TaskAttachment> {
-  const row = await tx.taskAttachment.create({ data: { ...data, createdById: actorId } });
+  let fileName = data.fileName;
+  if (data.kind === "UPLOAD") {
+    const siblings = await tx.taskAttachment.findMany({ where: { taskId: data.taskId, scope: data.scope, kind: "UPLOAD" }, select: { fileName: true } });
+    fileName = dedupeAttachmentFileName(fileName, siblings.map((s) => s.fileName));
+  }
+  const row = await tx.taskAttachment.create({ data: { ...data, fileName, createdById: actorId } });
   await auditTaskAttachment(tx, "attachment_added", row, actorId);
   return row;
 }
@@ -325,7 +370,8 @@ export async function listTaskAttachments(
 
 /** 上传文件落盘前的全部检查（正式上传与暂存上传共用）：魔数 + 扩展名、内联仅限安全图片、扫描钩子。返回规范化的文件名与类型 */
 export async function vetTaskUpload(actorId: string, file: { name: string; bytes: Uint8Array }, scope: TaskAttachmentScope): Promise<{ fileName: string; mediaType: string }> {
-  const check = checkUpload(file.name, file.bytes);
+  // 先截短主体：checkUpload 对超长名从尾部截，会把扩展名截掉
+  const check = checkUpload(clampAttachmentFileName(file.name.split(/[\\/]/).pop() ?? ""), file.bytes);
   if (!check.ok) throw new TaskAttachmentError(check.status, check.error);
   if (scope === "INLINE" && !isInlineDisplayImageMime(check.mediaType)) {
     throw new TaskAttachmentError(415, "富文本内联插图仅支持 PNG / JPG / WebP / GIF / BMP 图片");
@@ -340,18 +386,20 @@ export async function uploadTaskAttachment(
   actor: TaskAttachmentActor,
   taskId: string,
   file: { name: string; bytes: Uint8Array; width?: number | null; height?: number | null },
-  opts: { scope?: TaskAttachmentScope } = {},
+  /** signal：客户端取消上传时不再落库，已写的文件删掉 */
+  opts: { scope?: TaskAttachmentScope; signal?: AbortSignal } = {},
 ): Promise<TaskAttachmentDTO> {
   await requireEditableTask(client, actor, taskId);
   const scope = opts.scope ?? "ATTACHMENT";
 
   const check = await vetTaskUpload(actor.id, file, scope);
 
-  const { storagePath, sha256 } = await writeTaskUploadFile(file.bytes);
+  const { storagePath, sha256 } = await writeTaskUploadFile(file.bytes, opts.signal);
   let created: TaskAttachment;
   let unsent: string[] = [];
   try {
     created = await runSqliteImmediateTx(client, async (tx) => {
+      opts.signal?.throwIfAborted();
       if (scope === "COMMENT") unsent = await removeUnreferencedUploads(tx, { taskId, scope, createdAt: { lt: new Date(Date.now() - UNSENT_COMMENT_FILE_MS) } }, null);
       return addTaskAttachment(tx, actor.id, {
         taskId,

@@ -84,3 +84,55 @@ export async function copyWithToast(
   }
   return ok;
 }
+
+const IMAGE_EXT: Record<string, string> = { "image/jpeg": "jpg", "image/svg+xml": "svg" };
+/** 浏览器给截图起的名字，不是用户的文件名 */
+const DEFAULT_IMAGE_NAME = /^(?:(?:image|blob)(?:\.\w+)?)?$/i;
+
+/** 截图-YYYYMMDD-HHmmss.ext */
+export function clipboardImageName(mimeType: string, now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const date = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
+  const time = `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  return `截图-${date}-${time}.${IMAGE_EXT[mimeType] ?? (mimeType.split("/")[1] || "png")}`;
+}
+
+/**
+ * 粘贴事件里的全部文件。同一个文件会同时出现在 files 和 items 里，只取一份；
+ * 截图没有自己的名字，换成 clipboardImageName，从资源管理器复制的文件保留原名。
+ */
+export function extractClipboardFiles(data: DataTransfer | null | undefined, now = new Date()): File[] {
+  const files = Array.from(data?.files ?? []);
+  const key = (f: File) => `${f.name}\n${f.size}\n${f.type}`;
+  const seen = files.map(key);
+  for (const item of Array.from(data?.items ?? [])) {
+    const f = item.kind === "file" ? item.getAsFile() : null;
+    if (!f) continue;
+    const at = seen.indexOf(key(f));
+    if (at >= 0) seen.splice(at, 1);
+    else files.push(f);
+  }
+  return files.map((f) => (f.type.startsWith("image/") && DEFAULT_IMAGE_NAME.test(f.name) ? new File([f], clipboardImageName(f.type, now), { type: f.type, lastModified: f.lastModified }) : f));
+}
+
+export type ClipboardFilesResult = { status: "ok"; files: File[] } | { status: "empty" | "unsupported" | "denied" | "error" };
+
+/**
+ * 主动读剪贴板里的图片（须在点击事件里调用，浏览器可能弹出授权）。
+ * 浏览器不让网页这样读取资源管理器里复制的文件，那种情况返回 empty，要靠用户按 Ctrl/Cmd+V 触发粘贴事件。
+ */
+export async function readClipboardFiles(): Promise<ClipboardFilesResult> {
+  const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+  if (typeof clipboard?.read !== "function") return { status: "unsupported" };
+  try {
+    const now = new Date();
+    const files: File[] = [];
+    for (const item of await clipboard.read()) {
+      const type = item.types.find((t) => t === "image/png") ?? item.types.find((t) => t.startsWith("image/"));
+      if (type) files.push(new File([await item.getType(type)], clipboardImageName(type, now), { type }));
+    }
+    return files.length ? { status: "ok", files } : { status: "empty" };
+  } catch (e) {
+    return { status: e instanceof Error && e.name === "NotAllowedError" ? "denied" : "error" };
+  }
+}
