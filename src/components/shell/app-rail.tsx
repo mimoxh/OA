@@ -32,7 +32,7 @@ import { Dot } from "@/components/ui/badge";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuLabel, MenuTrigger } from "@/components/ui/menu";
 import { ContextMenuArea } from "@/components/ui/context-menu";
 import { copyWithToast } from "@/lib/clipboard";
-import { NAV_MODULES } from "@/lib/nav";
+import { NAV_MODULES, studioEntry } from "@/lib/nav";
 import { firstAdminPage, hasPermission, type Permission } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 import { logout } from "@/app/login/actions";
@@ -250,6 +250,7 @@ export function AppRail({
     if (browser?.activeTabId) browser.deactivate();
   };
   const canUse = (app: string, p: Permission) => enabledApps.includes(app) && hasPermission(user.permissions, p);
+  const studioLink = studioEntry(user.permissions, enabledApps);
   const settingsHref = firstAdminPage(user.permissions) ?? "/settings/profile";
 
   // 未读消息数同步到标签页标题与桌面托盘
@@ -310,7 +311,7 @@ export function AppRail({
   const builtins = [
     { id: "@messages", label: "消息", href: "/messages", icon: <MessageCircle />, show: true, active: pathname.startsWith("/messages"), badge: badgeNode(imUnread) },
     { id: "@inbox", label: "收件箱", href: "/inbox", icon: <Inbox />, show: true, active: pathname.startsWith("/inbox"), badge: badgeNode(unread) },
-    { id: "@studio", label: "AI 协作", href: "/studio", icon: <BotMessageSquare />, show: !!studio?.enabled, active: pathname.startsWith("/studio"), badge: badgeNode(aiPending) },
+    { id: "@studio", label: "AI 协作", href: studioLink?.href ?? "/studio", icon: <BotMessageSquare />, show: !!studioLink, active: pathname.startsWith("/studio"), badge: badgeNode(aiPending) },
     { id: "@docs", label: "云文档", href: "/docs", icon: <FileText />, show: canUse("docs", "docs:view"), active: pathname.startsWith("/docs") },
     { id: "@calendar", label: "日历", href: "/oa/calendar", icon: <CalendarDays />, show: canUse("oa", "oa:view"), active: inCalendar },
     { id: "@work", label: "工作台", href: "/work", icon: <LayoutGrid />, show: true, active: workActive },

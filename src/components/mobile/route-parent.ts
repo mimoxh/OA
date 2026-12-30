@@ -21,6 +21,8 @@ const SPECIAL: [pattern: RegExp, parents: string[]][] = [
   [/^\/settings$/, ["/me"]],
   [/^\/settings\/[^/]+$/, ["/settings", "/me"]],
   [/^\/inbox$/, ["/work"]],
+  // 没有 ai:use 的成员直接从工作台进来，进不了 /studio
+  [/^\/studio\/workflows$/, ["/work", "/studio"]],
   [/^\/pms\/projects$/, ["/pms"]],
   [/^\/pms\/projects\/[^/]+$/, ["/pms", "/work"]],
   // 统一任务中心 → PMS 首页；任务永久链接 → 任务中心（也接受从「我的任务」或项目列表进入后退回去）

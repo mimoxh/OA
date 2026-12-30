@@ -1,11 +1,12 @@
 import type { ReactNode } from "react";
-import { BotMessageSquare } from "lucide-react";
+import { BotMessageSquare, Workflow } from "lucide-react";
 import { db } from "@/lib/db";
 import { requirePermission } from "@/lib/auth/dal";
 import { isAiActionSource } from "@/lib/ai/actions/catalog";
 import { loadTrustSettings } from "@/lib/ai/actions/trust";
 import { filterInbox, loadActivityStream, loadAgentsCenter, loadPendingInbox, loadStudioOverview } from "@/lib/ai/studio/center";
 import { INSPECTION_TEMPLATES, isActivityStatus, isStudioModule, parseStudioTab, STUDIO_MODULES, STUDIO_SOURCES } from "@/lib/ai/studio/center-shared";
+import { LinkButton } from "@/components/ui/button";
 import { Page, PageHeader, TopBar } from "@/components/ui/page";
 import { StudioTabs } from "@/components/ai-studio/center/studio-tabs";
 import { StudioOverviewCards } from "@/components/ai-studio/center/overview";
@@ -16,6 +17,7 @@ import { TrustPanel } from "@/components/ai-studio/center/trust-panel";
 import { StudioPlaybooksSection } from "@/components/ai-studio/playbooks";
 import { availablePlaybooks } from "@/lib/ai/studio/playbooks";
 import { getDisabledApps } from "@/lib/apps-store";
+import { hasPermission } from "@/lib/permissions";
 
 /**
  * AI 协作中心：待我拍板收件箱、多智能体与定时巡检、执行轨迹与撤销流、个人信任策略。
@@ -30,6 +32,8 @@ export default async function StudioPage({ searchParams }: PageProps<"/studio">)
   const me = { id: user.id, name: user.name };
   const [overview, disabledApps] = await Promise.all([loadStudioOverview(db, user.id), getDisabledApps(db)]);
   const playbooks = availablePlaybooks(user.permissions, disabledApps).map((p) => p.key);
+
+  const showWorkflows = !disabledApps.has("workflow") && hasPermission(user.permissions, "workflow:view");
 
   let panel: ReactNode;
   if (tab === "inbox") {
@@ -58,6 +62,14 @@ export default async function StudioPage({ searchParams }: PageProps<"/studio">)
           icon={<BotMessageSquare />}
           title="AI 协作中心"
           description="待拍板变更、多智能体巡检、执行轨迹撤销与个人信任治理，一站式掌控 AI 在 OA 中的每一次写操作"
+          actions={
+            showWorkflows && (
+              <LinkButton href="/studio/workflows">
+                <Workflow className="size-3.5" />
+                AI 工作流
+              </LinkButton>
+            )
+          }
         />
         <StudioOverviewCards overview={overview} />
         <StudioPlaybooksSection keys={playbooks} />

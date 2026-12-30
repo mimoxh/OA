@@ -44,6 +44,8 @@ const RULES = {
   toggle: { perm: "workflow:publish", role: "EDITOR", manage: true },
   /** 增删成员、改成员角色 */
   members: { perm: "workflow:edit", role: "OWNER" },
+  /** 归档与恢复 */
+  archive: { perm: "workflow:edit", role: "OWNER" },
 } as const satisfies Record<string, Rule>;
 
 export type WorkflowAction = keyof typeof RULES;
@@ -63,6 +65,7 @@ export class WorkflowAccessError extends Error {
 }
 
 const forbidden = (message: string) => new WorkflowAccessError(403, "forbidden", message);
+const missingPermission = (perm: Permission) => forbidden(`没有执行该操作的权限（需要 ${perm}）`);
 const workflowNotFound = () => new WorkflowAccessError(404, "not_found", "流程不存在或无权访问");
 const runNotFound = () => new WorkflowAccessError(404, "not_found", "运行记录不存在或无权访问");
 
@@ -77,6 +80,13 @@ export async function loadWorkflowActor(client: DbClient, userId: string): Promi
   const user = await client.user.findUnique({ where: { id: userId }, include: USER_ACCESS_INCLUDE });
   if (!user || !user.active || user.isBot) throw forbidden("账号不存在、已停用或不是真人账号，无法使用 AI 工作流");
   return { id: user.id, permissions: userAccessOf(user).permissions };
+}
+
+/** 只需模块层权限的操作：列表、新建 */
+export async function assertWorkflowPermission(client: DbClient, userId: string, perm: "workflow:view" | "workflow:edit"): Promise<WorkflowActor> {
+  const actor = await loadWorkflowActor(client, userId);
+  if (!hasPermission(actor.permissions, perm)) throw missingPermission(perm);
+  return actor;
 }
 
 const canManage = (actor: WorkflowActor) => hasPermission(actor.permissions, "workflow:manage");
@@ -134,7 +144,7 @@ export function canReadRunPayload(actor: WorkflowActor, workflow: WorkflowAclRow
 /** 校验操作人可对流程执行 action，否则抛 WorkflowAccessError。写操作应在事务内用事务 client 调用 */
 export async function assertWorkflowAccess(client: DbClient, userId: string, workflowId: string, action: WorkflowAction): Promise<{ actor: WorkflowActor; role: WorkflowRole | null }> {
   const actor = await loadWorkflowActor(client, userId);
-  if (!hasModulePermission(actor, action)) throw forbidden(`没有执行该操作的权限（需要 ${RULES[action].perm}）`);
+  if (!hasModulePermission(actor, action)) throw missingPermission(RULES[action].perm);
   const workflow = await client.workflow.findUnique({ where: { id: workflowId }, select: workflowAclSelect(actor.id) });
   if (!workflow) throw workflowNotFound();
   const role = workflowRoleOf(actor, workflow);
@@ -145,7 +155,7 @@ export async function assertWorkflowAccess(client: DbClient, userId: string, wor
 /** 校验操作人可读某次运行的元数据 / 输入输出，否则抛 WorkflowAccessError */
 export async function assertWorkflowRunRead(client: DbClient, userId: string, runId: string, what: "meta" | "payload"): Promise<{ actor: WorkflowActor; workflowId: string }> {
   const actor = await loadWorkflowActor(client, userId);
-  if (!hasModulePermission(actor, "view_meta")) throw forbidden("没有执行该操作的权限（需要 workflow:view）");
+  if (!hasModulePermission(actor, "view_meta")) throw missingPermission("workflow:view");
   const run = await client.workflowRun.findUnique({ where: { id: runId }, select: { startedById: true, runAsUserId: true, workflow: { select: workflowAclSelect(actor.id) } } });
   if (!run || !canReadRunMeta(actor, run.workflow)) throw runNotFound();
   if (what === "payload" && !canReadRunPayload(actor, run.workflow, run)) {

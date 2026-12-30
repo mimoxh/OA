@@ -18,7 +18,7 @@ import {
 import type { ReactNode } from "react";
 import { db } from "@/lib/db";
 import { can, getEnabledApps, requireUser } from "@/lib/auth/dal";
-import { NAV_MODULES } from "@/lib/nav";
+import { NAV_MODULES, studioEntry } from "@/lib/nav";
 import { MODULES, type ModuleKey } from "@/lib/permissions";
 import { TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import { formatMoney, formatRelative } from "@/lib/format";
@@ -360,6 +360,7 @@ export default async function WorkPage() {
     tms: { value: inTransit, hint: "运输中", href: "/tms/orders" },
     pms: { value: activeProjects, hint: "进行中的项目", href: "/pms" },
   };
+  const studioLink = studioEntry(user.permissions, [...enabled]);
   const modules = NAV_MODULES.filter((m) => enabled.has(m.key as ModuleKey) && can(user, m.perm));
   const todoTotal = approvalCount + taskCount;
   const today = startOfDay(now);
@@ -540,7 +541,7 @@ export default async function WorkPage() {
             )}
             <ArrowRight className="size-4 text-ink-4" />
           </Link>
-          {can(user, "ai:use") && <AiStudioMobileEntry />}
+          {studioLink && <AiStudioMobileEntry href={studioLink.href} ai={studioLink.ai} />}
           {showOrca && orcaMetric && (
             <MobileEntry
               href="/orca"

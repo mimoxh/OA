@@ -1,0 +1,72 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+import { runAction } from "@/lib/action";
+import { db } from "@/lib/db";
+import { getActiveUsers } from "@/lib/members";
+import { parseInput } from "@/lib/validate";
+import {
+  createWorkflow,
+  listWorkflowMembers,
+  removeWorkflowMember,
+  setWorkflowArchived,
+  setWorkflowEnabled,
+  setWorkflowMember,
+} from "@/lib/workflow/server/definitions";
+
+/** 登录、插件开关与 workflow:view 由 runAction 检查；具体动作的权限点与流程角色由 definitions.ts 检查 */
+const id = z.string().min(1).max(100);
+const revalidate = () => revalidatePath("/studio/workflows");
+
+const createSchema = z.object({ name: z.string(), description: z.string() });
+export async function createWorkflowAction(input: z.input<typeof createSchema>) {
+  return runAction("workflow:view", async (user) => {
+    const created = await createWorkflow(db, user.id, parseInput(createSchema, input));
+    revalidate();
+    return created;
+  });
+}
+
+const enabledSchema = z.object({ workflowId: id, enabled: z.boolean() });
+export async function setWorkflowEnabledAction(input: z.input<typeof enabledSchema>) {
+  return runAction("workflow:view", async (user) => {
+    const v = parseInput(enabledSchema, input);
+    await setWorkflowEnabled(db, user.id, v.workflowId, v.enabled);
+    revalidate();
+  });
+}
+
+const archivedSchema = z.object({ workflowId: id, archived: z.boolean() });
+export async function setWorkflowArchivedAction(input: z.input<typeof archivedSchema>) {
+  return runAction("workflow:view", async (user) => {
+    const v = parseInput(archivedSchema, input);
+    await setWorkflowArchived(db, user.id, v.workflowId, v.archived);
+    revalidate();
+  });
+}
+
+/** 成员抽屉的数据；candidates 是可添加的在职成员 */
+export async function loadWorkflowMembersAction(workflowId: string) {
+  return runAction("workflow:view", async (user) => {
+    const members = await listWorkflowMembers(db, user.id, parseInput(id, workflowId));
+    const taken = new Set(members.map((m) => m.id));
+    return { members, candidates: (await getActiveUsers()).filter((u) => !taken.has(u.id)) };
+  });
+}
+
+const memberSchema = z.object({ workflowId: id, userId: id, role: z.string() });
+export async function setWorkflowMemberAction(input: z.input<typeof memberSchema>) {
+  return runAction("workflow:view", async (user) => {
+    const { workflowId, ...member } = parseInput(memberSchema, input);
+    await setWorkflowMember(db, user.id, workflowId, member);
+  });
+}
+
+const removeSchema = memberSchema.omit({ role: true });
+export async function removeWorkflowMemberAction(input: z.input<typeof removeSchema>) {
+  return runAction("workflow:view", async (user) => {
+    const v = parseInput(removeSchema, input);
+    await removeWorkflowMember(db, user.id, v.workflowId, v.userId);
+  });
+}

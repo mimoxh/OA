@@ -4,8 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Command } from "cmdk";
 import { Dialog as D } from "radix-ui";
-import { BookUser, BotMessageSquare, CornerDownLeft, FileText, GitBranch, Globe, Inbox, LayoutGrid, Loader2, MessageCircle, Search, Sparkles } from "lucide-react";
-import { NAV_MODULES } from "@/lib/nav";
+import { BookUser, BotMessageSquare, CornerDownLeft, FileText, GitBranch, Globe, Inbox, LayoutGrid, Loader2, MessageCircle, Search, Sparkles, Workflow } from "lucide-react";
+import { NAV_MODULES, studioEntry } from "@/lib/nav";
 import { hasPermission } from "@/lib/permissions";
 import { looksLikeInstruction } from "@/lib/ai/studio/shared";
 import { looksLikeWebUrlInput } from "@/lib/browser/url";
@@ -145,6 +145,7 @@ export function CommandPalette({ permissions, enabledApps, showOrca = false }: {
     { href: "/messages", label: "消息", module: "导航", color: "var(--dot-blue)", Icon: MessageCircle },
     { href: "/inbox", label: "收件箱", module: "导航", color: "var(--ink-3)", Icon: Inbox },
     ...(hasPermission(permissions, "ai:use") ? [{ href: "/studio", label: "AI 协作中心", module: "导航", color: "var(--dot-violet)", Icon: BotMessageSquare }] : []),
+    ...(studioEntry(permissions, enabledApps)?.workflows ? [{ href: "/studio/workflows", label: "AI 工作流", module: "扩展插件", color: "var(--dot-violet)", Icon: Workflow }] : []),
     { href: "/work", label: "工作台", module: "导航", color: "var(--ink-3)", Icon: LayoutGrid },
     ...(showOrca ? [{ href: "/orca", label: "Orca 研发", module: "扩展插件", color: "var(--brand)", Icon: GitBranch }] : []),
     { href: "/contacts", label: "通讯录", module: "导航", color: "var(--ink-3)", Icon: BookUser },
