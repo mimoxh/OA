@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 
 export function RatingStars({ value, onChange, size = 14 }: { value: number; onChange?: (v: number) => void; size?: number }) {
   return (
-    <span className="inline-flex items-center gap-0.5" title={`${value} 星`}>
+    <span className="inline-flex items-center gap-0.5" title={`${value} 星`} data-form-value={value}>
       {[1, 2, 3, 4, 5].map((n) => {
         const icon = (
           <Star

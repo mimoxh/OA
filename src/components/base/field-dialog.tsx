@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { controlRowClass } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { makeId } from "@/lib/docs/database/engine";
 import {
@@ -270,7 +271,7 @@ export function FieldEditorDialog({
           </>
         }
       >
-        <div className="space-y-4">
+        <div className="space-y-4" data-form-value={`${type}:${options.map((o) => o.id).join()}`}>
           <div>
             <label className="mb-1 block text-xs font-medium text-ink-2">字段名称</label>
             <input
@@ -359,11 +360,11 @@ export function FieldEditorDialog({
                   </div>
                 ))}
               </div>
-              <div className="flex items-center gap-1.5 pt-1">
+              <div className={cn(controlRowClass, "gap-1.5 pt-1")}>
                 <select
                   value={newOptColor}
                   onChange={(e) => setNewOptColor(e.target.value as OptionColor)}
-                  className="h-7 rounded border border-line bg-canvas px-1.5 text-xs"
+                  className="h-[34px] rounded-[7px] border border-line bg-canvas px-1.5 text-xs"
                 >
                   {OPTION_COLORS.map((c) => (
                     <option key={c} value={c}>
@@ -381,7 +382,7 @@ export function FieldEditorDialog({
                     }
                   }}
                   placeholder="输入新选项名，按回车添加"
-                  className="h-7 flex-1 rounded border border-line bg-canvas px-2 text-xs outline-none focus:border-accent"
+                  className="h-[34px] min-w-0 flex-1 rounded-[7px] border border-line bg-canvas px-2 text-xs outline-none focus:border-accent max-md:h-9"
                 />
                 <Button size="sm" variant="default" onClick={addOption}>
                   <Plus className="size-3.5" />

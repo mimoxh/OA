@@ -122,11 +122,11 @@ function SpaceForm({ space, onDone }: { space?: SpaceFormValue; onDone: () => vo
 function SpaceFields({ v, setV, autoFocus }: { v: SpaceFormValue; setV: (v: SpaceFormValue) => void; autoFocus: boolean }) {
   return (
     <>
-        <div className="flex items-end gap-2">
+        <div className="flex items-end gap-2" data-form-value={`${v.icon}:${v.visibility}`}>
           <div>
             <span className="mb-1 block text-xs font-medium text-ink-2">图标</span>
             <EmojiPicker onSelect={(icon) => setV({ ...v, icon })}>
-              <button type="button" className="flex size-8 items-center justify-center rounded-md border border-line-strong text-lg hover:bg-hover">
+              <button type="button" className="flex size-[34px] items-center justify-center rounded-[7px] border border-line-strong text-lg hover:bg-hover max-md:size-9">
                 {v.icon}
               </button>
             </EmojiPicker>

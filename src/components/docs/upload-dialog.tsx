@@ -197,7 +197,7 @@ export function UploadDialog({
             </>
           }
         >
-          <div className="space-y-3" onDragOver={(e) => hasDraggedFiles(e) && (e.preventDefault(), setOver(true))} onDragLeave={() => setOver(false)} onDrop={onDrop}>
+          <div className="space-y-3" data-form-value={ready.length} onDragOver={(e) => hasDraggedFiles(e) && (e.preventDefault(), setOver(true))} onDragLeave={() => setOver(false)} onDrop={onDrop}>
             <button
               type="button"
               onClick={() => inputRef.current?.click()}

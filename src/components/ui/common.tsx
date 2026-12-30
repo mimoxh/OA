@@ -98,10 +98,14 @@ export function ConfirmDialog({
   );
 }
 
+/** danger 的确认按钮，打开它的按钮也用危险色 */
+const DANGER_TRIGGER: Partial<Record<NonNullable<ButtonProps["variant"]>, ButtonProps["variant"]>> = { default: "danger", ghost: "danger-ghost" };
+
 /** 二次确认按钮 */
-export function ConfirmButton({ title, description, confirmText, danger, onConfirm, ...buttonProps }: Omit<ButtonProps, "onClick" | "title"> & ConfirmOptions) {
+export function ConfirmButton({ title, description, confirmText, danger, onConfirm, variant = "default", ...buttonProps }: Omit<ButtonProps, "onClick" | "title"> & ConfirmOptions) {
   const [open, setOpen] = useState(false);
-  return <ConfirmDialog {...{ title, description, confirmText, danger, onConfirm, open }} onOpenChange={setOpen} trigger={<Button {...buttonProps} />} />;
+  const trigger = <Button variant={(danger && DANGER_TRIGGER[variant]) || variant} {...buttonProps} />;
+  return <ConfirmDialog {...{ title, description, confirmText, danger, onConfirm, open }} onOpenChange={setOpen} trigger={trigger} />;
 }
 
 /** 筛选标签的外观：文字加等宽的数量 */

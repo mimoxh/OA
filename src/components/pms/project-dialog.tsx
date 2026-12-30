@@ -132,6 +132,7 @@ export function ProjectDialog({
         <div className="grid grid-cols-2 gap-3 pb-2">
           <Field label="图标与颜色" className="col-span-2">
             <div className="flex flex-wrap items-center gap-1">
+              <span hidden data-form-value={[form.icon, form.color, ...members].join()} />
               {PROJECT_ICONS.map((i) => (
                 <button
                   key={i}

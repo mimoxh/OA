@@ -106,47 +106,51 @@ function HistoryBody({
       description="编辑时每隔 10 分钟自动保存一个版本，也可以手动保存当前版本"
       className="max-h-[84vh] top-[8vh]"
       footer={
-        <>
-          {onSaveCurrent && (
-            <Button
-              className="mr-auto"
-              loading={saving}
-              onClick={async () => {
-                setSaving(true);
-                const ok = await onSaveCurrent();
-                setSaving(false);
-                if (ok) {
-                  setSelected(null);
-                  setReload((x) => x + 1);
-                }
-              }}
-            >
-              <Save className="size-3.5" />
-              保存当前版本
-            </Button>
-          )}
-          <Button onClick={onClose}>关闭</Button>
-          {canRestore && (
-            <Button
-              variant="primary"
-              disabled={!selected || pending}
-              loading={pending}
-              onClick={() =>
-                selected &&
-                run(() => restoreVersion(selected), {
-                  success: "已恢复到所选版本",
-                  onSuccess: () => {
-                    if (current) onRestored?.(current.title);
-                    onClose();
-                  },
-                })
-              }
-            >
-              <RotateCcw className="size-3.5" />
-              恢复此版本
-            </Button>
-          )}
-        </>
+        (onSaveCurrent || canRestore) && (
+          <>
+            {onSaveCurrent && (
+              <Button
+                className="mr-auto"
+                loading={saving}
+                onClick={async () => {
+                  setSaving(true);
+                  const ok = await onSaveCurrent();
+                  setSaving(false);
+                  if (ok) {
+                    setSelected(null);
+                    setReload((x) => x + 1);
+                  }
+                }}
+              >
+                <Save className="size-3.5" />
+                保存当前版本
+              </Button>
+            )}
+            {canRestore && (
+              <>
+                <Button onClick={onClose}>取消</Button>
+                <Button
+                  variant="primary"
+                  disabled={!selected || pending}
+                  loading={pending}
+                  onClick={() =>
+                    selected &&
+                    run(() => restoreVersion(selected), {
+                      success: "已恢复到所选版本",
+                      onSuccess: () => {
+                        if (current) onRestored?.(current.title);
+                        onClose();
+                      },
+                    })
+                  }
+                >
+                  <RotateCcw className="size-3.5" />
+                  恢复此版本
+                </Button>
+              </>
+            )}
+          </>
+        )
       }
     >
       <div className="flex h-[58vh] gap-4 pb-2">

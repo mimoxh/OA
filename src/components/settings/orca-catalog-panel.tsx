@@ -762,7 +762,7 @@ export function OrcaCatalogButton(props: OrcaCatalogProps) {
       </DialogTrigger>
       <DialogContent
         size="xl"
-        className="max-md:top-[5vh] max-md:max-h-[90vh]"
+        className="max-md:top-[8vh] max-md:max-h-[84vh]"
         title={
           <span className="flex flex-wrap items-center gap-2">
             <span>Orca 模型目录</span>

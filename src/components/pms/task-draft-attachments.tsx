@@ -81,7 +81,7 @@ export function TaskDraftAttachmentsBar({
   const total = draftAttachmentCount(value);
 
   return (
-    <div className="space-y-2 rounded-md border border-line bg-sidebar/40 px-3 py-2" data-task-draft-attachments>
+    <div className="space-y-2 rounded-md border border-line bg-sidebar/40 px-3 py-2" data-task-draft-attachments data-form-value={total}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-2">
           <Paperclip className="size-3.5 text-ink-3" />

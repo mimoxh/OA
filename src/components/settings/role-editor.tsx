@@ -515,9 +515,9 @@ function AddMembersButton({ roleId, candidates }: { roleId: string; candidates: 
       >
         <label className="relative mb-2 block">
           <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-ink-3" />
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索姓名或职位" className="pl-7" />
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索姓名或职位" className="pl-7" data-form-ignore />
         </label>
-        <div className="max-h-72 overflow-y-auto pb-2">
+        <div className="max-h-72 overflow-y-auto pb-2" data-form-value={picked.join()}>
           {list.length === 0 && <p className="py-6 text-center text-xs text-ink-3">没有可添加的成员</p>}
           {list.map((u) => {
             const on = picked.includes(u.id);

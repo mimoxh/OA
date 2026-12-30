@@ -21,6 +21,7 @@ import {
 import { toast } from "sonner";
 import { copyText, copyWithToast, showCopyFallback } from "@/lib/clipboard";
 import { Avatar } from "@/components/ui/avatar";
+import { buttonClass } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/menu";
 import { ActionDropdownMenu, toSheetActions } from "@/components/ui/action-menu";
@@ -119,7 +120,7 @@ function ImageMessage({
               <a
                 href={`${img.url}?download=1`}
                 download={img.filename}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-accent px-3 text-[13px] font-medium text-white hover:bg-accent-hover"
+                className={buttonClass("primary")}
               >
                 <Download className="size-3.5" />
                 下载原图（{formatFileSize(img.size)}）

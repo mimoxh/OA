@@ -159,7 +159,7 @@ export function CommandPalette({ permissions, enabledApps, showOrca = false }: {
     <D.Root open={open} onOpenChange={setOpen}>
       <D.Portal>
         <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-ink/28" />
-        <D.Content className="oa-pop-panel fixed left-1/2 top-[13vh] z-50 w-[calc(100vw-2rem)] max-w-[640px] -translate-x-1/2 overflow-hidden rounded-[12px] border border-line shadow-pop focus:outline-none">
+        <D.Content aria-modal="true" className="oa-pop-panel fixed left-1/2 top-[13vh] z-50 w-[calc(100vw-2rem)] max-w-[640px] -translate-x-1/2 overflow-hidden rounded-[12px] border border-line shadow-pop focus:outline-none">
           <D.Title className="sr-only">全局搜索</D.Title>
           <D.Description className="sr-only">搜索文档、客户、订单、项目等</D.Description>
           <Command

@@ -2,7 +2,7 @@
 
 import { Dialog as D } from "radix-ui";
 import { lazy, Suspense, useEffect, useMemo, type ComponentType } from "react";
-import { Download, X } from "lucide-react";
+import { ArrowLeft, Download } from "lucide-react";
 import { decidePreview, formatBytes, isDarkPreview, type PreviewKind } from "@/lib/file-preview/kinds";
 import { setMobileSystemBarsStyle, useIsMobileApp } from "@/lib/mobile-bridge";
 import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
@@ -82,7 +82,7 @@ export function FilePreviewDialog({ open, onOpenChange, file }: { open: boolean;
     <D.Root open={open} onOpenChange={onOpenChange}>
       <D.Portal>
         {!fullscreen && <D.Overlay className="oa-overlay fixed inset-0 z-[60] bg-black/40" />}
-        <D.Content
+        <D.Content aria-modal="true"
           aria-describedby={undefined}
           data-file-preview={kind}
           onOpenAutoFocus={(e) => e.preventDefault()}
@@ -96,8 +96,8 @@ export function FilePreviewDialog({ open, onOpenChange, file }: { open: boolean;
         >
           {fullscreen ? (
             <div className={cn("flex shrink-0 items-center gap-1 pt-[var(--sat)]", dark ? "bg-dock text-white" : "border-b border-line oa-context text-ink")} data-preview-header>
-              <D.Close className="p-3" aria-label="关闭">
-                <X className="size-6" />
+              <D.Close className="p-3" aria-label="返回">
+                <ArrowLeft className="size-6" />
               </D.Close>
               <div className="min-w-0 flex-1 text-center">
                 <D.Title className={cn("truncate text-sm", dark ? "text-white/90" : "font-medium text-ink")}>{file.fileName}</D.Title>
@@ -106,15 +106,12 @@ export function FilePreviewDialog({ open, onOpenChange, file }: { open: boolean;
               <div className="mr-2">{download}</div>
             </div>
           ) : (
-            <div className={cn("flex h-12 shrink-0 items-center gap-3 pl-4 pr-2", dark ? "bg-dock text-white" : "border-b border-line oa-context text-ink")} data-preview-header>
+            <div className={cn("flex h-12 shrink-0 items-center gap-3 px-4", dark ? "bg-dock text-white" : "border-b border-line oa-context text-ink")} data-preview-header>
               <div className="min-w-0 flex-1">
                 <D.Title className={cn("truncate text-[14px] font-medium", dark ? "text-white/90" : "text-ink")}>{file.fileName}</D.Title>
                 {meta && <div className={cn("truncate text-[11px]", dark ? "text-white/50" : "text-ink-3")}>{meta}</div>}
               </div>
               {download}
-              <D.Close className={cn("rounded-md p-2", dark ? "text-white/80 hover:bg-dock-fg/10" : "text-ink-3 hover:bg-hover hover:text-ink")} aria-label="关闭">
-                <X className="size-5" />
-              </D.Close>
             </div>
           )}
           <div className={cn("relative min-h-0 flex-1", fullscreen && "mb-[var(--sab)]")} data-preview-body>

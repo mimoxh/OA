@@ -5,7 +5,8 @@ import { ArrowDown, ArrowUp, Pencil, Plus, Trash2, X } from "lucide-react";
 import { Button, IconButton } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
-import { Field, Input, Select, Textarea } from "@/components/ui/input";
+import { controlRowClass, Field, Input, Select, Textarea } from "@/components/ui/input";
+import { cn } from "@/lib/utils";
 import { useAction } from "@/components/ui/use-action";
 import { deleteDriver, deleteRoute, deleteVehicle, saveDriver, saveRoute, saveVehicle } from "@/app/(app)/tms/actions";
 import { DRIVER_STATUS, VEHICLE_STATUS } from "@/lib/labels";
@@ -293,7 +294,7 @@ export function RouteDialog({ route, trigger }: { route?: RouteValues; trigger: 
           <Input type="number" min={0} step="0.5" value={v.estimatedHours} onChange={(e) => setV({ ...v, estimatedHours: e.target.value })} />
         </Field>
       </div>
-      <div className="mt-4">
+      <div className="mt-4" data-form-value={v.stops.join("\n")}>
         <div className="mb-1 text-xs font-medium text-ink-2">途经点（按顺序）</div>
         <div className="space-y-1">
           {v.stops.length === 0 && <div className="text-[13px] text-ink-3">暂无途经点</div>}
@@ -313,7 +314,7 @@ export function RouteDialog({ route, trigger }: { route?: RouteValues; trigger: 
             </div>
           ))}
         </div>
-        <div className="mt-2 flex items-center gap-2">
+        <div className={cn(controlRowClass, "mt-2")}>
           <Input
             value={stop}
             onChange={(e) => setStop(e.target.value)}
@@ -324,7 +325,6 @@ export function RouteDialog({ route, trigger }: { route?: RouteValues; trigger: 
               }
             }}
             placeholder="输入途经点后回车添加"
-            className="h-7"
           />
           <Button size="sm" onClick={addStop}>
             <Plus className="size-3.5" />

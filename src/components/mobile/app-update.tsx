@@ -216,7 +216,7 @@ export function AppUpdate() {
     <D.Root open={open} onOpenChange={(v) => (v || canClose) && setOpen(v)}>
       <D.Portal>
         <D.Overlay className="oa-overlay fixed inset-0 z-[90] bg-black/40" />
-        <D.Content
+        <D.Content aria-modal="true"
           data-app-update={required ? "required" : "optional"}
           data-phase={phase}
           onEscapeKeyDown={(e) => !canClose && e.preventDefault()}

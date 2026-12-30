@@ -30,7 +30,7 @@ export function ActionSheet({
     <D.Root open={open} onOpenChange={onOpenChange}>
       <D.Portal>
         <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-black/30" />
-        <D.Content
+        <D.Content aria-modal="true"
           className="oa-sheet-bottom fixed inset-x-0 bottom-0 z-50 select-none pb-[calc(var(--sab)+8px)] shadow-pop [-webkit-touch-callout:none] focus:outline-none"
           onOpenAutoFocus={(e) => e.preventDefault()}
           // 面板在长按过程中弹出，手指仍按着时系统会把后续的长按选字落到面板上

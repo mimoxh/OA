@@ -97,12 +97,13 @@ export function BindLogicalProjectDialog({
         title={mode === "create" ? `同步建 OA 项目 · ${project.displayName}` : `绑定现有项目 · ${project.displayName}`}
         description="选择默认主机检出与推送远端；Bot 主导编排需指定一名 coordinator 主责 Bot。"
         footer={
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] text-danger">{error ?? ""}</span>
+          <>
+            <span className="mr-auto min-w-0 text-[12px] text-danger">{error ?? ""}</span>
+            <Button onClick={() => setOpen(false)}>取消</Button>
             <Button variant="primary" loading={pending} disabled={!canSubmit} onClick={submit}>
               {needsLead && !leadValid ? "BOT_LED 需选择 coordinator 主责 Bot" : "确认"}
             </Button>
-          </div>
+          </>
         }
       >
         <div className="space-y-3 py-1">

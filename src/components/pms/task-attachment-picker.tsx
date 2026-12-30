@@ -24,7 +24,6 @@ import {
   Search,
   Trash2,
   Upload,
-  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -39,6 +38,7 @@ import {
   type ImFileSearchItem,
   type TaskAttachmentDTO,
 } from "@/lib/pms/task-attachment-types";
+import { blockUnsavedClose } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 
 export interface DraftDocPick {
@@ -402,22 +402,26 @@ function PickerDialogBody({
     }
   };
 
+  /** 已经选了资料：点遮罩和 Esc 不关闭 */
+  const guardPicked = (e: { preventDefault: () => void }) => {
+    if (totalPicked) blockUnsavedClose(e);
+  };
+
   return (
       <D.Portal>
         <D.Overlay className="oa-overlay fixed inset-0 z-[58] bg-black/30" />
-        <D.Content
+        <D.Content aria-modal="true"
           aria-describedby={undefined}
           data-task-attachment-picker
           onOpenAutoFocus={(e) => e.preventDefault()}
           onPaste={handlePaste}
-          className="oa-pop-panel fixed left-1/2 top-[8vh] z-[58] flex max-h-[84vh] w-[min(640px,calc(100vw-1.5rem))] -translate-x-1/2 flex-col overflow-hidden rounded-xl shadow-pop focus:outline-none max-md:top-[4vh] max-md:max-h-[90vh]"
+          onPointerDownOutside={guardPicked}
+          onEscapeKeyDown={guardPicked}
+          className="oa-pop-panel fixed left-1/2 top-[8vh] z-[58] flex max-h-[84vh] w-[min(640px,calc(100vw-1.5rem))] -translate-x-1/2 flex-col overflow-hidden rounded-xl shadow-pop focus:outline-none"
         >
           {/* 标题栏 */}
-          <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
+          <div className="border-b border-line px-4 py-3">
             <D.Title className="text-[15px] font-semibold text-ink">添加附件与关联资料</D.Title>
-            <D.Close className="rounded p-1 text-ink-3 hover:bg-hover hover:text-ink" aria-label="关闭">
-              <X className="size-4" />
-            </D.Close>
           </div>
 
           {/* 三页签切换 */}

@@ -883,9 +883,7 @@ function NewAgentForm({ data, presetProviderId, onClose }: { data: AgentFormData
       title="新建 AI Agent"
       description="Agent 会作为联系人出现在通讯录与 IM 中：单聊直接对话，群聊中 @ 它或回复它的消息时回复。"
       footer={
-        empty ? (
-          <Button onClick={onClose}>关闭</Button>
-        ) : (
+        empty ? undefined : (
           <>
             <Button onClick={onClose}>取消</Button>
             <Button

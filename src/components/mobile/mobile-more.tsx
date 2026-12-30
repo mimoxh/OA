@@ -29,7 +29,7 @@ export function MobileMore({ children, label = "更多操作" }: { children: Rea
       </D.Trigger>
       <D.Portal>
         <D.Overlay className="oa-overlay fixed inset-0 z-50 bg-black/30 md:hidden" />
-        <D.Content
+        <D.Content aria-modal="true"
           aria-describedby={undefined}
           onOpenAutoFocus={(e) => e.preventDefault()}
           onClickCapture={onClickCapture}

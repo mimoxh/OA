@@ -16,6 +16,14 @@ Inter 与 Noto Sans SC 本地 WOFF2 按字符区间加载，正文 400、操作 
 
 主操作使用 Button primary（oa-btn-frosted），深灰字、浅白至冷灰玻璃、顶部 1px 镜面高光。普通操作用 oa-btn-keycap，选中用淡雾灰 bg-active，保留可见键盘焦点。执行只需单击，L3 勾选再单击，禁用长按充能。仅过渡明确属性，禁止 transition: all。时长使用 instant / fast / medium / slow / exit，曲线使用 --ease-standard、--ease-expressive、--ease-move、--ease-exit。新增动画必须在 prefers-reduced-motion 关闭。
 
+## 弹窗与表单行
+
+弹窗用 DialogContent，抽屉用 DrawerContent，都没有右上角 ×，点遮罩或按 Esc 关闭。管理、查看、配置类不放单独的「关闭」按钮。表单和确认类在 footer 放「取消」和主按钮，有未保存的改动时点遮罩和 Esc 只提示，由「取消」放弃。原生输入框自动识别，自绘控件用 data-form-value 写出当前值，搜索和筛选用 data-form-ignore 排除。手机上弹窗和抽屉必须露出可点的遮罩；真正铺满屏幕的预览和整页要有左上角「返回」。只有不能跳过的强制更新可以不给关闭方式。
+
+输入框右侧带按钮时用 ActionField：标签在上，输入框与按钮同一行、同高、同圆角，提示在整行下方；没有标签和提示的行用 controlRowClass。
+
+按钮分三级：primary 一个界面一个；default 和 ghost 用于次级与刷新；danger 和 danger-ghost 用于删除、撤销、停用，低饱和红字，悬停微红底。ConfirmButton 传 danger 即可。
+
 ## 页面宽度
 
 普通 `<Page>` 使用 `max-w-page`（1120px），适用于详情、表单和收件箱。工作台、表格、看板和多栏概览使用 `<Page wide>` 与 `max-w-page-wide`（1600px）。避免为单页增加第三档最大宽度。

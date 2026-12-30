@@ -56,9 +56,9 @@ export function eventTimeText(start: Date, end: Date, allDay: boolean) {
   return sameDay ? `${day(start)} ${format(start, "HH:mm")} - ${format(end, "HH:mm")}` : `${day(start)} ${format(start, "HH:mm")} - ${day(end)} ${format(end, "HH:mm")}`;
 }
 
-/** 手机上日程弹窗全屏显示：表单项多，居中小窗要来回滚动，底部按钮也会挤成两行 */
-const MOBILE_FULL =
-  "max-md:inset-0 max-md:left-0 max-md:top-0 max-md:max-h-none max-md:w-full max-md:translate-x-0 max-md:rounded-none max-md:pt-[var(--sat)] max-md:pb-[var(--sab)] max-md:[&>div:last-child]:flex-wrap";
+/** 手机上日程弹窗尽量高：表单项多。顶部和底部各露出一条遮罩，点它就能关闭；底部按钮多时换行 */
+const MOBILE_TALL =
+  "max-md:top-[calc(var(--sat)+3.5rem)] max-md:max-h-[calc(100dvh-var(--sat)-var(--sab)-7rem)] max-md:[&>div:last-child]:flex-wrap";
 
 const dt = (d: Date) => format(d, "yyyy-MM-dd'T'HH:mm");
 const dd = (d: Date) => format(d, "yyyy-MM-dd");
@@ -139,7 +139,7 @@ function EventDetail({ event, meId, onClose }: { event: CalEvent; meId: string; 
   return (
     <DialogContent
       size="md"
-      className={MOBILE_FULL}
+      className={MOBILE_TALL}
       title={
         <span className="flex items-center gap-2">
           <span className="size-3 shrink-0 rounded" style={{ backgroundColor: event.color }} />
@@ -158,7 +158,7 @@ function EventDetail({ event, meId, onClose }: { event: CalEvent; meId: string; 
             />
             <StartMeetingButton eventId={event.id} onClose={onClose} />
           </div>
-          {mine ? (
+          {mine && (
             <div className="flex items-center gap-2 max-md:w-full max-md:[&>button]:h-10 max-md:[&>button]:flex-1" data-event-response>
               <Button
                 variant={mine.status === "declined" ? "danger" : "default"}
@@ -177,8 +177,6 @@ function EventDetail({ event, meId, onClose }: { event: CalEvent; meId: string; 
                 接受
               </Button>
             </div>
-          ) : (
-            <Button onClick={onClose}>关闭</Button>
           )}
         </>
       }
@@ -279,7 +277,7 @@ function EditForm({
   return (
     <DialogContent
       size="md"
-      className={MOBILE_FULL}
+      className={MOBILE_TALL}
       title={event ? "编辑日程" : "新建日程"}
       footer={
         <>

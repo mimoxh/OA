@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 
 type FallbackDetail = { text: string; label?: string };
@@ -29,11 +28,6 @@ export function CopyFallbackHost() {
       <DialogContent
         title={`手动复制${detail?.label ? `：${detail.label}` : ""}`}
         description="浏览器没有允许自动写入剪贴板（通过 HTTP 访问时常见）。内容已选中，请按 Ctrl+C / ⌘C 复制。"
-        footer={
-          <Button variant="primary" onClick={() => setDetail(null)}>
-            完成
-          </Button>
-        }
       >
         <textarea
           data-copy-fallback-dialog

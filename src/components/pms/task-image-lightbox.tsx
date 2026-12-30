@@ -6,7 +6,7 @@
  */
 import { useEffect, useState } from "react";
 import { Dialog as D } from "radix-ui";
-import { ChevronLeft, ChevronRight, Download, RotateCcw, X, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import { ImageViewer } from "@/components/mobile/image-viewer";
 import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
 import { cn } from "@/lib/utils";
@@ -104,7 +104,7 @@ function LightboxInner({
     <D.Root open={open} onOpenChange={onOpenChange}>
       <D.Portal>
         <D.Overlay className="oa-overlay fixed inset-0 z-[65] bg-black/75" />
-        <D.Content
+        <D.Content aria-modal="true"
           aria-describedby={undefined}
           data-task-image-lightbox
           onOpenAutoFocus={(e) => e.preventDefault()}
@@ -158,9 +158,6 @@ function LightboxInner({
                 <Download className="size-3.5" />
                 下载
               </a>
-              <D.Close className="ml-1 rounded-md p-1.5 text-white/80 hover:bg-dock-fg/10 hover:text-white" aria-label="关闭">
-                <X className="size-5" />
-              </D.Close>
             </div>
           </div>
 

@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
+import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { ActionDropdownMenu } from "@/components/ui/action-menu";
@@ -777,10 +778,9 @@ function GroupSettings({
           description={`确定退出「${conv.name}」吗？`}
           footer={
             <>
-              <button onClick={() => setConfirmLeave(false)} className="h-8 rounded-md px-3 text-[13px] text-ink-2 hover:bg-hover">
-                取消
-              </button>
-              <button
+              <Button onClick={() => setConfirmLeave(false)}>取消</Button>
+              <Button
+                variant="danger"
                 onClick={() =>
                   run(() => leaveChat(conv.id), {
                     refresh: false,
@@ -788,10 +788,9 @@ function GroupSettings({
                   })
                 }
                 disabled={pending}
-                className="h-8 rounded-md bg-danger px-3 text-[13px] font-medium text-white disabled:opacity-50"
               >
                 退出群聊
-              </button>
+              </Button>
             </>
           }
         />

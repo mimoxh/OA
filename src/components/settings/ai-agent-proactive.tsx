@@ -64,7 +64,7 @@ export function SendPanel({ view }: { view: ProactiveConfigView }) {
   const [content, setContent] = useState("");
   const usable = view.enabled && view.targets.length > 0;
   return (
-    <div className="space-y-2 rounded-md border border-line bg-sidebar/60 p-3" data-proactive-send>
+    <div className="space-y-2 rounded-md border border-line bg-sidebar/60 p-3" data-proactive-send data-form-ignore>
       <div className="text-sm font-medium text-ink">发送测试 / 自定义消息</div>
       {!usable ? (
         <p className="text-xs text-ink-3">开启主动推送并保存白名单后，可以在这里以助手身份直接发一条消息。</p>

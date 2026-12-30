@@ -1,7 +1,8 @@
 "use client";
 
+import { useEffect, useId, useRef, type KeyboardEvent } from "react";
 import Link from "next/link";
-import { ExternalLink, Trash2, X } from "lucide-react";
+import { ExternalLink, Trash2 } from "lucide-react";
 import type {
   PersonOption,
   PropertyValue,
@@ -10,7 +11,9 @@ import type {
 import type { FieldDefinition, RowDTO, TableRef } from "@/lib/base/core/types";
 import { activeFields } from "@/components/base/lib/engine-bridge";
 import { BaseCell, FieldTypeIcon } from "@/components/base/cells/base-cell";
+import { useBackHandler } from "@/components/mobile/back-stack";
 
+/** 记录抽屉：改动随填随存，点遮罩或按 Esc 关闭；手机上顶部露出一条遮罩 */
 export function RowDrawer({
   row,
   properties,
@@ -42,6 +45,22 @@ export function RowDrawer({
   onDeleteRow: (rowId: string) => void;
   onRowChanged?: (rowId: string) => void;
 }) {
+  const drawer = useRef<HTMLElement>(null);
+  const titleId = useId();
+  const rowId = row?.id;
+  useBackHandler(!!rowId, onClose);
+  useEffect(() => {
+    if (rowId) drawer.current?.focus({ preventScroll: true });
+  }, [rowId]);
+
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    const target = e.target as HTMLElement;
+    if (e.key !== "Escape" || e.defaultPrevented || e.nativeEvent.isComposing || !e.currentTarget.contains(target)) return;
+    // 正在编辑时，第一次 Esc 只结束编辑（失焦即保存），再按一次才关闭
+    if (target.matches("input, textarea, select, [contenteditable='true']")) e.currentTarget.focus({ preventScroll: true });
+    else onClose();
+  };
+
   if (!row) return null;
   const fields = activeFields(properties).filter((p) => p.type !== "title");
   const href = rowHref === undefined ? `/docs/${row.id}` : rowHref;
@@ -49,7 +68,18 @@ export function RowDrawer({
   return (
     <div className="fixed inset-x-0 bottom-0 top-app z-50 flex justify-end max-md:top-0">
       <div className="fixed inset-0 bg-black/20" onClick={onClose} />
-      <aside className="oa-drawer-right relative z-10 flex h-full w-full max-w-lg flex-col border-l border-line shadow-2xl max-md:pt-[var(--sat)] max-md:pb-[var(--sab)]">
+      <aside
+        ref={drawer}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        onKeyDown={onKeyDown}
+        className="oa-drawer-right relative z-10 flex h-full w-full max-w-lg flex-col border-l border-line shadow-2xl focus:outline-none max-md:mt-[calc(var(--sat)+3.5rem)] max-md:h-auto max-md:rounded-t-[var(--radius)] max-md:border-l-0 max-md:border-t max-md:pb-[var(--sab)]"
+      >
+        <h2 id={titleId} className="sr-only">
+          {row.title || "无标题"}
+        </h2>
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-line px-4">
           {href ? (
             <Link
@@ -76,14 +106,6 @@ export function RowDrawer({
                 <Trash2 className="size-4" />
               </button>
             )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex size-7 items-center justify-center rounded text-ink-3 hover:bg-hover hover:text-ink"
-              title="关闭"
-            >
-              <X className="size-4" />
-            </button>
           </div>
         </div>
 

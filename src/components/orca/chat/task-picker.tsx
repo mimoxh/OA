@@ -158,6 +158,7 @@ export function TaskPickerPopover({
           value={q}
           onChange={(e) => setQ(e.target.value)}
           placeholder="搜索任务编号或标题…"
+          data-form-ignore
           className="h-7 border-0 bg-transparent px-0 text-[12.5px] shadow-none focus-visible:ring-0"
           autoFocus
           data-orca-task-picker-input

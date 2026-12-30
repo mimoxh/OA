@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { AudioLines, Binary, Check, ListOrdered, MessageSquare, PlugZap, Plus, Wand2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button, IconButton } from "@/components/ui/button";
-import { Input, Select } from "@/components/ui/input";
+import { controlRowClass, Input, Select } from "@/components/ui/input";
 import { Card } from "@/components/ui/page";
 import { useAction } from "@/components/ui/use-action";
 import { cn } from "@/lib/utils";
@@ -265,7 +265,7 @@ export function TypedModelEditor({
   const counts = AI_MODEL_CAPABILITIES.map((c) => [c, rows.filter((r) => r.capability === c).length] as const).filter(([, n]) => n > 0);
 
   return (
-    <div className="sm:col-span-2" data-typed-models>
+    <div className="sm:col-span-2" data-typed-models data-form-value={rows.map((r) => `${r.model}:${r.capability}`).join()}>
       <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="text-xs font-medium text-ink-2">模型与类型</span>
         {counts.map(([c, n]) => (
@@ -316,10 +316,10 @@ export function TypedModelEditor({
           })}
         </ul>
       )}
-      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+      <div className={cn(controlRowClass, "mt-1.5 flex-wrap gap-1.5")}>
         <Input
           value={draft}
-          className="h-8 min-w-0 flex-1 basis-48 font-mono text-xs"
+          className="min-w-0 flex-1 basis-48 font-mono text-xs"
           placeholder="输入模型 ID，多个用逗号或换行分隔"
           aria-label="添加模型 ID"
           onChange={(e) => setDraft(e.target.value)}
@@ -338,7 +338,7 @@ export function TypedModelEditor({
           }}
         />
         {allowExtra && (
-          <Select aria-label="新模型的类型" className="h-8 w-[112px] text-xs" value={draftCap} onChange={(e) => setDraftCap(e.target.value as AiModelCapabilityType | "AUTO")}>
+          <Select aria-label="新模型的类型" className="w-[112px] text-xs" value={draftCap} onChange={(e) => setDraftCap(e.target.value as AiModelCapabilityType | "AUTO")}>
             <option value="AUTO">自动识别</option>
             {AI_MODEL_CAPABILITIES.map((c) => (
               <option key={c} value={c}>

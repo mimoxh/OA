@@ -207,7 +207,7 @@ export function CsvImportDialog({
           </>
         }
       >
-        <div className="space-y-4 text-xs">
+        <div className="space-y-4 text-xs" data-form-value={bodyRows.length}>
           <label className="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-line-strong bg-sidebar/40 px-4 py-6 text-ink-2 hover:bg-hover/40">
             <Upload className="size-5 text-ink-3" />
             <span className="font-medium text-ink">点击选择 CSV 文件（UTF-8，单次最多导入 500 行）</span>

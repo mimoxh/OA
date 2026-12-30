@@ -2,7 +2,7 @@
 
 import { Dialog as D } from "radix-ui";
 import { lazy, Suspense, useEffect, useMemo, useState, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
-import { Download, ExternalLink, FileText, Lock, PenTool, Rows3, Table2, Trash2, X } from "lucide-react";
+import { Download, ExternalLink, FileText, Lock, PenTool, Rows3, Table2, Trash2 } from "lucide-react";
 import { FileKindIcon } from "@/components/file-preview/file-kind-icon";
 import { PreviewError, PreviewLoading } from "@/components/file-preview/preview-states";
 import type { PreviewBodyProps } from "@/components/file-preview/types";
@@ -10,6 +10,7 @@ import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
 import { buttonClass } from "@/components/ui/button";
 import type { DocPeekFileMeta, DocPeekResult, DocPeekSummary, DocPeekSummaryResult } from "@/lib/docs/peek";
 import { decidePreview, formatBytes, isDarkPreview, resolvePreview, type PreviewKind } from "@/lib/file-preview/kinds";
+import { MOBILE_DRAWER_GAP } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 
 // 正文渲染器（Tiptap）与各格式的预览组件都按需加载：只有打开抽屉时才下载，不拖慢表格首屏
@@ -188,14 +189,14 @@ function PeekContent({ docId }: { docId: string }) {
   return (
     <D.Portal>
       <D.Overlay className="oa-overlay fixed inset-0 z-[55] bg-black/20" />
-      <D.Content
+      <D.Content aria-modal="true"
         aria-describedby={undefined}
         data-doc-peek={docId}
         data-doc-peek-status={state.status}
         onOpenAutoFocus={(e) => e.preventDefault()}
-        className="oa-drawer-right fixed inset-y-0 right-0 z-[55] flex w-[min(640px,100vw)] max-w-full flex-col overflow-hidden border-l border-line shadow-pop focus:outline-none max-md:w-screen max-md:border-l-0"
+        className={cn("oa-drawer-right fixed inset-y-0 right-0 z-[55] flex w-[min(640px,100vw)] max-w-full flex-col overflow-hidden border-l border-line shadow-pop focus:outline-none max-md:w-screen", MOBILE_DRAWER_GAP)}
       >
-        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line pl-4 pr-2 max-md:mt-[var(--sat)]">
+        <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line pl-4 pr-2">
           {doc ? (
             <DocKindIcon doc={doc} className="size-[18px]" />
           ) : state.status === "forbidden" ? (
@@ -223,9 +224,6 @@ function PeekContent({ docId }: { docId: string }) {
               <Download className="size-4" />
             </a>
           )}
-          <D.Close className={iconBtn} aria-label="关闭">
-            <X className="size-5" />
-          </D.Close>
         </header>
 
         <div className="relative flex min-h-0 flex-1 flex-col max-md:mb-[var(--sab)]" data-doc-peek-body>

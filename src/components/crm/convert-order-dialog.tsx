@@ -110,7 +110,7 @@ export function ConvertOrderDialog({
           </Field>
           <div>
             <div className="mb-1 text-xs font-medium text-ink-2">产品明细</div>
-            <div className="rounded-md border border-line">
+            <div className="rounded-md border border-line" data-form-value={rows.map((r) => r.key).join()}>
               <div className="grid grid-cols-[1fr_110px_90px_120px_110px_32px] gap-2 border-b border-line px-2 py-1.5 text-xs text-ink-2">
                 <span>产品</span>
                 <span className="text-right">可用库存</span>

@@ -3,7 +3,8 @@ import { forwardRef, type ButtonHTMLAttributes, type ComponentProps } from "reac
 import { Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-type Variant = "primary" | "default" | "ghost" | "danger" | "subtle";
+/** 三级层级：primary 一个界面一个；default / ghost 是次级与刷新；danger / danger-ghost 用于删除、撤销、停用 */
+type Variant = "primary" | "default" | "ghost" | "danger" | "danger-ghost" | "subtle";
 type Size = "xs" | "sm" | "md";
 
 const variants: Record<Variant, string> = {
@@ -11,7 +12,8 @@ const variants: Record<Variant, string> = {
   default: "oa-btn-keycap",
   ghost: "oa-btn-ghost",
   subtle: "bg-sunken text-ink hover:bg-active active:scale-[0.97] transition-[background-color,transform] duration-instant",
-  danger: "oa-btn-keycap !text-danger hover:!border-danger/40 hover:!bg-tag-red/70",
+  danger: "oa-btn-keycap oa-btn-danger",
+  "danger-ghost": "oa-btn-ghost oa-btn-danger",
 };
 
 const sizes: Record<Size, string> = {

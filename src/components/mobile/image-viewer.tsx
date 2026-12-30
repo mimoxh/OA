@@ -2,7 +2,7 @@
 
 import { Dialog as D } from "radix-ui";
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { Download, X } from "lucide-react";
+import { ArrowLeft, Download } from "lucide-react";
 
 type Pt = { x: number; y: number };
 const MAX_SCALE = 5;
@@ -109,11 +109,11 @@ export function ImageViewer({
       }}
     >
       <D.Portal>
-        <D.Content className="oa-overlay fixed inset-0 z-[60] flex flex-col bg-black focus:outline-none" aria-describedby={undefined}>
+        <D.Content aria-modal="true" className="oa-overlay fixed inset-0 z-[60] flex flex-col bg-black focus:outline-none" aria-describedby={undefined}>
           <D.Title className="sr-only">{alt}</D.Title>
           <div className="flex shrink-0 items-center justify-between pt-[var(--sat)] text-white">
-            <D.Close className="p-3" aria-label="关闭">
-              <X className="size-6" />
+            <D.Close className="p-3" aria-label="返回">
+              <ArrowLeft className="size-6" />
             </D.Close>
             <span className="min-w-0 flex-1 truncate text-center text-sm text-white/80">{alt}</span>
             <span className="w-12" />
