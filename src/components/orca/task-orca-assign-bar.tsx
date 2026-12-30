@@ -304,7 +304,7 @@ export function TaskOrcaConfigBar({
               {value.workMode === "BOT_LED"
                 ? "创建后由协调者主责 Bot 主导编排：拆解工作项、跨机调度 Worker 并在需要时向你提问。"
                 : value.executionMode === "PLAN_FIRST"
-                  ? "创建后将由所选 Bot 先只读摸底代码与资料并回写方案，待你或项目管理员拍板后再启动开发。"
+                  ? "创建后会在 Orca 给所选 Bot 开一个话题，方案和要你决定的事都在话题里继续。"
                   : "创建后将直接派发隔离工作区开发并回写 PR（合并仍需项目管理员或创建人确认）。"}
             </span>
           </div>

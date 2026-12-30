@@ -20,7 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const BRIDGE_VERSION = "3.7.1";
+export const BRIDGE_VERSION = "3.7.2";
 const USER_AGENT = `oa-orca-bridge/${BRIDGE_VERSION}`;
 const REDACTED = "[REDACTED]";
 
@@ -3425,71 +3425,6 @@ export function wrapUntrustedTaskData(rawText) {
   return `${PROMPT_FENCE_START}\n${safeBody}\n${PROMPT_FENCE_END}`;
 }
 
-/** 从规划 Bot 的回复中提取结构化需求规格、实施方案与待拍板决策问题 JSON */
-export function extractStructuredPlanFromReply(replyText) {
-  const clean = sanitizeOrcaText(String(replyText ?? "")).trim();
-  const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(clean);
-  const candidates = [];
-  if (fenceMatch && fenceMatch[1]) candidates.push(fenceMatch[1].trim());
-  const firstBrace = clean.indexOf("{");
-  const lastBrace = clean.lastIndexOf("}");
-  if (firstBrace >= 0 && lastBrace > firstBrace) candidates.push(clean.slice(firstBrace, lastBrace + 1));
-
-  for (const raw of candidates) {
-    try {
-      const obj = JSON.parse(raw);
-      if (obj && typeof obj === "object" && !Array.isArray(obj)) {
-        const refinedSpecMarkdown =
-          typeof obj.refinedSpecMarkdown === "string"
-            ? sanitizeOrcaText(obj.refinedSpecMarkdown)
-            : typeof obj.refinedSpec === "string"
-              ? sanitizeOrcaText(obj.refinedSpec)
-              : null;
-        const planMarkdown =
-          typeof obj.planMarkdown === "string"
-            ? sanitizeOrcaText(obj.planMarkdown)
-            : typeof obj.plan === "string"
-              ? sanitizeOrcaText(obj.plan)
-              : null;
-        const questions = Array.isArray(obj.questions)
-          ? obj.questions
-              .filter((q) => q && typeof q === "object" && typeof q.question === "string")
-              .slice(0, 20)
-              .map((q, idx) => ({
-                id: typeof q.id === "string" && q.id.trim() ? q.id.trim() : `q_${idx + 1}`,
-                question: sanitizeOrcaText(String(q.question)),
-                multi: q.multi === true,
-                options: Array.isArray(q.options)
-                  ? q.options
-                      .filter((o) => o && typeof o === "object" && typeof o.label === "string")
-                      .slice(0, 12)
-                      .map((o) => ({
-                        label: sanitizeOrcaText(String(o.label)),
-                        detail: typeof o.detail === "string" ? sanitizeOrcaText(o.detail) : null,
-                        recommended: o.recommended === true,
-                      }))
-                  : [],
-              }))
-          : [];
-        if (refinedSpecMarkdown || planMarkdown || questions.length > 0) {
-          return {
-            refinedSpecMarkdown: refinedSpecMarkdown || clean,
-            planMarkdown: planMarkdown || clean,
-            questions,
-          };
-        }
-      }
-    } catch {
-      // try next candidate
-    }
-  }
-  return {
-    refinedSpecMarkdown: clean || "（规划助手未返回文本内容）",
-    planMarkdown: clean || "（规划助手未返回实施方案）",
-    questions: [],
-  };
-}
-
 function makeSafeSlug(raw, fallback = "task") {
   const s = String(raw || "")
     .toLowerCase()
@@ -3845,7 +3780,7 @@ async function awaitBotReply(runOrca, orcaSessionId, envArgs, { timeoutMs, pollM
 }
 
 /**
- * 给 Bot 开独立新话题并取回答复（规划 / 评论交付 / 会诊 / 群话题共用），绝不发进 Bot 的 Home 会话。
+ * 给 Bot 开独立新话题并取回答复（群话题用；任务协同指令发完即止，见 handOffTaskToOrca），绝不发进 Bot 的 Home 会话。
  * 会话 id 先写进检查点：桥接器中途重启后重领同一条指令时接着等原话题，不会再开第二个。
  */
 async function askBotInNewTopic({ cmd, runOrca, reportProgress, envArgs, botId, subject, bodyFile, failLabel, waitingText, timeoutMs, pollMs, toolPollMs = null }) {
@@ -3869,6 +3804,111 @@ async function askBotInNewTopic({ cmd, runOrca, reportProgress, envArgs, botId, 
   return { orcaSessionId, ...answer, replyText: answer.replyText || receipt.reply };
 }
 
+/** 任务协同指令：不读答复、不解析答复，之后的沟通都在 Orca 话题里进行 */
+const TASK_HANDOFF_COMMANDS = new Set(["task.plan_requested", "task.plan_feedback", "task.deliver_requested", "task.bot_consult"]);
+const TOPIC_TITLE_MAX = 80;
+
+function oneLine(value) {
+  return sanitizeOrcaText(String(value ?? "")).replace(/\s+/g, " ").trim();
+}
+
+function taskHeadline(code, title) {
+  return [oneLine(code), oneLine(title)].filter(Boolean).join(" ");
+}
+
+/** 话题标题：`[OA] <编号> <任务标题>`，超长按字符截断 */
+export function taskTopicTitle(code, title) {
+  const chars = [...`[OA] ${taskHeadline(code, title) || "任务"}`];
+  return chars.length > TOPIC_TITLE_MAX ? `${chars.slice(0, TOPIC_TITLE_MAX - 1).join("")}…` : chars.join("");
+}
+
+/** 负责人的回答与补充意见，每个问题一行 */
+function formatFeedback(answers, questions) {
+  const questionText = new Map((Array.isArray(questions) ? questions : []).map((q) => [q.id, q.question]));
+  const lines = (Array.isArray(answers?.answers) ? answers.answers : [])
+    .filter((a) => a?.selected?.length || a?.note)
+    .map((a) => `- ${questionText.get(a.questionId) ?? a.questionId}：${[(a.selected ?? []).join("、"), a.note].filter(Boolean).join("；")}`);
+  return [lines.join("\n"), answers?.extraFeedback].filter(Boolean).join("\n\n");
+}
+
+/**
+ * 发给 Bot 的需求正文，写法和负责人自己在 Orca 里提需求一样。
+ * 必须以 `/grill-me ` 开头，Orca 才会展开这个技能；末尾一行是回写 OA 的线索，不强求。
+ */
+export function composeTaskHandoffBody(commandType, task, payload, taskUrl) {
+  const section = (title, text) => (typeof text === "string" && text.trim() ? `## ${title}\n\n${text.trim()}` : "");
+  const repo = task.targetRepo?.displayName ? `仓库：${oneLine(task.targetRepo.displayName)}${task.targetRepo.baseBranch ? `（基线分支 ${oneLine(task.targetRepo.baseBranch)}）` : ""}` : "";
+  const project = task.projectName ? `项目：${oneLine(task.projectName)}${task.projectCode ? `（${oneLine(task.projectCode)}）` : ""}` : "";
+  const code = oneLine(task.taskCode);
+  const body = [
+    `/grill-me ${taskHeadline(task.taskCode, task.title)}`,
+    commandType === "task.bot_consult" ? section("想请你看的问题", payload.prompt) : "",
+    commandType === "task.plan_feedback" ? section("补充意见", formatFeedback(task.answers ?? payload.answers, task.questions)) : "",
+    [project, repo].filter(Boolean).join("\n"),
+    section("任务描述", task.description),
+    section("验收标准", task.acceptanceNotes),
+    commandType === "task.plan_feedback" ? section("当前方案", task.planMarkdown) : "",
+  ].filter(Boolean).join("\n\n");
+  const clue = `OA 任务：${code ? `${code}（ID：${task.taskId}）` : `ID ${task.taskId}`}${taskUrl ? `，${taskUrl}` : ""}（如需回写评论或更新状态，可按需使用 oa-task CLI）`;
+  return `${sanitizeOrcaText(body)}\n\n---\n${clue}\n`;
+}
+
+/**
+ * 给 Bot 开一个新话题说明任务，发出去就算完成。
+ * 发出后立刻把「已发」记到本机状态与指令检查点：回执没送到、桥接器重启、换进程重领同一条指令时，都按已送达回执，不会再开第二个话题。
+ */
+async function handOffTaskToOrca(cmd, { runOrca, reportProgress, envArgs, statePath, ctxConfig, fetchImpl }) {
+  const p = cmd.payload || {};
+  const botId = assertSafeOrcaIdentifier(p.orcaBotId, "orcaBotId");
+  const receipt = (topicSessionId, topicTitle) => ({
+    handedOff: true,
+    orcaSessionId: topicSessionId,
+    topicTitle,
+    orcaBotId: botId,
+    session: topicSessionId ? { orcaSessionId: topicSessionId, sessionKind: "bot_chat", orcaBotId: botId, title: topicTitle, state: "waiting" } : null,
+  });
+
+  const sent = loadEngineCheckpoint(statePath, cmd.id, cmd.checkpoint).checkpoint;
+  if (sent?.topicSent || sent?.topicSessionId) return receipt(sent.topicSessionId ?? null, sent.topicTitle ?? taskTopicTitle(p.taskCode, p.title));
+
+  await reportProgress({ statusText: `正在 Orca 里给 ${p.botName || "Orca Bot"} 开新话题…` });
+  let task = { taskId: p.taskId, taskCode: p.taskCode, title: p.title, projectName: p.projectName, projectCode: p.projectCode, description: p.brief };
+  // 未绑定仓库的交付没有研发运行，任务内容由 OA 直接放在载荷里
+  if (cmd.commandType !== "task.deliver_requested") {
+    const ctxRes = await getJson(`${ctxConfig.url}/api/orca/bridge/tasks/${encodeURIComponent(p.taskId)}/context?commandId=${encodeURIComponent(String(cmd.id || ""))}`, { token: ctxConfig.token, fetchImpl });
+    if (ctxRes.ok) task = ctxRes.data;
+    // 会诊的问题就在载荷里，拿不到任务详情也照样能问
+    else if (cmd.commandType !== "task.bot_consult") throw new Error(`拉取 OA 任务上下文失败：${sanitizeOrcaText(ctxRes.error)}`);
+  }
+
+  const topicTitle = taskTopicTitle(task.taskCode, task.title);
+  const taskUrl = ctxConfig.url ? `${ctxConfig.url}/pms/tasks/${encodeURIComponent(p.taskId)}` : null;
+  const tmp = writeTempPromptFile("handoff", composeTaskHandoffBody(cmd.commandType, { ...task, taskId: p.taskId }, p, taskUrl));
+  let topicSessionId;
+  try {
+    const res = await runOrca(orchestrationSendArgs({ to: `bot:${botId}`, type: "question", subject: topicTitle, bodyFile: tmp.filePath, newChat: true, envArgs }), 60_000);
+    if (!res.ok) throw new Error(`在 Orca 里开新话题失败：${sanitizeOrcaText(res.error)}`);
+    topicSessionId = readSendReceipt(res.result).orcaSessionId;
+  } finally {
+    tmp.cleanup();
+  }
+  if (!SAFE_IDENTIFIER_RE.test(String(topicSessionId ?? ""))) topicSessionId = null;
+
+  // 话题已经开出去了：往后除了「指令已被中止」，任何记录失败都不能把它说成失败
+  const checkpoint = { topicSent: true, topicSessionId, topicTitle };
+  try {
+    persistEngineCheckpoint(statePath, cmd.id, checkpoint);
+  } catch {
+    // 本机状态写不进去时，还有下面的服务端检查点
+  }
+  try {
+    await reportProgress({ statusText: "已在 Orca 里开好话题", checkpoint });
+  } catch (e) {
+    if (e instanceof CommandLostError) throw e;
+  }
+  return receipt(topicSessionId, topicTitle);
+}
+
 /**
  * 执行单条认领到的 OA 指令（覆盖 6 类处理器），支持注入依赖便于单元与集成测试。
  * @returns {Promise<Record<string, any>>}
@@ -3881,7 +3921,6 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
   const pollDelayMs = deps.pollDelayMs ?? 2_500;
   const maxWorkerPolls = deps.maxWorkerPolls ?? 180;
   const replyPollMs = deps.pollDelayMs ?? 5_000;
-  const planTimeoutMs = deps.replyTimeoutMs ?? 30 * 60_000;
   const gitCollector = deps.collectLocalGitInfo ?? collectLocalGitInfo;
   const statePath = ctxConfig.statePath || null;
   const memoryHandles = deps.worktreeHandles ?? new Map();
@@ -4013,169 +4052,9 @@ export async function executeClaimedCommand(cmd, ctxConfig, deps = {}) {
     });
   }
 
-  // ── 处理器 3：task.plan_requested & task.plan_feedback（只读摸底完善需求 + 结构化规划） ──
-  if (cmd.commandType === "task.plan_requested" || cmd.commandType === "task.plan_feedback") {
-    const safeRepoId = assertSafeOrcaIdentifier(p.orcaRepoId, "orcaRepoId");
-    const safeBotId = assertSafeOrcaIdentifier(p.orcaBotId, "orcaBotId");
-    const safeBaseBranch = assertSafeGitBranchName(p.baseBranch || "main", "基线分支");
-
-    await reportProgress({ phaseStatus: "PLANNING", statusText: "正在拉取任务详情、关联云文档与参考附件…" });
-    await resolveVerifiedRepoSetup(runOrca, envArgs, safeRepoId);
-
-    const ctxRes = await getJson(`${ctxConfig.url}/api/orca/bridge/tasks/${encodeURIComponent(p.taskId)}/context?${cmdIdQuery}`, {
-      token: ctxConfig.token,
-      fetchImpl,
-    });
-    if (!ctxRes.ok) throw new Error(`拉取 OA 任务上下文失败：${sanitizeOrcaText(ctxRes.error)}`);
-    const taskCtx = ctxRes.data;
-
-    const dl = await downloadTaskAttachmentsToTemp(ctxConfig.url, ctxConfig.token, p.taskId, taskCtx.attachments, fetchImpl);
-    const fencedData = formatTaskContextForPrompt(taskCtx, dl.files);
-    const instruction = [
-      `你是受控的只读研发规划专职助手（目标仓库 ID：${safeRepoId}，基线分支：${safeBaseBranch}）。`,
-      `严格要求：`,
-      `1. 只读摸底代码结构与下方数据围栏内的业务需求，**严禁修改任何仓库文件或执行写操作**；`,
-      `2. 输出一个 JSON 代码块（\`\`\`json ... \`\`\`），包含：`,
-      `   - "refinedSpecMarkdown": 完善后的清晰需求规格 Markdown；`,
-      `   - "planMarkdown": 详细技术实施方案与测试验收清单 Markdown；`,
-      `   - "questions": 可选的待负责人拍板决策问题数组 [{ id, question, multi, options: [{ label, detail, recommended }] }]（若无歧义可为空数组）。`,
-      cmd.commandType === "task.plan_feedback" ? `3. 请结合下方负责人的最新回答与修改意见更新至下一版方案。` : "",
-      "",
-      fencedData,
-    ]
-      .filter(Boolean)
-      .join("\n");
-
-    const promptTmp = writeTempPromptFile("plan", instruction);
-    try {
-      await reportProgress({ phaseStatus: "PLANNING", statusText: `正在由 ${p.botName || "Orca Bot"} 只读摸底代码并完善需求方案…` });
-      const subject = sanitizeOrcaText(`[OA 需求规划] ${taskCtx.taskCode} ${taskCtx.title}`).slice(0, 120);
-      const { orcaSessionId, replyText, entries, isPartialTail } = await askBotInNewTopic({
-        cmd, runOrca, reportProgress, envArgs, botId: safeBotId, subject, bodyFile: promptTmp.filePath,
-        failLabel: "启动只读需求规划失败",
-        waitingText: `${p.botName || "Orca Bot"} 正在只读摸底代码并完善需求方案…`,
-        timeoutMs: planTimeoutMs,
-        pollMs: replyPollMs,
-      });
-      // 没等到答复就按失败回写（可在任务里重试），绝不把空方案送去拍板
-      if (!replyText) throw new Error(`${p.botName || "Orca Bot"} 没有在限定时间内交回方案，请到 Orca 话题「${subject}」查看后重试`);
-
-      const structured = extractStructuredPlanFromReply(replyText);
-      return {
-        refinedSpecMarkdown: sanitizeOrcaText(structured.refinedSpecMarkdown),
-        planMarkdown: sanitizeOrcaText(structured.planMarkdown),
-        questions: structured.questions.map((q) => ({
-          ...q,
-          question: sanitizeOrcaText(q.question),
-          options: q.options.map((o) => ({
-            ...o,
-            label: sanitizeOrcaText(o.label),
-            detail: o.detail ? sanitizeOrcaText(o.detail) : null,
-          })),
-        })),
-        session: {
-          orcaSessionId: orcaSessionId ?? `plan-${cmd.id}`,
-          sessionKind: "bot_chat",
-          orcaBotId: safeBotId,
-          title: subject,
-          state: "done",
-          lastSaid: sanitizeOrcaText(structured.planMarkdown).slice(0, 2000),
-          isPartialTail,
-          entries,
-        },
-      };
-    } finally {
-      promptTmp.cleanup();
-      dl.cleanup();
-    }
-  }
-
-  // ── 处理器 3b：task.deliver_requested（v5 #8：项目未绑定 Orca 仓库，Bot 以评论交付方案与成果；不读写任何仓库） ──
-  if (cmd.commandType === "task.deliver_requested") {
-    const safeBotId = assertSafeOrcaIdentifier(p.orcaBotId, "orcaBotId");
-    await reportProgress({ statusText: `正在由 ${p.botName || "Orca Bot"} 整理方案与成果…` });
-    const collaborator = p.takeoverRole === "collaborator";
-    const instruction = [
-      `你是 OA 任务的${collaborator ? "协作" : "负责"}助手。该任务所在项目没有绑定代码仓库，**不要修改任何仓库文件或执行写操作**，你的交付会以任务评论的形式写回 OA。`,
-      collaborator ? "请只规划并完成你能分担的部分，交给任务负责人。" : "请给出完整的方案与可直接使用的成果。",
-      `输出一个 JSON 代码块（\`\`\`json ... \`\`\`），包含：`,
-      `   - "refinedSpecMarkdown": 完善后的清晰需求 Markdown；`,
-      `   - "planMarkdown": 方案与成果 Markdown；`,
-      `   - "questions": 可选的待确认问题数组（若无歧义可为空数组）。`,
-      "",
-      wrapUntrustedTaskData(`# ${String(p.title || "")}\n\n${String(p.brief || "")}`),
-    ].join("\n");
-    const promptTmp = writeTempPromptFile("deliver", instruction);
-    try {
-      const subject = sanitizeOrcaText(`[OA 任务交付] ${String(p.title || "")}`).slice(0, 120);
-      const { replyText } = await askBotInNewTopic({
-        cmd, runOrca, reportProgress, envArgs, botId: safeBotId, subject, bodyFile: promptTmp.filePath,
-        failLabel: "启动评论交付失败",
-        waitingText: `${p.botName || "Orca Bot"} 正在整理方案与成果…`,
-        timeoutMs: planTimeoutMs,
-        pollMs: replyPollMs,
-      });
-      if (!replyText) throw new Error(`${p.botName || "Orca Bot"} 没有在限定时间内交回成果，请到 Orca 话题「${subject}」查看后重试`);
-      const structured = extractStructuredPlanFromReply(replyText);
-      return {
-        refinedSpecMarkdown: sanitizeOrcaText(structured.refinedSpecMarkdown),
-        planMarkdown: sanitizeOrcaText(structured.planMarkdown),
-        replyText: structured.planMarkdown ? "" : sanitizeOrcaText(replyText).slice(0, 50_000),
-      };
-    } finally {
-      promptTmp.cleanup();
-    }
-  }
-
-  // ── 处理器 4：task.bot_consult（专职 Bot 专项会诊 / 合并后自动接力） ──
-  if (cmd.commandType === "task.bot_consult") {
-    const safeBotId = assertSafeOrcaIdentifier(p.orcaBotId, "orcaBotId");
-    await reportProgress({ statusText: `正在呼叫专职 Bot「${p.botName}」开展专项分析…` });
-    const ctxRes = await getJson(`${ctxConfig.url}/api/orca/bridge/tasks/${encodeURIComponent(p.taskId)}/context?${cmdIdQuery}`, {
-      token: ctxConfig.token,
-      fetchImpl,
-    });
-    const taskCtx = ctxRes.ok ? ctxRes.data : { taskCode: p.taskCode, title: p.taskId, projectName: "", projectCode: "", priority: "MEDIUM" };
-    const fencedData = formatTaskContextForPrompt(taskCtx, []);
-    const promptBody = [
-      `你是专职研发协办 Bot「${p.botName}」（职责：${p.botRoleTag || "general"}）。`,
-      `请针对以下任务及专项诉求给出只读专业建议/巡检报告（严禁直接改动目标仓库）：`,
-      "",
-      `## 本次专项诉求`,
-      wrapUntrustedTaskData(String(p.prompt || "请给出专项评审建议")),
-      "",
-      `## 任务上下文`,
-      fencedData,
-    ].join("\n");
-
-    const tmp = writeTempPromptFile("consult", promptBody);
-    try {
-      const subject = sanitizeOrcaText(`[专项会诊] ${p.taskCode || p.taskId} · ${p.botName}`).slice(0, 120);
-      const { orcaSessionId, replyText, entries, isPartialTail } = await askBotInNewTopic({
-        cmd, runOrca, reportProgress, envArgs, botId: safeBotId, subject, bodyFile: tmp.filePath,
-        failLabel: `呼叫专职 Bot「${p.botName}」失败`,
-        waitingText: `正在等待专职 Bot「${p.botName}」的专项分析…`,
-        timeoutMs: planTimeoutMs,
-        pollMs: replyPollMs,
-      });
-      if (!replyText) throw new Error(`专职 Bot「${p.botName}」没有在限定时间内交回分析，请到 Orca 话题「${subject}」查看后重试`);
-      const cleanReport = sanitizeOrcaText(replyText);
-      return {
-        reportMarkdown: cleanReport,
-        session: {
-          orcaSessionId: orcaSessionId ?? `consult-${cmd.id}`,
-          sessionKind: "bot_chat",
-          orcaBotId: safeBotId,
-          title: subject,
-          state: "done",
-          lastSaid: cleanReport.slice(0, 2000),
-          isPartialTail,
-          entries,
-        },
-      };
-    } finally {
-      tmp.cleanup();
-    }
+  // ── 处理器 3 & 4：任务协同（规划 / 反馈 / 未绑定仓库的交付 / 会诊）：在 Orca 里开话题就算完成 ──
+  if (TASK_HANDOFF_COMMANDS.has(cmd.commandType)) {
+    return handOffTaskToOrca(cmd, { runOrca, reportProgress, envArgs, statePath, ctxConfig, fetchImpl });
   }
 
   // ── 处理器 5：task.develop_approved / task.direct_develop / task.changes_requested ──
@@ -6198,7 +6077,8 @@ export async function runCommandsOnce(opts, io = {}) {
       if (res.ok || isLost(res)) {
         if (res.ok && pending.action === "complete") out(`[OA Orca Bridge] 指令 ${cmd.id}（${cmd.commandType}）执行完成`);
         rec.pending = null;
-        activeV3CommandEngines.delete(cmd.id);
+        // 回执已送达，这条指令不会再被领到，本机的「已发」记录可以清掉
+        dropEngine(cmd);
         return;
       }
       if (isTransportFailure(res)) {

@@ -13,7 +13,8 @@ const args = process.argv.slice(2);
 const joined = args.join(" ");
 const bot = args.includes("--bot") ? args[args.indexOf("--bot") + 1] : undefined;
 const table = JSON.parse(fs.readFileSync(process.env.OA_FAKE_ORCA_TABLE, "utf8"));
-fs.appendFileSync(process.env.OA_FAKE_ORCA_TABLE + ".log", JSON.stringify({ args, sessionEnv: process.env.ORCA_AGENT_SESSION_ID ?? null }) + "\\n");
+const bodyFile = args.includes("--body-file") ? args[args.indexOf("--body-file") + 1] : null;
+fs.appendFileSync(process.env.OA_FAKE_ORCA_TABLE + ".log", JSON.stringify({ args, sessionEnv: process.env.ORCA_AGENT_SESSION_ID ?? null, body: bodyFile ? fs.readFileSync(bodyFile, "utf8") : null }) + "\\n");
 const refusal = (() => {
   if (args[0] !== "orchestration" || !["send", "reply", "ask"].includes(args[1])) return null;
   const from = args.includes("--from") ? args[args.indexOf("--from") + 1] : null;
@@ -70,8 +71,8 @@ ${FAKE_ORCA_BODY}process.exit();
     this.env = { ...base, NODE_OPTIONS: nodeOptions };
   }
 
-  /** 到目前为止的全部调用：参数与子进程看到的 Orca 会话身份 */
-  calls(): { args: string[]; sessionEnv: string | null }[] {
+  /** 到目前为止的全部调用：参数、子进程看到的 Orca 会话身份与 --body-file 的内容 */
+  calls(): { args: string[]; sessionEnv: string | null; body: string | null }[] {
     const log = `${this.table}.log`;
     return fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [];
   }

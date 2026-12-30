@@ -1992,7 +1992,7 @@ describe("Round 2 补充：派单选项 / 总览 / 项目任务 / 派发按可�
       };
 
       for (const [raw, safe] of [
-        ["已派单给 AlphaBot，排队等待只读摸底代码并完善需求规划…", "已派单给 Orca Bot，排队等待只读摸底代码并完善需求规划…"],
+        ["已派单给 AlphaBot，排队等待转交到 Orca 话题…", "已派单给 Orca Bot，排队等待转交到 Orca 话题…"],
         ["已派单给 AlphaBot（免确认直通模式），排队等待拉起开发 Worker…", "已派单给 Orca Bot（免确认直通模式），排队等待拉起开发 Worker…"],
         ["正在等待 @AlphaBot 回写专项会诊报告…", "正在等待 @Orca Bot 回写专项会诊报告…"],
         ["已提交第 v1 版方案修订意见，等待 alphabot 更新规划…", "已提交第 v1 版方案修订意见，等待 Orca Bot 更新规划…"],

@@ -83,7 +83,7 @@ function inventory(node: OwnerNode, input: SyncInput): unknown {
   const complete = { groups: true, sessions: true, ...input.complete };
   return {
     ...payload,
-    bridgeVersion: input.bridgeVersion ?? "3.7.1",
+    bridgeVersion: input.bridgeVersion ?? "3.7.2",
     layer: input.layer ?? "inventory",
     sessions: [...payload.sessions.filter((s) => !s.orcaSessionId.startsWith("bot-group-member-")), ...seats(live, false), ...seats(deleted, true)],
     ...(input.withoutGroups ? {} : { groups: [...live.map((g) => metadata(g, g.key)), ...(input.closedSeatsInGroups ? deleted.map((g) => metadata(g, null)) : [])] }),

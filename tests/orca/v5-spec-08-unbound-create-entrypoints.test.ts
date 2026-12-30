@@ -95,7 +95,7 @@ describe("#8 未绑定项目：两个新建任务入口把自己能用的 Bot �
     assert.notEqual(res.data.takeover[0]?.reason, "project_not_bound");
     const cmd = await node.bridge.nextTaskCommand(res.data.taskId, UNBOUND_DELIVERY_COMMAND);
     assert.equal(cmd.payload.botId, node.bots.mimo.id);
-    assert.equal(cmd.payload.deliverAs, "comment");
+    assert.equal(cmd.payload.projectCode, project.code);
     const task = await db.task.findUniqueOrThrow({ where: { id: res.data.taskId }, select: { assigneeId: true, sourceConversationId: true } });
     assert.equal(task.assigneeId, node.bots.mimo.virtualUserId);
     assert.equal(task.sourceConversationId, groupId);
@@ -111,7 +111,7 @@ describe("#8 未绑定项目：两个新建任务入口把自己能用的 Bot �
     assert.notEqual(res.data.takeover[0]?.reason, "project_not_bound");
     const cmd = await node.bridge.nextTaskCommand(res.data.id, UNBOUND_DELIVERY_COMMAND);
     assert.equal(cmd.payload.botId, node.bots.mimo.id);
-    assert.equal(cmd.payload.deliverAs, "comment");
+    assert.equal(cmd.payload.projectCode, project.code);
     const task = await db.task.findUniqueOrThrow({ where: { id: res.data.id }, select: { assigneeId: true } });
     assert.equal(task.assigneeId, node.bots.mimo.virtualUserId);
   });

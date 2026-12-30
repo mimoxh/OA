@@ -1,22 +1,18 @@
 // Bridge 3.7.1：插件后台进程没有任何 Orca 会话或终端，`orca orchestration send` 不带发件人会报 no_active_sender_terminal。
 // 真跑单文件脚本（--run-commands）+ 假 orca（发件人 / 类型检查与真实 CLI 1.4.327 一致）+ 本机假 OA，逐个走遍所有会发信的指令。
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import fs from "node:fs";
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { promisify } from "node:util";
 import { BRIDGE_SENDER, childEnvFor, executeClaimedCommand, orchestrationSendArgs, readSendReceipt } from "../../scripts/orca/oa-orca-bridge.mjs";
-import { FakeOrcaCli, type FakeOrcaRoute } from "./fake-orca-cli";
+import type { FakeOrcaRoute } from "./fake-orca-cli";
+import { backgroundEnv, BRIDGE_SCRIPT, FakeOa, runBridgeOnce } from "./fake-bridge-run";
 
 const ROOT = path.resolve(__dirname, "../..");
-const BRIDGE = path.join(ROOT, "scripts/orca/oa-orca-bridge.mjs");
 const BOT = "bot-mimo";
 const TOPIC = "11111111-2222-4333-8444-555555555555";
-const PLAN = '```json\n{"refinedSpecMarkdown":"规格","planMarkdown":"### 方案","questions":[]}\n```';
+const REPLY = "### 方案";
 const TASK_CONTEXT = { taskId: "t1", taskCode: "OA-1", projectCode: "OA", projectName: "OA", title: "补齐导出", priority: "HIGH", description: "说明", docs: [], attachments: [] };
 
 /** `orchestration send --full --json` 的真实形状：新话题的会话 id 只在 message.to_handle 里 */
@@ -24,54 +20,18 @@ const SENT = { message: { id: "msg_1", from_handle: BRIDGE_SENDER, to_handle: `o
 const answered = (text: string) => ({ state: "done", entries: [{ kind: "message", role: "assistant", text }] });
 const ROUTES: FakeOrcaRoute[] = [
   { prefix: "orchestration send", result: SENT },
-  { prefix: "agent read", result: answered(PLAN) },
+  { prefix: "agent read", result: answered(REPLY) },
   { prefix: "repo list", result: { repos: [{ id: "repo-oa", path: ROOT }] } },
   { prefix: "bot item show", result: { item: { uid: "item-1", number: 7, title: "拍板", status: "needs_you", version: 1, question: { eventId: "ev1", text: "？" } } } },
 ];
 
-type Settled = { id: string; action: "complete" | "fail"; body: { result?: Record<string, unknown>; errorMessage?: string } & Record<string, unknown> };
-
-/** 只实现 Bridge 用得到的三个接口：认领、任务上下文、回写 */
-class FakeOa {
-  readonly settled: Settled[] = [];
-  readonly progress: Record<string, unknown>[] = [];
-  private queue: unknown[] = [];
-  private server!: Server;
-
-  async start(): Promise<void> {
-    this.server = createServer(async (req, res) => {
-      const chunks: Buffer[] = [];
-      for await (const c of req) chunks.push(c as Buffer);
-      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
-      const url = req.url ?? "";
-      const done = /\/commands\/([^/]+)\/(complete|fail)$/.exec(url);
-      let answer: unknown = { ok: true };
-      if (url.endsWith("/commands/claim")) answer = { ok: true, commands: this.queue.splice(0) };
-      else if (url.includes("/context")) answer = TASK_CONTEXT;
-      else if (url.endsWith("/progress")) this.progress.push(body);
-      else if (done) this.settled.push({ id: done[1], action: done[2] as "complete", body });
-      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(answer));
-    });
-    await new Promise<void>((r) => this.server.listen(0, "127.0.0.1", r));
-  }
-  get url() {
-    return `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
-  }
-  close() {
-    return new Promise<void>((r) => this.server.close(() => r()));
-  }
-  offer(cmd: unknown) {
-    this.queue.push(cmd);
-  }
-}
-
 const taskPayload = { taskId: "t1", taskCode: "OA-1", orcaRepoId: "repo-oa", baseBranch: "develop", orcaBotId: BOT, botName: "Mimo" };
 /** 每一种会让桥接器发信的指令：payload、收件人、消息类型、是否新开话题、标题 */
 const CASES: { commandType: string; payload: Record<string, unknown>; to: string; type: string; newTopic: boolean; subject: RegExp }[] = [
-  { commandType: "task.plan_requested", payload: taskPayload, to: `bot:${BOT}`, type: "question", newTopic: true, subject: /^\[OA 需求规划\] OA-1 补齐导出$/ },
-  { commandType: "task.plan_feedback", payload: taskPayload, to: `bot:${BOT}`, type: "question", newTopic: true, subject: /^\[OA 需求规划\]/ },
-  { commandType: "task.deliver_requested", payload: { ...taskPayload, title: "补齐导出", brief: "说明" }, to: `bot:${BOT}`, type: "question", newTopic: true, subject: /^\[OA 任务交付\] 补齐导出$/ },
-  { commandType: "task.bot_consult", payload: { ...taskPayload, prompt: "看看" }, to: `bot:${BOT}`, type: "question", newTopic: true, subject: /^\[专项会诊\]/ },
+  { commandType: "task.plan_requested", payload: taskPayload, to: `bot:${BOT}`, type: "question", newTopic: true, subject: /^\[OA\] OA-1 补齐导出$/ },
+  { commandType: "task.plan_feedback", payload: taskPayload, to: `bot:${BOT}`, type: "question", newTopic: true, subject: /^\[OA\] OA-1 补齐导出$/ },
+  { commandType: "task.deliver_requested", payload: { ...taskPayload, title: "补齐导出", brief: "说明" }, to: `bot:${BOT}`, type: "question", newTopic: true, subject: /^\[OA\] OA-1 补齐导出$/ },
+  { commandType: "task.bot_consult", payload: { ...taskPayload, prompt: "看看" }, to: `bot:${BOT}`, type: "question", newTopic: true, subject: /^\[OA\] OA-1 补齐导出$/ },
   { commandType: "session.send_message", payload: { orcaBotId: BOT, botName: "Mimo", messageText: "你好", subject: "群话题" }, to: `bot:${BOT}`, type: "question", newTopic: true, subject: /^群话题$/ },
   { commandType: "bot.start_topic", payload: { orcaBotId: BOT, subject: "聊聊", body: "正文" }, to: `bot:${BOT}`, type: "question", newTopic: true, subject: /^聊聊$/ },
   { commandType: "task.bot_led_handoff", payload: { ...taskPayload, subject: "主责交接" }, to: `bot:${BOT}`, type: "handoff", newTopic: true, subject: /^主责交接$/ },
@@ -80,15 +40,13 @@ const CASES: { commandType: string; payload: Record<string, unknown>; to: string
 ];
 
 const argAfter = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
-/** 插件后台进程的环境：没有任何 Orca 注入的身份 */
-const backgroundEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith("ORCA_")));
 
 let dir = "";
 let oa: FakeOa;
 
 before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "oa-bridge-sender-"));
-  oa = new FakeOa();
+  oa = new FakeOa(TASK_CONTEXT);
   await oa.start();
 });
 after(async () => {
@@ -96,20 +54,7 @@ after(async () => {
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
-/** 在独立进程里真跑一次 --run-commands，返回它发出的信与回写 */
-async function runScript(name: string, cmd: Record<string, unknown>, env: Record<string, string | undefined>, routes = ROUTES) {
-  const home = path.join(dir, name);
-  fs.mkdirSync(home);
-  const cli = new FakeOrcaCli(home);
-  cli.setRoutes(routes);
-  const config = path.join(home, "bridge.json");
-  fs.writeFileSync(config, JSON.stringify({ url: oa.url, token: "test-token" }));
-  oa.offer({ id: name, hostKind: "local", ...cmd });
-  await promisify(execFile)(process.execPath, [BRIDGE, "--run-commands", "--orca", cli.bin, "--config", config], { cwd: ROOT, env: { ...env, ...cli.env } as NodeJS.ProcessEnv, timeout: 60_000 });
-  const settled = oa.settled.find((s) => s.id === name);
-  assert.ok(settled, `${name} 应有回写`);
-  return { settled, sends: cli.calls().filter((c) => c.args[0] === "orchestration" && c.args[1] === "send"), calls: cli.calls() };
-}
+const runScript = (name: string, cmd: Record<string, unknown>, env: Record<string, string | undefined>, routes = ROUTES) => runBridgeOnce(oa, path.join(dir, name), { id: name, ...cmd }, routes, env);
 
 describe("后台进程（没有 Orca 会话 / 终端）发信", () => {
   for (const c of CASES) {
@@ -127,8 +72,8 @@ describe("后台进程（没有 Orca 会话 / 终端）发信", () => {
     });
   }
 
-  it("规划回执取自新话题里 Bot 的真实答复", async () => {
-    const { settled, calls } = await runScript("bg-plan-result", { commandType: "task.plan_requested", payload: taskPayload }, backgroundEnv());
+  it("单聊回执取自新话题里 Bot 的真实答复", async () => {
+    const { settled, calls } = await runScript("bg-chat-result", { commandType: "session.send_message", payload: { orcaBotId: BOT, botName: "Mimo", messageText: "你好" } }, backgroundEnv());
     const text = JSON.stringify(settled.body);
     assert.match(text, /### 方案/);
     assert.match(text, new RegExp(TOPIC), "会话 id 取自回执的 to_handle");
@@ -163,7 +108,7 @@ describe("从 Orca 聊天 / 终端里手动启动的独立进程", () => {
 });
 
 describe("等 Bot 答完", () => {
-  const cmd = (over: Record<string, unknown> = {}) => ({ id: "c1", commandType: "task.deliver_requested", hostKind: "local", payload: { ...taskPayload, title: "补齐导出" }, ...over });
+  const cmd = (over: Record<string, unknown> = {}) => ({ id: "c1", commandType: "session.send_message", hostKind: "local", payload: { orcaBotId: BOT, botName: "Mimo", messageText: "你好" }, ...over });
   const ok = (result: unknown) => ({ ok: true, stdout: JSON.stringify({ ok: true, result }), stderr: "" });
   /** 依次返回 reads 里的会话快照，最后一份一直重复 */
   const scripted = (reads: unknown[]) => {
@@ -182,28 +127,29 @@ describe("等 Bot 答完", () => {
     const { exec, calls } = scripted([
       { state: "working", entries: [] },
       { state: "working", entries: [{ kind: "message", role: "assistant", text: "我先看看" }] },
-      answered(PLAN),
+      answered(REPLY),
     ]);
     const res = await executeClaimedCommand(cmd(), { orcaBin: "orca" }, { exec, pollDelayMs: 0 });
-    assert.equal(res.planMarkdown, "### 方案");
+    assert.equal(res.replyText, REPLY);
     assert.equal(calls.filter((a) => a[1] === "read").length, 3);
     assert.equal(calls.some((a) => a[1] === "wait"), false, "agent wait 不认 orchestration send 的 id");
   });
 
-  it("限时内没有答复就失败，不把空方案当成果交回", async () => {
+  it("限时内没有答复：照实说明还没读到，不编造回复", async () => {
     const { exec } = scripted([{ state: "working", entries: [] }]);
-    await assert.rejects(executeClaimedCommand(cmd(), { orcaBin: "orca" }, { exec, pollDelayMs: 0, replyTimeoutMs: 0 }), /没有在限定时间内交回成果/);
+    const res = await executeClaimedCommand(cmd(), { orcaBin: "orca" }, { exec, pollDelayMs: 0, replyTimeoutMs: 0 });
+    assert.match(res.replyText, /暂未读取到新增文本回复/);
   });
 
   it("会话 id 写进检查点；重领时接着等原话题，不再开第二个", async () => {
-    const first = scripted([answered(PLAN)]);
+    const first = scripted([answered(REPLY)]);
     const reports: Record<string, unknown>[] = [];
     await executeClaimedCommand(cmd(), { orcaBin: "orca" }, { exec: first.exec, pollDelayMs: 0, onProgress: async (b: Record<string, unknown>) => void reports.push(b) });
     const checkpoint = reports.find((r) => r.checkpoint)?.checkpoint;
     assert.deepEqual(checkpoint, { topicSessionId: TOPIC });
-    const again = scripted([answered(PLAN)]);
+    const again = scripted([answered(REPLY)]);
     const res = await executeClaimedCommand(cmd({ checkpoint }), { orcaBin: "orca" }, { exec: again.exec, pollDelayMs: 0 });
-    assert.equal(res.planMarkdown, "### 方案");
+    assert.equal(res.replyText, REPLY);
     assert.equal(again.calls.some((a) => a[1] === "send"), false);
   });
 
@@ -214,7 +160,7 @@ describe("等 Bot 答完", () => {
   });
 
   it("脚本里没有绕过统一入口的 orchestration send", () => {
-    const src = fs.readFileSync(BRIDGE, "utf8");
+    const src = fs.readFileSync(BRIDGE_SCRIPT, "utf8");
     assert.equal(src.match(/"orchestration",\s*"(send|reply|ask)"/g)?.length, 1);
   });
 });

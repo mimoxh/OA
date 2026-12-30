@@ -732,7 +732,7 @@ async function moveTaskToProjectLocked(client: OrcaWriteTx, user: ServiceActor, 
   if (before.parentId) throw new Error("子任务跟随父任务，请移动父任务");
   if (before.projectId === targetProjectId) return { before, after: before };
   const activeRunBlocking = [before.orcaRun, ...before.subtasks.map((s) => s.orcaRun)].some(
-    (r) => r && !["DRAFT", "MERGED", "FAILED", "CANCELED"].includes(r.status),
+    (r) => r && !["DRAFT", "HANDED_OFF", "MERGED", "FAILED", "CANCELED"].includes(r.status),
   );
   if (activeRunBlocking) {
     throw new Error("该任务或子任务有正在进行的 Orca 自动研发流程，请先中止后再移动项目");

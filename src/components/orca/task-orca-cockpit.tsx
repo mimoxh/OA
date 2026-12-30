@@ -10,7 +10,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowUpRight, Bot, Send } from "lucide-react";
 import { replyTaskBotItemAction } from "@/app/(app)/orca/actions";
-import type { OrcaMergeStrategy, OrcaRunStatus, ProjectOrcaDispatchOptionsDTO, TaskOrcaRunDTO } from "@/lib/orca/types";
+import { ORCA_HANDED_OFF_TEXT, type OrcaMergeStrategy, type OrcaRunStatus, type ProjectOrcaDispatchOptionsDTO, type TaskOrcaRunDTO } from "@/lib/orca/types";
 import type { TaskOrcaLinkDTO } from "@/lib/orca/v3/task-links";
 import { ITEM_BUCKET_META } from "@/lib/orca/v3/ui-shared";
 import { subscribeRealtime } from "@/components/realtime/provider";
@@ -116,10 +116,10 @@ function TaskOrcaBotSection({
                 data-orca-task-link-row={link.id}
               >
                 <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 text-ink-2">
-                  <Dot color={itemMeta ? (itemMeta.color as never) : "blue"} />
-                  <span>已交给 {link.botName ?? "Orca Bot"}</span>
+                  <Dot color={itemMeta ? (itemMeta.color as never) : link.handedOff ? "orange" : "blue"} />
+                  <span>{link.handedOff ? ORCA_HANDED_OFF_TEXT : "已交给"} {link.botName ?? "Orca Bot"}</span>
                   {link.sessionTitle && (
-                    <span className="max-w-[220px] truncate text-ink-3">· 话题『{link.sessionTitle}』</span>
+                    <span className={cn("text-ink-3", link.handedOff ? "min-w-0 break-words [overflow-wrap:anywhere]" : "max-w-[220px] truncate")}>· 话题『{link.sessionTitle}』</span>
                   )}
                   {link.item && (
                     <span className="inline-flex items-center gap-1 text-ink-3">
@@ -136,7 +136,7 @@ function TaskOrcaBotSection({
                     className="inline-flex shrink-0 items-center gap-0.5 text-[12px] font-medium text-ink-2 hover:text-ink hover:underline"
                     data-orca-task-link-open
                   >
-                    打开会话
+                    {link.handedOff ? "打开话题" : "打开会话"}
                     <ArrowUpRight className="size-3" />
                   </Link>
                 )}

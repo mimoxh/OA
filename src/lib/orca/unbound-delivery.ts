@@ -1,16 +1,20 @@
 /**
- * v5 #8 未绑定 Orca 仓库的项目：Bot 照常接手，但不派 Worker / 不提 PR，而是以任务评论交付方案与成果（不依赖 next/*）。
+ * v5 #8 未绑定 Orca 仓库的项目：Bot 照常接手，但不派 Worker / 不提 PR（不依赖 next/*）。Bridge 3.7.2 起直接在 Orca 开话题，之后在 Orca 里谈。
  * 设负责人 / 协作人时入队一条 task.deliver_requested（目标 = Bot 所在实例，离线照常排队），载荷自带任务简报；
- * Bridge 交回的规划回执（refinedSpecMarkdown / planMarkdown，或 replyText）以 Bot 身份写成任务评论，任务里记一条活动。
+ * 只带话题信息的回执：话题存成 Bot 的私有会话并关联到任务（只有看得到这只 Bot 的人能看到），任务里记一条不含话题标题的活动。
+ * 旧 Bridge 交回的规划回执（refinedSpecMarkdown / planMarkdown，或 replyText）仍以 Bot 身份写成任务评论，任务里记一条活动。
  * 没有 TaskOrcaRun；把 Bot 从负责人 / 协作人里移掉时，未完成的交付指令立即取消（cancelUnboundDeliveries）。
  */
 import type { DbClient } from "@/lib/db";
 import type { OrcaWriteTx } from "./v3/tx";
 import { audit } from "@/lib/services/notify";
-import { enqueueOrcaCommand, resolveCommandTarget } from "./commands";
+import { taskCode } from "@/lib/pms/task-project";
+import { enqueueOrcaCommand, resolveCommandSessionHome, resolveCommandTarget } from "./commands";
 import { reloadFreshUserForTx, type OrcaActor } from "./guard";
 import { hasOrcaBotCapability } from "./ownership";
 import { sanitizeOrcaText } from "./redact";
+import { isTopicHandoffReceipt, saveTopicHandoff } from "./topic-handoff";
+import { createOrcaTaskLinks } from "./v3/task-links";
 import { ensureOrcaBotVirtualUser } from "./virtual-user";
 import type { TaskBotTransition } from "./task-takeover-scope";
 
@@ -39,7 +43,7 @@ export async function dispatchUnboundDelivery(tx: OrcaWriteTx, user: OrcaActor, 
   const fresh = await reloadFreshUserForTx(tx, user);
   const task = await tx.task.findUnique({
     where: { id: t.taskId },
-    select: { id: true, title: true, description: true, projectId: true, assigneeId: true, collaborators: { select: { userId: true } } },
+    select: { id: true, no: true, title: true, description: true, projectId: true, project: { select: { code: true, name: true } }, assigneeId: true, collaborators: { select: { userId: true } } },
   });
   if (!task?.projectId) return { status: "stale" };
   const bot = await tx.orcaBot.findUnique({ where: { id: t.botId }, select: { id: true, name: true, orcaBotId: true, roleTag: true, virtualUserId: true } });
@@ -69,7 +73,9 @@ export async function dispatchUnboundDelivery(tx: OrcaWriteTx, user: OrcaActor, 
       orcaBotId: bot.orcaBotId,
       botName: bot.name,
       takeoverRole: t.role,
-      deliverAs: "comment",
+      taskCode: taskCode(task),
+      projectCode: task.project?.code,
+      projectName: task.project ? sanitizeOrcaText(task.project.name) : undefined,
       title: sanitizeOrcaText(task.title),
       brief: sanitizeOrcaText((task.description ?? "").slice(0, BRIEF_MAX)),
     },
@@ -80,7 +86,7 @@ export async function dispatchUnboundDelivery(tx: OrcaWriteTx, user: OrcaActor, 
     entityType: "task",
     entityId: task.id,
     action: "updated",
-    detail: t.role === "assignee" ? "Orca Bot 已接手：项目未绑定代码仓库，方案与成果将以评论交付" : "Orca 协作 Bot 已接手：项目未绑定代码仓库，分担部分将以评论交付",
+    detail: t.role === "assignee" ? "Orca Bot 已接手：项目未绑定代码仓库，将转交到 Orca 话题沟通" : "Orca 协作 Bot 已接手：项目未绑定代码仓库，分担部分将转交到 Orca 话题沟通",
     userId: fresh.id,
   });
   return { status: "dispatched", commandId: cmd.id, hostOffline: Boolean((cmd as { hostOffline?: boolean }).hostOffline), botName: bot.name };
@@ -90,10 +96,10 @@ function str(v: unknown): string {
   return typeof v === "string" ? v.trim() : "";
 }
 
-/** 交付指令完成回执：以 Bot 身份写一条任务评论（方案 / 成果），任务活动记一条 */
+/** 交付指令完成回执：转交回执关联 Orca 话题；带正文的旧回执以 Bot 身份写一条任务评论。任务活动都记一条 */
 export async function applyUnboundDeliveryComplete(
   tx: DbClient,
-  cmd: { id: string; taskId: string | null; payloadJson: string; requestedById: string | null },
+  cmd: { id: string; taskId: string | null; payloadJson: string; requestedById: string | null; targetInstanceId?: string | null; host: { id: string; hostKey: string } | null },
   result: Record<string, unknown>,
 ): Promise<void> {
   if (!cmd.taskId) return;
@@ -105,8 +111,16 @@ export async function applyUnboundDeliveryComplete(
   }
   const botId = typeof payload.botId === "string" ? payload.botId : null;
   const bot = botId ? await tx.orcaBot.findUnique({ where: { id: botId }, select: { id: true, name: true, roleTag: true, virtualUserId: true } }) : null;
-  const task = await tx.task.findUnique({ where: { id: cmd.taskId }, select: { id: true } });
+  const task = await tx.task.findUnique({ where: { id: cmd.taskId }, select: { id: true, projectId: true } });
   if (!bot || !task) return;
+  const { queueTaskChanged } = await import("@/lib/im/task-cards");
+  if (isTopicHandoffReceipt(result, ["refinedSpecMarkdown", "planMarkdown", "deliverableMarkdown", "replyText"])) {
+    const handoff = await saveTopicHandoff(tx, await resolveCommandSessionHome(tx, cmd), bot.id, result, new Date());
+    await createOrcaTaskLinks(tx, { tasks: [task], botId: bot.id, sessionId: handoff.sessionId, commandId: cmd.id, source: "task_drawer", createdById: cmd.requestedById });
+    await audit(tx, { entityType: "task", entityId: task.id, action: "updated", detail: "Orca Bot 已转交到 Orca 话题（待你回复），请在 Orca 中继续沟通", userId: cmd.requestedById });
+    await queueTaskChanged(tx, [task.id]);
+    return;
+  }
   const sections = [
     str(result.refinedSpecMarkdown) && `### 完善需求\n\n${str(result.refinedSpecMarkdown).replace(/^#+\s*完善需求\s*\n/, "")}`,
     str(result.planMarkdown),
@@ -119,14 +133,13 @@ export async function applyUnboundDeliveryComplete(
   const vu = await ensureOrcaBotVirtualUser(tx, bot);
   await tx.comment.create({ data: { targetType: "task", targetId: task.id, authorId: vu.userId, content } });
   await audit(tx, { entityType: "task", entityId: task.id, action: "updated", detail: "Orca Bot 以评论交付了方案与成果", userId: cmd.requestedById });
-  const { queueTaskChanged } = await import("@/lib/im/task-cards");
   await queueTaskChanged(tx, [task.id]);
 }
 
 /** 交付指令失败回执：任务活动记一条（不含 Bot 名称） */
 export async function applyUnboundDeliveryFail(tx: DbClient, cmd: { taskId: string | null; requestedById?: string | null }): Promise<void> {
   if (!cmd.taskId) return;
-  await audit(tx, { entityType: "task", entityId: cmd.taskId, action: "updated", detail: "Orca Bot 评论交付失败，可重新指派后重试", userId: cmd.requestedById ?? null });
+  await audit(tx, { entityType: "task", entityId: cmd.taskId, action: "updated", detail: "Orca Bot 转交到 Orca 失败，可重新指派后重试", userId: cmd.requestedById ?? null });
 }
 
 /** 把 Bot 从任务移出（负责人改派 / 移出协作人 / 退出项目）时取消它在该任务上未完成的评论交付指令，返回取消条数 */

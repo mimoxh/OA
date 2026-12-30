@@ -2621,7 +2621,7 @@ model TaskOrcaRun {
   includeDocsAndAttachments Boolean         @default(true)
   sourceSessionId           String?
   sourceSession             OrcaSession?    @relation("TaskOrcaSourceSession", fields: [sourceSessionId], references: [id], onDelete: SetNull)
-  // DRAFT | QUEUED | PLANNING | AWAITING_APPROVAL | DEVELOPING | QA_REVIEWING | PR_READY | CHANGES_REQUESTED | MERGING | MERGED | FAILED | CANCELED
+  // DRAFT | QUEUED | PLANNING | HANDED_OFF | AWAITING_APPROVAL | DEVELOPING | QA_REVIEWING | PR_READY | CHANGES_REQUESTED | MERGING | MERGED | FAILED | CANCELED
   status                    String          @default("DRAFT")
   statusText                String?
   statusUpdatedAt           DateTime?

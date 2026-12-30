@@ -58,6 +58,7 @@ export const ORCA_RUN_STATUSES = [
   "DRAFT",
   "QUEUED",
   "PLANNING",
+  "HANDED_OFF",
   "AWAITING_APPROVAL",
   "DEVELOPING",
   "QA_REVIEWING",
@@ -71,10 +72,14 @@ export const ORCA_RUN_STATUSES = [
 ] as const;
 export type OrcaRunStatus = (typeof ORCA_RUN_STATUSES)[number];
 
+/** 任务已在 Orca 开好话题，接下来由人和 Bot 在 Orca 里谈，OA 不再等回传 */
+export const ORCA_HANDED_OFF_TEXT = "已转交 Orca（待你回复）";
+
 export const ORCA_RUN_STATUS_META: Record<OrcaRunStatus, StatusMeta> = {
   DRAFT: { label: "待触发", color: "gray" },
   QUEUED: { label: "排队等待执行", color: "blue" },
   PLANNING: { label: "需求摸底与规划中", color: "purple" },
+  HANDED_OFF: { label: ORCA_HANDED_OFF_TEXT, color: "orange" },
   AWAITING_APPROVAL: { label: "方案待拍板", color: "orange" },
   DEVELOPING: { label: "Worker 编码开发中", color: "blue" },
   QA_REVIEWING: { label: "独立 QA 挑刺核验中", color: "purple" },
@@ -157,8 +162,13 @@ export type TaskOrcaEventDTO = {
   actorBotId: VisibleBotId | null;
   actorBotName: VisibleBotName | null;
   relatedSessionId: string | null;
+  /** 这条事件转交出去的 Orca 话题；看不到这只 Bot 的人为 null */
+  handoff: TaskTopicHandoffDTO | null;
   createdAt: string;
 };
+
+/** 转交到 Orca 的话题；没拿到会话 id 时 sessionId 为 null，链接退回到 Bot 单聊 */
+export type TaskTopicHandoffDTO = { topicTitle: string; sessionId: string | null; href: string };
 
 export type TaskOrcaPlanRevisionDTO = {
   version: number;
@@ -216,6 +226,8 @@ export type TaskOrcaRunDTO = {
   status: OrcaRunStatus;
   statusText: string | null;
   statusUpdatedAt: string | null;
+  /** 状态为 HANDED_OFF 时转交出去的 Orca 话题；看不到这只 Bot 的人为 null */
+  handoff: TaskTopicHandoffDTO | null;
   currentPlanVersion: number;
   refinedSpecMarkdown: string | null;
   planMarkdown: string | null;

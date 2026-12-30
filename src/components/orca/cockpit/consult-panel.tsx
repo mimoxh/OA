@@ -1,7 +1,8 @@
 "use client";
 
 /** 多 Bot 专项会诊与合并后接力条。 */
-import { Send, Users } from "lucide-react";
+import Link from "next/link";
+import { ArrowUpRight, Send, Users } from "lucide-react";
 import { requestBotConsultAction } from "@/app/(app)/orca/actions";
 import { SimpleMarkdown } from "@/components/oa/markdown";
 import { Button } from "@/components/ui/button";
@@ -49,7 +50,7 @@ export function ConsultPanel({ ctx }: { ctx: CockpitCtx }) {
             {consultBotId && runData.canConsult && (
               <div className="space-y-2 rounded-[8px] border border-line bg-panel-soft p-3" data-orca-consult-form>
                 <div className="text-[12px] font-medium text-ink">
-                  向 @{projectBots.find((b) => b.id === consultBotId)?.name} 发起只读专项会诊
+                  向 @{projectBots.find((b) => b.id === consultBotId)?.name} 发起专项会诊
                 </div>
                 <Textarea
                   rows={2}
@@ -69,7 +70,7 @@ export function ConsultPanel({ ctx }: { ctx: CockpitCtx }) {
                     disabled={!consultPrompt.trim()}
                     onClick={() =>
                       execAction(() => requestBotConsultAction(taskId, { botId: consultBotId, prompt: consultPrompt }), {
-                        success: "已发起专职 Bot 会诊",
+                        success: "已发起会诊，稍后会在 Orca 开新话题",
                         onSuccess: () => {
                           setConsultPrompt("");
                           setConsultBotId(null);
@@ -93,7 +94,12 @@ export function ConsultPanel({ ctx }: { ctx: CockpitCtx }) {
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
                       <span className="font-medium text-ink">{c.title}</span>
                       <div className="flex items-center gap-2">
-                        {c.relatedSessionId && (
+                        {c.handoff ? (
+                          <Link href={c.handoff.href} className="inline-flex items-center gap-0.5 text-link hover:underline" data-orca-handoff-open>
+                            打开话题
+                            <ArrowUpRight className="size-3" />
+                          </Link>
+                        ) : c.relatedSessionId && (
                           <button
                             type="button"
                             onClick={() => setViewerSessionId(c.relatedSessionId)}
@@ -105,6 +111,9 @@ export function ConsultPanel({ ctx }: { ctx: CockpitCtx }) {
                         <span className="font-mono text-[11px] tabular-nums text-ink-4" suppressHydrationWarning>{fmtShort(c.createdAt)}</span>
                       </div>
                     </div>
+                    {c.handoff?.topicTitle && (
+                      <div className="mt-1 break-words text-[12.5px] text-ink-3 [overflow-wrap:anywhere]">话题『{c.handoff.topicTitle}』</div>
+                    )}
                     {c.bodyMarkdown && (
                       <div className="mt-1.5 min-w-0 overflow-x-auto break-words text-[13px] text-ink-2 [overflow-wrap:anywhere]">
                         <SimpleMarkdown source={c.bodyMarkdown} compact />

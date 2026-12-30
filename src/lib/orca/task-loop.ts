@@ -5,6 +5,7 @@
  * DRAFT -> QUEUED -> PLANNING -> AWAITING_APPROVAL -> DEVELOPING -> QA_REVIEWING -> PR_READY
  *   ├─ CHANGES_REQUESTED -> DEVELOPING -> QA_REVIEWING -> PR_READY
  *   └─ MERGING -> MERGED（同时推进 Task.status = DONE，可选触发合并后专职 Bot 接力）
+ * PLANNING -> HANDED_OFF（Bridge 3.7.2 起：规划 / 改稿只在 Orca 开话题，之后在 Orca 里谈；「再发一轮」回到 QUEUED）
  * 任意活跃阶段 -> FAILED（可重试）| CANCELED（已中止）
  *
  * 权限铁律：
@@ -95,6 +96,7 @@ import {
   type TaskOrcaEventDTO,
   type TaskOrcaPlanRevisionDTO,
   type TaskOrcaRunDTO,
+  ORCA_HANDED_OFF_TEXT,
 } from "./types";
 import { ensureOrcaBotVirtualUser } from "./virtual-user";
 import { publishTaskRunEvent } from "./task-run-events";
@@ -123,6 +125,7 @@ import { decisionToLegacyQuestions, normalizeDecision } from "./v3/decision";
 import { isInstanceOnline } from "./v3/instance-online";
 import { arr, itemStatusKey, readWorktreeAgent } from "./v3/view-helpers";
 import { resolveDispatchHostSetup } from "./v3/dispatch-host";
+import { isTopicHandoffReceipt, readStoredTopicHandoff, saveTopicHandoff, TOPIC_HANDOFF_EVENT_TITLE, visibleTopicHandoff } from "./topic-handoff";
 import { applyUnboundDeliveryComplete, applyUnboundDeliveryFail, cancelUnboundDeliveries, UNBOUND_DELIVERY_COMMAND } from "./unbound-delivery";
 import { canProjectSessionSnapshot, canViewerAccessSessionRow, isInstanceTombstone, loadFailClosedHiddenWorkerDispatchIds, loadHiddenSessionWorkerDispatchIds, loadSessionOrcaIdVisibility, loadStaleInstanceIds, loadVisibleSessionRowIds } from "./v3/session-link";
 import { resolveV3Access } from "./v3/access";
@@ -206,9 +209,11 @@ export async function getTaskOrcaRun(
     userId: user.id,
     sharedProjectIds: (await resolveV3Access(client, user)).projectIds,
   };
+  const runCheckpoint = safeJsonObject(run.checkpointJson) as Record<string, unknown> | null;
+  const runHandoff = run.status === "HANDED_OFF" ? readStoredTopicHandoff(runCheckpoint?.handoff) : null;
   const visibleSessionIds = await loadVisibleSessionRowIds(
     client,
-    [run.planSessionId, run.devSessionId, run.qaSessionId, run.sourceSessionId, ...run.events.map((e) => e.relatedSessionId)],
+    [runHandoff?.sessionId ?? null, run.planSessionId, run.devSessionId, run.qaSessionId, run.sourceSessionId, ...run.events.map((e) => e.relatedSessionId)],
     sessionViewer,
   );
 
@@ -233,19 +238,23 @@ export async function getTaskOrcaRun(
     const itemSyncNote = e.kind === "status_note" && e.title.startsWith(BOT_LED_ITEM_SYNC_EVENT_TITLE_PREFIX);
     const neutralizeContent = privateItemEvent && (handoffNote || itemSyncNote);
     const neutralizeDecision = privateItemEvent && privacy.decision;
+    const storedHandoff = readStoredTopicHandoff(payload?.topicHandoff);
+    const handoff = visibleTopicHandoff(ownership, visibleSessionIds, storedHandoff);
     return {
       id: e.id,
       kind: e.kind,
       planVersion: e.planVersion,
-      title: sanitizeOrcaText(e.title),
+      title: handoff?.topicTitle && e.title === TOPIC_HANDOFF_EVENT_TITLE ? `已转交 Orca 话题「${handoff.topicTitle}」，请在 Orca 中继续沟通` : sanitizeOrcaText(e.title),
       bodyMarkdown: neutralizeContent ? null : neutralizeDecision ? BOT_LED_PRIVATE_EVENT_TEXT : sanitizeOrcaOptional(e.bodyMarkdown),
-      payload: neutralizeContent || neutralizeDecision ? null : payload,
+      // 转交事件的 payload 里有话题标题与会话 id，一律只经 handoff 字段给出
+      payload: neutralizeContent || neutralizeDecision || storedHandoff ? null : payload,
       actorUserId: e.actorUserId,
       actorUserName: e.actorUserId ? (actorNames.get(e.actorUserId) ?? null) : null,
       actorBotId: visibleBotId(ownership, e.actorBotId),
       // 看不到的（或已无法归属的）Bot 仍保留「有一只 Bot 做了这件事」，只给通用占位名
       actorBotName: visibleBotName(ownership, e.actorBotId, e.actorBotName) ?? (e.actorBotId || e.actorBotName ? HIDDEN_VISIBLE_BOT_NAME : null),
       relatedSessionId: e.relatedSessionId && visibleSessionIds.has(e.relatedSessionId) ? e.relatedSessionId : null,
+      handoff,
       createdAt: e.createdAt.toISOString(),
     };
   });
@@ -348,7 +357,7 @@ export async function getTaskOrcaRun(
     }
   }
 
-  const checkpoint = safeJsonObject(run.checkpointJson) as Record<string, unknown> | null;
+  const checkpoint = runCheckpoint;
   const cpStep = typeof checkpoint?.failedStep === "string" ? checkpoint.failedStep : null;
   // failedStep 仅来自桥端/服务端落库的 checkpoint（无 checkpoint 时诚实为 null，不做关键词臆测）
   const failedStep: "push" | "pr" | "merge" | "cleanup" | null =
@@ -423,6 +432,7 @@ export async function getTaskOrcaRun(
     status: normalizeRunStatus(run.status),
     statusText: sanitizeOrcaOptional(run.statusText),
     statusUpdatedAt: run.statusUpdatedAt?.toISOString() ?? null,
+    handoff: visibleTopicHandoff(ownership, visibleSessionIds, runHandoff),
     currentPlanVersion: run.currentPlanVersion,
     refinedSpecMarkdown: sanitizeOrcaOptional(run.refinedSpecMarkdown),
     planMarkdown: sanitizeOrcaOptional(run.planMarkdown),
@@ -953,7 +963,7 @@ export async function dispatchTaskToOrca(
   const nextStatus: OrcaRunStatus = v.startNow ? "QUEUED" : "DRAFT";
   const statusText = v.startNow
     ? executionMode === "PLAN_FIRST"
-      ? `已派单给 ${bot.name}，排队等待只读摸底代码并完善需求规划…`
+      ? `已派单给 ${bot.name}，排队等待转交到 Orca 话题…`
       : `已派单给 ${bot.name}（免确认直通模式），排队等待拉起开发 Worker…`
     : "已配置 Orca 研发参数，等待手动触发";
 
@@ -1143,7 +1153,7 @@ export async function dispatchTaskToOrca(
         runId: saved.id,
         kind: "status_note",
         title: v.startNow
-          ? `${DISPATCH_NOW_EVENT_TITLE_PREFIX}${bot.name}」（${executionMode === "PLAN_FIRST" ? "先规划待拍板" : "直接开发提 PR"}）`
+          ? `${DISPATCH_NOW_EVENT_TITLE_PREFIX}${bot.name}」（${executionMode === "PLAN_FIRST" ? "转交 Orca 话题" : "直接开发提 PR"}）`
           : `${DISPATCH_CONFIG_EVENT_TITLE_PREFIX}（待触发）`,
         bodyMarkdown: `目标仓库：\`${repo.displayName}\` · 基线分支：\`${baseBranch}\`${acceptanceNotes ? `\n\n**补充验收要求**：${acceptanceNotes}` : ""}`,
         payloadJson: JSON.stringify(roundEventPayload),
@@ -1279,6 +1289,8 @@ export async function maybeAutoTriggerOrcaForTask(
     orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
   });
   if (!binding) return false;
+  // 已转交到 Orca 话题的任务只由「再发一轮」重开：否则拖动状态就会再开一个话题，或把转交记录冲掉
+  if (!opts.forceStart && task.orcaRun?.status === "HANDED_OFF") return false;
 
   const shouldStart =
     opts.forceStart === true || (binding.triggerStatus === "ON_TODO" && task.status === "TODO");
@@ -2555,7 +2567,7 @@ async function assertCanDriveRunBot(client: DbClient, user: OrcaActor, run: { ta
   throw new OrcaPluginError(403, "forbidden", "你无权使用该任务的负责 Bot，无法重试或恢复研发流程");
 }
 
-/** 失败或已中止后一键重试（重新触发规划或开发） */
+/** 失败或已中止后一键重试（重新触发规划或开发）；已转交 Orca 的任务则「再发一轮」：换新指令、开新话题 */
 export async function retryOrcaRun(
   client: DbClient,
   user: OrcaActor,
@@ -2570,12 +2582,12 @@ export async function retryOrcaRun(
   await assertCanApproveOrMergeOrcaTask(client, user, retryTask, "retryOrcaRun");
   const run = await client.taskOrcaRun.findUnique({ where: { taskId } });
   if (!run) throw new OrcaPluginError(404, "run_not_found", "该任务尚未发起 Orca 自动研发流程");
-  if (!["FAILED", "CANCELED", "DRAFT"].includes(run.status)) {
-    throw new OrcaPluginError(409, "invalid_state", "仅失败、已中止或待触发状态支持重试");
+  if (!["FAILED", "CANCELED", "DRAFT", "HANDED_OFF"].includes(run.status)) {
+    throw new OrcaPluginError(409, "invalid_state", "仅失败、已中止、待触发或已转交 Orca 的任务支持重试");
   }
   await assertCanDriveRunBot(client, user, run, "retryOrcaRun");
 
-  if (run.approvedAt && run.currentPlanVersion > 0) {
+  if (run.status !== "HANDED_OFF" && run.approvedAt && run.currentPlanVersion > 0) {
     const res = await approvePlanAndDevelop(client, user, taskId, {}, { ...opts, requireBotAccess: true });
     return { commandId: res.commandId, status: res.status };
   }
@@ -3250,10 +3262,14 @@ async function applyTaskCommandComplete(
   const task = run.task;
   const now = new Date();
   let syncedSessionId: string | null = null;
+  const isHandoff =
+    ((cmd.commandType === "task.plan_requested" || cmd.commandType === "task.plan_feedback") && isTopicHandoffReceipt(rawResult, ["refinedSpecMarkdown", "planMarkdown", "questions"])) ||
+    (cmd.commandType === "task.bot_consult" && isTopicHandoffReceipt(rawResult, ["reportMarkdown", "summary"]));
   const rawSession = rawResult.session as IncrementalSessionPayload | null | undefined;
   const writesSession = taskCompleteReceiptWritesSession(cmd.commandType);
   const sessionHome = writesSession ? await resolveCommandSessionHome(client, cmd, run) : { host: null, instanceId: null, repoId: null };
-  if (writesSession && rawSession && typeof rawSession === "object" && typeof rawSession.orcaSessionId === "string" && sessionHome.host) {
+  // 转交的话题由 saveTopicHandoff 存成 Bot 私有会话；走这里会自动共享到项目
+  if (!isHandoff && writesSession && rawSession && typeof rawSession === "object" && typeof rawSession.orcaSessionId === "string" && sessionHome.host) {
     const upserted = await upsertIncrementalSession(client, sessionHome.host, {
       ...rawSession,
       repoId: sessionHome.repoId,
@@ -3300,6 +3316,33 @@ async function applyTaskCommandComplete(
   }
 
   // 1) 规划完成（task.plan_requested / task.plan_feedback）
+  if (isHandoff && cmd.commandType !== "task.bot_consult") {
+    const handoff = await saveTopicHandoff(client, sessionHome, run.assignedBotId, rawResult, now);
+    await orcaRunWrites(client).update({
+      where: { id: run.id },
+      data: {
+        status: "HANDED_OFF",
+        statusText: ORCA_HANDED_OFF_TEXT,
+        statusUpdatedAt: now,
+        lastError: null,
+        checkpointJson: JSON.stringify({ ...safeJsonObject(run.checkpointJson), handoff }),
+        ...(handoff.sessionId ? { planSessionId: handoff.sessionId } : {}),
+      },
+    });
+    await client.taskOrcaEvent.create({
+      data: {
+        runId: run.id,
+        kind: "status_note",
+        title: TOPIC_HANDOFF_EVENT_TITLE,
+        payloadJson: JSON.stringify({ topicHandoff: handoff }),
+        actorBotId: run.assignedBotId,
+        actorBotName: run.assignedBot.name,
+        relatedSessionId: handoff.sessionId,
+      },
+    });
+    await publishTaskRunEvent(client, task.id, run.projectId, "HANDED_OFF", ORCA_HANDED_OFF_TEXT);
+    return;
+  }
   if (cmd.commandType === "task.plan_requested" || cmd.commandType === "task.plan_feedback") {
     const nextVersion = run.currentPlanVersion + 1;
     const refinedSpec = sanitizeOrcaOptional(typeof rawResult.refinedSpecMarkdown === "string" ? rawResult.refinedSpecMarkdown : null);
@@ -3381,6 +3424,36 @@ async function applyTaskCommandComplete(
     const botName = typeof payload.botName === "string" ? payload.botName : run.assignedBot.name;
     const botRoleTag = typeof payload.botRoleTag === "string" ? payload.botRoleTag : "general";
     const isPostMerge = payload.triggerKind === "post_merge_relay";
+    if (isHandoff) {
+      const handoff = await saveTopicHandoff(client, sessionHome, botId, rawResult, now);
+      const label = isPostMerge ? "合并后接力" : "专项会诊";
+      await client.taskOrcaEvent.create({
+        data: {
+          runId: run.id,
+          kind: "bot_consult",
+          title: `${label}已转交 Orca · @${botName}`,
+          payloadJson: JSON.stringify({ topicHandoff: handoff }),
+          actorBotId: botId,
+          actorBotName: botName,
+          relatedSessionId: handoff.sessionId,
+        },
+      });
+      // 只为会诊建的运行从没派过单：转交后就是「已转交」；其余运行的主流程状态不动
+      const consultOnly = (run.status === "DRAFT" || run.status === "HANDED_OFF") && !(await loadRoundStartedAt(client, run.id));
+      const status = consultOnly ? "HANDED_OFF" : run.status;
+      const statusText = consultOnly ? ORCA_HANDED_OFF_TEXT : `${label}${ORCA_HANDED_OFF_TEXT}`;
+      // 主流程自己的话题已转交：会诊只记事件，不盖掉主话题的状态与转交时间
+      const keepMain = !consultOnly && run.status === "HANDED_OFF";
+      await orcaRunWrites(client).update({
+        where: { id: run.id },
+        data: {
+          ...(keepMain ? {} : { statusText, statusUpdatedAt: now }),
+          ...(consultOnly ? { status, lastError: null, checkpointJson: JSON.stringify({ ...safeJsonObject(run.checkpointJson), handoff }) } : {}),
+        },
+      });
+      await publishTaskRunEvent(client, task.id, run.projectId, status, statusText);
+      return;
+    }
     const reportMd = sanitizeOrcaText(
       typeof rawResult.reportMarkdown === "string"
         ? rawResult.reportMarkdown
@@ -3741,7 +3814,7 @@ async function applyTaskCommandComplete(
             botName: relayBot.name,
             botRoleTag: normalizeBotRoleTag(relayBot.roleTag),
             botAgent: relayBot.agent,
-            prompt: `任务 ${taskCode(task)}「${task.title}」的 PR 已合入 ${run.baseBranch}（${mergeCommitSha?.slice(0, 7) ?? ""}）。请基于本次合并变更执行合并后专项巡检（如更新文档、检查变更影响或起草发行说明要点），输出简洁清晰的 Markdown 报告。`,
+            prompt: `任务 ${taskCode(task)}「${task.title}」的 PR 已合入 ${run.baseBranch}（${mergeCommitSha?.slice(0, 7) ?? ""}）。请基于本次合并变更执行合并后专项巡检（如更新文档、检查变更影响或起草发行说明要点）。`,
             triggerKind: "post_merge_relay",
           },
           requestedById: cmd.requestedById,

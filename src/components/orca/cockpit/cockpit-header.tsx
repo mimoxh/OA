@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import {
   AlertCircle,
+  ArrowUpRight,
   Bot,
   CheckCircle2,
   ChevronDown,
@@ -20,7 +21,7 @@ import { cancelOrcaRunAction, retryOrcaRunAction } from "@/app/(app)/orca/action
 import { ORCA_RUN_STATUS_META, type OrcaRunStatus } from "@/lib/orca/types";
 import { fmtDuration, orcaRunStepperState } from "@/lib/orca/v3/ui-shared";
 import { StatusBadge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, LinkButton } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";
 import { cn } from "@/lib/utils";
 import { fmtShort, type CockpitCtx } from "./cockpit-context";
@@ -85,7 +86,7 @@ export function CockpitHeader({ ctx }: { ctx: CockpitCtx }) {
               仅项目管理员或任务创建人可操作
             </span>
           )}
-          {sessionLinks.length > 0 && (
+          {sessionLinks.length > 0 && !runData.handoff && (
             <Button size="xs" variant="default" onClick={() => setViewerSessionId(sessionLinks[0].id)} data-orca-view-session>
               <MessageSquareText className="size-3" />
               查看完整会话记录
@@ -199,8 +200,45 @@ export function CockpitHeader({ ctx }: { ctx: CockpitCtx }) {
         ))}
       </div>
 
+      {/* 已转交 Orca：话题标题、打开话题、再发一轮（只有看得到这只 Bot 的人有 handoff） */}
+      {runData.handoff && (
+        <div className="mt-3 flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2.5 border-t border-line pt-3" data-orca-handoff>
+          <div className="min-w-0 flex-1 basis-[240px]">
+            <div className="break-words text-[13.5px] font-medium text-ink [overflow-wrap:anywhere]">{runData.handoff.topicTitle || "Orca 话题"}</div>
+            <div className="mt-0.5 text-[12px] text-ink-3">
+              方案和要你决定的事都在这个 Orca 话题里继续
+              {runData.statusUpdatedAt && (
+                <span className="ml-2 inline-block font-mono text-[11px] tabular-nums text-ink-4" suppressHydrationWarning>{fmtShort(runData.statusUpdatedAt)}</span>
+              )}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {runData.canApproveOrMerge && (
+              <Button
+                size="sm"
+                loading={pending}
+                onClick={() =>
+                  execAction(() => retryOrcaRunAction(taskId), {
+                    success: "已再发一轮，稍后会在 Orca 开新话题",
+                    onSuccess: () => void reloadRun(),
+                  })
+                }
+                data-orca-retry-run
+              >
+                <RotateCcw className="size-3" />
+                再发一轮
+              </Button>
+            )}
+            <LinkButton size="sm" variant="primary" href={runData.handoff.href} data-orca-handoff-open>
+              打开话题
+              <ArrowUpRight className="size-3.5" />
+            </LinkButton>
+          </div>
+        </div>
+      )}
+
       {/* 实时阶段进度脉冲栏 */}
-      {runData.statusText && (
+      {runData.statusText && !runData.handoff && (
         <div className="mt-2.5 flex min-w-0 items-center gap-2 text-[12.5px] text-ink-2" data-orca-status-text>
           {isRunningStatus(runData.status) ? (
             <Loader2 className="size-3.5 shrink-0 animate-spin text-[var(--dot-violet)]" />

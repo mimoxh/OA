@@ -201,12 +201,22 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 - 上报的群组先按「所有者 + `groupKey`」找群聊。找不到时，如果它的席位已经在某个群聊里，而那个群聊的席位又全在这台机器上，就是同一个群改了名，沿用原来的群聊。只有完整盘点会改写 `groupKey`。
 - 删除：`/messages` 的「删除此群聊」走 `deleteStaleOrcaNativeGroup`。只有所有者能删，会话、成员和消息一起删除；还有席位时返回 409 `native_group_active`。其他人（含超管）得到和群聊不存在时一样的 404，另记一条不含群名的 `denied` 审计。
 
-### Bridge 3.7.1 的发信身份
+### Bridge 3.7.1 起的发信身份
 
 - `orca orchestration send` 依次从注入的 Orca 会话（`ORCA_AGENT_SESSION_ID`）、`--from`、`ORCA_TERMINAL_HANDLE` 取发件人，都没有就报 `no_active_sender_terminal`。插件后台进程不在任何会话或终端里，所以桥接器一律以自有署名 `--from oa-orca-bridge` 发信。它不是窗格句柄，不会借用别人的收件箱。
 - 从 Orca 聊天或终端里手动启动时会继承到会话身份，与自有署名冲突（`consumer_fenced`），发信的子进程因此去掉这些环境变量（`childEnvFor`）。发信只走 `orchestrationSendArgs`，不要另拼参数。
-- 等答复：`--full` 回执的 `message.to_handle` 是新话题的会话 id，`agent wait` 不认这类发信，桥接器改为轮询 `agent read`，不再 `working` 且有助手消息才算答完；超时按失败回写。会话 id 写进指令检查点，重领时接着等原话题。
-- `orca orchestration worker-start` 只接受绑定了 Run 的 Orca 会话或终端，自有署名会被拒绝。所以后台运行的插件能完成规划、交付和会诊，不能启动开发 / QA Worker，会以明确原因失败。在 Orca 终端里运行桥接器时会保留终端身份给 `worker-start`，按 CLI 的规则应当可用，但还没有用真实派单验证过。
+- 等答复（3.7.2 起只有 `session.send_message` 还等）：`--full` 回执的 `message.to_handle` 是新话题的会话 id，`agent wait` 不认这类发信，桥接器改为轮询 `agent read`，不再 `working` 且有助手消息才算答完；超时按失败回写。会话 id 写进指令检查点，重领时接着等原话题。
+- `orca orchestration worker-start` 只接受绑定了 Run 的 Orca 会话或终端，自有署名会被拒绝。所以后台运行的插件能把规划、交付和会诊转交到 Orca 话题，不能启动开发 / QA Worker，会以明确原因失败。在 Orca 终端里运行桥接器时会保留终端身份给 `worker-start`，按 CLI 的规则应当可用，但还没有用真实派单验证过。
+
+### Bridge 3.7.2：任务协同直接转交 Orca 话题
+
+- `task.plan_requested`、`task.plan_feedback`、`task.deliver_requested`、`task.bot_consult` 只负责在 Orca 给 Bot 开一个话题，发送成功就完成指令：不等 Bot 回答，不解析 JSON。之后的方案、提问和拍板都在 Orca 话题里进行。
+- 消息由 `composeTaskHandoffBody` 组装：标题 `[OA] <编号> <任务标题>`，正文以 `/grill-me ` 开头，末尾一行是任务编号、id 与链接。正文仍过 `sanitizeOrcaText`。
+- 幂等：同一条指令重领时，本机检查点或服务端检查点里已有话题就直接回执，不再开第二个。「再发一轮」是新指令，会开新话题。
+- 回执是 `{ handedOff, orcaSessionId, topicTitle, orcaBotId, session }`。`src/lib/orca/topic-handoff.ts` 判定回执：`handedOff` 为真或没有任何正文算转交；旧版 Bridge 带正文的回执照旧生成方案、评论或会诊报告。
+- 运行状态 `HANDED_OFF` 显示「已转交 Orca（待你回复）」，不算进行中：可以「再发一轮」、改派、移动项目；拖动任务状态不会自动再派单。话题信息存在运行的 `checkpointJson.handoff`，没有新增列。
+- 会诊转交只记一条 `bot_consult` 事件，不改主流程状态；只为会诊建的运行（从没派过单）转为 `HANDED_OFF`。未绑定仓库的任务没有运行，话题经 `OrcaTaskLink` 关联。
+- 隐私：话题存成 Bot 的私有会话，不自动共享到项目。标题、会话 id 与链接只经 `visibleTopicHandoff` 给出，看不到这只 Bot 的人（含超管）只看到「已转交 Orca」。写任务动态、实时推送和通知时不要带话题标题。
 
 ### 单聊里切换基座 / 模型 / 思考强度
 
@@ -230,12 +240,12 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 ### 指派 Orca Bot 后自动接手
 
 - 权限：改负责人仅项目管理者，改协作人仅任务负责人或项目管理者（Phase 1 规则）；把 Bot 设为负责人或新增为协作人还要求操作人拥有该 Bot 或被授权，并具备 `orca:dispatch`，Bot 已是该项目成员；项目可以没有绑定 Orca 仓库。涉及 Bot 的任务写入会先取写锁并重新加载操作人。
-- 触发：Bot「新成为」负责人或「新被加入」协作人（创建或更新时）算一次转移。负责人转移会记录当时最新 `task_assignee` 审计 id 为 `assignmentVersion`；派单在事务前与写锁内都复核负责人 / 协作人和该版本，提交前又被改派则抛 409 `takeover_stale`（更新路径映射为 `skipped/stale`，不写 run、指令或 skipped 审计）。任务更新提交后，`runTaskWriteWithOrcaTakeover`（`src/lib/orca/task-takeover.ts`）按负责人优先的顺序调用 `dispatchTaskToOrca`：`PLAN_FIRST` + `WORKER_DIRECT` + 立即开始，即先规划、出 `DecisionCard` 拍板、再实施。创建路径使用 `runTaskCreateWithOrcaTakeover`：任务、TaskOrcaRun 与首轮 `task.plan_requested` 在同一事务内提交；除无就绪主机 / stale / 已有活跃流程外，任何权限、绑定或未知错误都回滚整个创建（denied 审计经延期存储保留）。协作 Bot 接手不改任务负责人（`TaskOrcaRun.takeoverRole = "collaborator"`，重试时保持）。
-- 幂等：重复提交相同的负责人 / 协作人、修改其他字段都不是转移。任务已有未结束或已合并的流程（`QUEUED` … `MERGED`）时不重复派单，结果为 `already_active / run_active`。中止、失败或草稿状态下再次转移会开启新一轮；`retryOrcaRun` 照常可用。把 Bot 取消指派不会自动中止正在进行的流程。
+- 触发：Bot「新成为」负责人或「新被加入」协作人（创建或更新时）算一次转移。负责人转移会记录当时最新 `task_assignee` 审计 id 为 `assignmentVersion`；派单在事务前与写锁内都复核负责人 / 协作人和该版本，提交前又被改派则抛 409 `takeover_stale`（更新路径映射为 `skipped/stale`，不写 run、指令或 skipped 审计）。任务更新提交后，`runTaskWriteWithOrcaTakeover`（`src/lib/orca/task-takeover.ts`）按负责人优先的顺序调用 `dispatchTaskToOrca`：`PLAN_FIRST` + `WORKER_DIRECT` + 立即开始，即在 Orca 给 Bot 开话题，状态转为 `HANDED_OFF`（见「Bridge 3.7.2」）。创建路径使用 `runTaskCreateWithOrcaTakeover`：任务、TaskOrcaRun 与首轮 `task.plan_requested` 在同一事务内提交；除无就绪主机 / stale / 已有活跃流程外，任何权限、绑定或未知错误都回滚整个创建（denied 审计经延期存储保留）。协作 Bot 接手不改任务负责人（`TaskOrcaRun.takeoverRole = "collaborator"`，重试时保持）。
+- 幂等：重复提交相同的负责人 / 协作人、修改其他字段都不是转移。任务已有未结束或已合并的流程（`QUEUED` … `MERGED`）时不重复派单，结果为 `already_active / run_active`。中止、失败、草稿或已转交 Orca（`HANDED_OFF`）状态下再次转移会开启新一轮；`retryOrcaRun` 照常可用。把 Bot 取消指派不会自动中止正在进行的流程。
 - 环境不满足时的行为：
-  - 项目未绑定仓库：指派照常成功，Bot 不派 Worker、不提 PR，以任务评论交付方案与成果（`task.deliver_requested`，`src/lib/orca/unbound-delivery.ts`）。
+  - 项目未绑定仓库：指派照常成功，Bot 不派 Worker、不提 PR，直接转交到 Orca 话题（`task.deliver_requested`，`src/lib/orca/unbound-delivery.ts`）。
   - 主机离线：接手指令照常排队，节点上线后领取；长时间未领取时由 `notifyStaleOfflineCommands` 提醒。
-  - 没有可用主机（检出被移除、节点停用或失管；`BOT_LED` 看主责 Bot 所在实例）：指派照常成功，接手结果为 `skipped / no_ready_host`，记一条 `takeover_skipped` 审计；创建路径同样保留已创建任务。未绑仓库的评论交付遇到主机失管 / 节点停用时相同。
+  - 没有可用主机（检出被移除、节点停用或失管；`BOT_LED` 看主责 Bot 所在实例）：指派照常成功，接手结果为 `skipped / no_ready_host`，记一条 `takeover_skipped` 审计；创建路径同样保留已创建任务。未绑仓库的转交遇到主机失管 / 节点停用时相同。
   - 自动接手的 `PLAN_FIRST` 只投递到 Bot 自己的机器（`resolveDispatchHostSetup` 的 `requireBotHost`）：该机器没有仓库检出、绑定固定在别的主机或推送远端不匹配时为 `skipped / bot_host_no_checkout`，绝不改派；仅离线时照常排队。手动派单、直接开发与 `BOT_LED` 不受此限制。
   - 每次跳过另写一条 `entityType="task"` 的动态，只含原因、不含 Bot 名称与 id；任务多维表格的新建 / 更新接口以可选的 `orcaTakeover` 带回接手结果。
   - 提交后、接手前被撤销授权：指派保留，接手结果为 `denied`，不产生运行与指令。

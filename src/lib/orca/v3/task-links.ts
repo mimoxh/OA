@@ -46,6 +46,8 @@ export type TaskOrcaLinkDTO = {
   sessionState: string | null;
   sessionHref: string | null;
   sessionShared: boolean;
+  /** 未绑定仓库的任务转交出去的话题：在 Orca 里等人回复 */
+  handedOff: boolean;
   item: {
     uid: string;
     number: number | null;
@@ -530,6 +532,10 @@ export async function listOrcaLinksForTask(
     return { sessionId: null, sessionTitle: null, sessionState: null, sessionHref: null, sessionShared: false };
   };
 
+  const linkCommandIds = links.map((l) => l.commandId).filter((x): x is string => !!x);
+  const deliveryCommands = linkCommandIds.length ? await client.orcaCommand.findMany({ where: { id: { in: linkCommandIds }, commandType: "task.deliver_requested" }, select: { id: true } }) : [];
+  const deliveryCommandIds = new Set(deliveryCommands.map((c) => c.id));
+
   const out: TaskOrcaLinkDTO[] = [];
   const seenSessions = new Set<string>();
   const seenItems = new Set<string>();
@@ -549,6 +555,7 @@ export async function listOrcaLinksForTask(
       botId: visibleBotId(access.scope, l.botId),
       botName: visibleBotName(access.scope, l.botId, l.bot ? cleanRequired(l.bot.name) : null),
       ...sv,
+      handedOff: !!l.commandId && deliveryCommandIds.has(l.commandId),
       item: mapItem(resolvedItem),
       createdAt: l.createdAt.toISOString(),
       canUnlink: canDecide,
@@ -580,6 +587,7 @@ export async function listOrcaLinksForTask(
           botId: visibleBotId(access.scope, run.assignedBotId),
           botName: visibleBotName(access.scope, run.assignedBotId, cleanRequired(run.assignedBot.name)),
           ...sv,
+          handedOff: false,
           item: mapItem(runItem),
           createdAt: run.createdAt.toISOString(),
           canUnlink: false,

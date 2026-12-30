@@ -66,7 +66,7 @@ function inventory(node: OwnerNode, input: SyncInput): unknown {
   const deleted = input.deleted ?? [];
   return {
     ...payload,
-    bridgeVersion: "3.7.1",
+    bridgeVersion: "3.7.2",
     layer: input.layer ?? "inventory",
     sessions: [...payload.sessions.filter((s) => !s.orcaSessionId.startsWith("bot-group-member-")), ...seats(live, false), ...seats(deleted, true)],
     groups: live.map((g) => metadata(g, g.key)),

@@ -1166,13 +1166,13 @@ describe("红队 QA 第二轮复核 4 项回归单测（R2-Major 1/2/3 + R2-Mino
     assert.equal((sendRes.session as { isPartialTail?: boolean })?.isPartialTail, true, "limited: true 必须透传 isPartialTail: true");
 
     await executeClaimedCommand(
-      { id: "cmd-r2-plan", commandType: "task.plan_requested", hostKind: "local", payload: { taskId: "t-r2", orcaRepoId: "rt-repo", baseBranch: "develop", orcaBotId: "rt-bot-mimo", botName: "RT-Mimo" } },
+      { id: "cmd-r2-topic", commandType: "session.send_message", hostKind: "local", payload: { orcaBotId: "rt-bot-mimo", botName: "RT-Mimo", messageText: "看一下" } },
       { url: "http://oa.local", token: "tok", orcaBin: "orca" },
       { exec, fetchImpl },
     );
 
     await executeClaimedCommand(
-      { id: "cmd-r2-consult", commandType: "task.bot_consult", hostKind: "local", payload: { taskId: "t-r2", taskCode: "RTRT-200", orcaBotId: "rt-bot-fe", botName: "RT-FE", prompt: "检查" } },
+      { id: "cmd-r2-thread", commandType: "session.send_message", hostKind: "local", payload: { mode: "im_thread", orcaBotId: "rt-bot-fe", botName: "RT-FE", messageText: "检查" } },
       { url: "http://oa.local", token: "tok", orcaBin: "orca" },
       { exec, fetchImpl },
     );
