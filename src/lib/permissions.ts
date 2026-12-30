@@ -26,6 +26,13 @@ export const PLUGIN_MODULES = [
     defaultEnabled: false,
     plugin: true,
   },
+  {
+    key: "workflow",
+    name: "AI 工作流",
+    description: "图形化编排 AI 流程，按版本发布与运行，支持接入 Skills 与 MCP",
+    defaultEnabled: false,
+    plugin: true,
+  },
 ] as const;
 
 export const MODULES = [...CORE_MODULES, ...PLUGIN_MODULES] as const;
@@ -175,6 +182,24 @@ export const PERMISSION_GROUPS = [
         key: "orca:admin",
         label: "Bot 会话与插件管理",
         description: "在设置页配置节点接入、与专职 Bot 会话并拍板事项、查看 AI 提供商用量、将项目与 OA 任务交给 Bot",
+        danger: true,
+      },
+    ],
+  },
+  {
+    key: "workflow",
+    label: "AI 工作流",
+    description: "可选扩展插件：编排、发布与运行 AI 流程（除权限点外，还需是该流程的所有者或成员）",
+    app: "workflow",
+    items: [
+      { key: "workflow:view", label: "查看", description: "查看本人有权访问的流程、版本与运行" },
+      { key: "workflow:edit", label: "编辑流程", description: "新建流程、编辑草稿、试运行" },
+      { key: "workflow:run", label: "运行流程", description: "手动运行已发布的流程，重跑失败的运行" },
+      { key: "workflow:publish", label: "发布流程", description: "提交发布、回滚版本、启停触发" },
+      {
+        key: "workflow:manage",
+        label: "工作流管理",
+        description: "管理 Skill、MCP Server 与内网放行，停用任意流程、终止任意运行；默认看不到他人运行的输入输出",
         danger: true,
       },
     ],
