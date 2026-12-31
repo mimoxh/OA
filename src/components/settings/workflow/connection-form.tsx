@@ -16,6 +16,7 @@ import {
   type WorkflowConnectionInput,
   type WorkflowConnectionView,
 } from "@/lib/workflow/connect/connections-shared";
+import { useFreshDialog } from "./use-fresh-dialog";
 
 /** 路径前缀在表单里每行一个 */
 type Form = Omit<WorkflowConnectionInput, "allowedPathPrefixes"> & { prefixes: string };
@@ -150,7 +151,7 @@ function ConnectionDialogContent({ connection, onClose }: { connection: Workflow
 }
 
 export function NewConnectionButton() {
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, round } = useFreshDialog();
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
@@ -159,13 +160,13 @@ export function NewConnectionButton() {
           添加连接
         </Button>
       </DialogTrigger>
-      <ConnectionDialogContent connection={null} onClose={() => setOpen(false)} />
+      <ConnectionDialogContent key={round} connection={null} onClose={() => setOpen(false)} />
     </Dialog>
   );
 }
 
 export function EditConnectionButton({ connection }: { connection: WorkflowConnectionView }) {
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, round } = useFreshDialog();
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
@@ -174,7 +175,7 @@ export function EditConnectionButton({ connection }: { connection: WorkflowConne
           编辑
         </Button>
       </DialogTrigger>
-      <ConnectionDialogContent connection={connection} onClose={() => setOpen(false)} />
+      <ConnectionDialogContent key={round} connection={connection} onClose={() => setOpen(false)} />
     </Dialog>
   );
 }

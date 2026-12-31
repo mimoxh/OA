@@ -23,6 +23,7 @@ import {
   type WorkflowDatabaseView,
 } from "@/lib/workflow/connect/databases-shared";
 import { PrivateNetworkField } from "./connection-form";
+import { useFreshDialog } from "./use-fresh-dialog";
 
 /** 端口在输入过程中是文本 */
 type Form = Omit<WorkflowDatabaseInput, "port"> & { port: string };
@@ -150,17 +151,6 @@ function DatabaseDialogContent({ database, onClose }: { database: WorkflowDataba
       </form>
     </DialogContent>
   );
-}
-
-/** 每次打开都换一个 round 作 key，表单从头填：不留下上次的密码与「允许访问内网」 */
-function useFreshDialog() {
-  const [open, setOpenState] = useState(false);
-  const [round, setRound] = useState(0);
-  const setOpen = (next: boolean) => {
-    if (next) setRound(round + 1);
-    setOpenState(next);
-  };
-  return { open, setOpen, round };
 }
 
 export function NewDatabaseButton() {

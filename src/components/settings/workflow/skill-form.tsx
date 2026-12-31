@@ -24,6 +24,7 @@ import {
   type WorkflowSkillInput,
   type WorkflowSkillView,
 } from "@/lib/workflow/connect/skills-shared";
+import { useFreshDialog } from "./use-fresh-dialog";
 
 const KIND_HINT: Record<SkillKind, string> = {
   prompt: "用固定的提示词调用助手",
@@ -369,7 +370,7 @@ function SkillDialogContent({ skill, options, onClose }: { skill: WorkflowSkillV
 }
 
 export function NewSkillButton({ options }: { options: SkillOptions }) {
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, round } = useFreshDialog();
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
@@ -378,13 +379,13 @@ export function NewSkillButton({ options }: { options: SkillOptions }) {
           添加 Skill
         </Button>
       </DialogTrigger>
-      <SkillDialogContent skill={null} options={options} onClose={() => setOpen(false)} />
+      <SkillDialogContent key={round} skill={null} options={options} onClose={() => setOpen(false)} />
     </Dialog>
   );
 }
 
 export function EditSkillButton({ skill, options }: { skill: WorkflowSkillView; options: SkillOptions }) {
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, round } = useFreshDialog();
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
@@ -393,7 +394,7 @@ export function EditSkillButton({ skill, options }: { skill: WorkflowSkillView; 
           编辑
         </Button>
       </DialogTrigger>
-      <SkillDialogContent skill={skill} options={options} onClose={() => setOpen(false)} />
+      <SkillDialogContent key={round} skill={skill} options={options} onClose={() => setOpen(false)} />
     </Dialog>
   );
 }

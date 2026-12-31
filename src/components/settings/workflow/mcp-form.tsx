@@ -10,6 +10,7 @@ import { useAction } from "@/components/ui/use-action";
 import { CONNECTION_NAME_MAX } from "@/lib/workflow/connect/connections-shared";
 import type { WorkflowMcpServerInput, WorkflowMcpServerView } from "@/lib/workflow/connect/mcp-shared";
 import { AuthFields, PrivateNetworkField } from "./connection-form";
+import { useFreshDialog } from "./use-fresh-dialog";
 
 const EMPTY: WorkflowMcpServerInput = { name: "", url: "", authKind: "NONE", authName: "", secret: "", allowPrivateNetwork: false };
 
@@ -64,7 +65,7 @@ function McpServerDialogContent({ server, onClose }: { server: WorkflowMcpServer
 }
 
 export function NewMcpServerButton() {
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, round } = useFreshDialog();
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
@@ -73,13 +74,13 @@ export function NewMcpServerButton() {
           添加 MCP Server
         </Button>
       </DialogTrigger>
-      <McpServerDialogContent server={null} onClose={() => setOpen(false)} />
+      <McpServerDialogContent key={round} server={null} onClose={() => setOpen(false)} />
     </Dialog>
   );
 }
 
 export function EditMcpServerButton({ server }: { server: WorkflowMcpServerView }) {
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, round } = useFreshDialog();
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
@@ -88,7 +89,7 @@ export function EditMcpServerButton({ server }: { server: WorkflowMcpServerView 
           编辑
         </Button>
       </DialogTrigger>
-      <McpServerDialogContent server={server} onClose={() => setOpen(false)} />
+      <McpServerDialogContent key={round} server={server} onClose={() => setOpen(false)} />
     </Dialog>
   );
 }
