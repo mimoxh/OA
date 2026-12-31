@@ -13,6 +13,7 @@ import type { DbClient, Tx } from "@/lib/db";
 import { parseFormData } from "@/lib/oa/form";
 import { parseSteps, startApproval, type ApprovalStep, type FormField } from "@/lib/services/approval";
 import { APPROVAL_FLOW_TEMPLATES, approvalFlowTemplateData } from "@/lib/setup/defaults";
+import { usableMcpTool } from "../connect/mcp-servers";
 import { parseDefinitionJson } from "../core/schema";
 import type { ValidationIssue, WorkflowDefinition, WorkflowNode, WorkflowStage } from "../core/types";
 import { validateDefinition } from "../core/validate";
@@ -113,7 +114,8 @@ export function summarizeVersionSideEffects(definition: WorkflowDefinition, depe
 
 /**
  * 固定版本引用的能力。助手按提交人（即运行身份）此刻能否使用检查；
- * Skill 与 MCP 工具沿用来源版本里固定的修订，没有登记的拒绝送审。它们的登记表接入后从这里读取。
+ * MCP 工具固定此刻登记的定义；回滚时定义与来源版本不一致就拒绝，来源版本的参数是按旧定义写的。
+ * Skill 沿用来源版本里固定的修订，没有登记的拒绝送审。它的登记表接入后从这里读取。
  */
 async function resolveDependencies(client: DbClient, userId: string, definition: WorkflowDefinition, pinned: readonly WorkflowDependency[]) {
   const issues: ValidationIssue[] = [];
@@ -133,7 +135,10 @@ async function resolveDependencies(client: DbClient, userId: string, definition:
       need(`skill:${skillId}`, pinned.find((d) => d.kind === "skill" && d.id === skillId), "config.skillId", `「${nodeTitle(node)}」使用的 Skill 没有登记`);
     } else if (node.type === "mcp") {
       const { serverId, toolName } = node.config;
-      need(`mcp:${serverId}:${toolName}`, pinned.find((d) => d.kind === "mcp" && d.serverId === serverId && d.toolName === toolName), "config.toolName", `「${nodeTitle(node)}」使用的 MCP 工具没有登记`);
+      const from = pinned.find((d) => d.kind === "mcp" && d.serverId === serverId && d.toolName === toolName);
+      const usable = await usableMcpTool(client, serverId, toolName, from?.kind === "mcp" ? from : undefined);
+      const problem = "problem" in usable ? usable.problem : "";
+      need(`mcp:${serverId}:${toolName}`, "problem" in usable ? undefined : usable.dependency, "config.toolName", `「${nodeTitle(node)}」不能使用：${problem}`);
     }
   }
   return { dependencies: [...found.values()], issues };
