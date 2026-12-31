@@ -3236,6 +3236,7 @@ model Workflow {
   runs               WorkflowRun[]
   triggers           WorkflowTrigger[]
   triggerHistory     WorkflowTriggerHistory[]
+  webhooks           WorkflowWebhook[]
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
 
@@ -3393,9 +3394,9 @@ model WorkflowTriggerHistory {
   id          String       @id @default(cuid())
   workflowId  String
   workflow    Workflow     @relation(fields: [workflowId], references: [id], onDelete: Cascade)
-  // WorkflowTrigger.id；触发器删除后历史仍保留，不建外键
+  // WorkflowTrigger.id 或 WorkflowWebhook.id；删除后历史仍保留，不建外键
   triggerId   String
-  // SCHEDULE | EVENT
+  // SCHEDULE | EVENT | WEBHOOK
   kind        String
   // fired | unmet（条件不成立）| missed（停机错过）| duplicate（已经触发过）| failed
   status      String
@@ -3413,6 +3414,28 @@ model WorkflowTriggerHistory {
   @@index([workflowId, createdAt])
   @@index([status, createdAt])
   @@index([runId])
+}
+
+// 入站 Webhook：外部系统带签名调用 /api/workflow/hooks/<pathToken>，触发流程的已发布版本。历史写在 WorkflowTriggerHistory
+model WorkflowWebhook {
+  id                   String    @id @default(cuid())
+  workflowId           String
+  workflow             Workflow  @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  name                 String
+  // 签名密钥的 AES-256-GCM 密文；明文只在创建与轮换时返回一次
+  secretEncrypted      String
+  // 地址里的随机串，只用来定位，不能代替签名
+  pathToken            String    @unique
+  enabled              Boolean   @default(true)
+  // 时间戳允许的前后偏差（秒），超过 300 按 300
+  allowReplayWindowSec Int       @default(300)
+  // 最近一次收到签名正确的投递，不论是否建立了运行
+  lastTriggeredAt      DateTime?
+  createdById          String
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@index([workflowId, createdAt])
 }
 
 // 业务事件 Outbox：与业务写入同一事务写入，由实时服务消费

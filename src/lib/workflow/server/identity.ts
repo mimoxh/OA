@@ -61,11 +61,12 @@ export type WorkflowHooks = {
   disableTriggers: (tx: Tx, input: { workflowId: string; reason: RunErrorCode }) => Promise<void>;
 };
 
-/** 总开关与每个触发器都停用，恢复时要由人逐个启用 */
+/** 总开关与每个触发器、Webhook 都停用，恢复时要由人逐个启用 */
 export const DEFAULT_HOOKS: WorkflowHooks = {
   disableTriggers: async (tx, { workflowId }) => {
     await tx.workflow.updateMany({ where: { id: workflowId, enabled: true }, data: { enabled: false } });
     await tx.workflowTrigger.updateMany({ where: { workflowId, enabled: true }, data: { enabled: false } });
+    await tx.workflowWebhook.updateMany({ where: { workflowId, enabled: true }, data: { enabled: false } });
   },
 };
 

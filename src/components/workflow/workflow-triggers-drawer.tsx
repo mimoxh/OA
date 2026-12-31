@@ -27,6 +27,7 @@ import {
   MAX_CONDITIONS,
   OPS_OF_KIND,
   SCHEDULE_LABELS,
+  TRIGGER_FORM_KINDS,
   TRIGGER_KIND_LABELS,
   TRIGGER_STATUS,
   WORKFLOW_EVENT_LABELS,
@@ -468,9 +469,9 @@ function TriggerForm({ trigger, options, pending, onCancel, onSubmit }: { trigge
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field label="触发方式">
           <Select name="kind" value={d.kind} onChange={(e) => set({ kind: e.target.value as typeof d.kind })}>
-            {Object.entries(TRIGGER_KIND_LABELS).map(([value, label]) => (
+            {TRIGGER_FORM_KINDS.map((value) => (
               <option key={value} value={value}>
-                {label}
+                {TRIGGER_KIND_LABELS[value]}
               </option>
             ))}
           </Select>
