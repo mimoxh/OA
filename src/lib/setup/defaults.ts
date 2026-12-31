@@ -188,7 +188,38 @@ export const APPROVAL_FLOW_TEMPLATES: ApprovalFlowTemplate[] = [
       { name: "财务审核", approverType: "role", roleKey: "finance" },
     ],
   },
+  {
+    key: "workflow_publish",
+    name: "工作流发布",
+    category: "业务单据",
+    icon: "🧩",
+    description: "AI 工作流每次发布与回滚时自动发起，通过后切换当前版本",
+    system: true,
+    formSchema: [
+      { name: "version", label: "版本", type: "text" },
+      { name: "runAs", label: "运行身份", type: "text" },
+      { name: "sideEffects", label: "有副作用的操作", type: "textarea" },
+      { name: "unattended", label: "无人值守时", type: "textarea" },
+      { name: "note", label: "这次改了什么", type: "textarea" },
+      { name: "dependencies", label: "锁定的能力", type: "textarea" },
+    ],
+    steps: [{ name: "直属主管审批", approverType: "manager" }],
+  },
 ];
+
+/** 审批流程模板的建表数据 */
+export function approvalFlowTemplateData(f: ApprovalFlowTemplate) {
+  return {
+    key: f.key,
+    name: f.name,
+    category: f.category,
+    icon: f.icon,
+    description: f.description,
+    system: f.system ?? false,
+    formSchema: JSON.stringify(f.formSchema),
+    steps: JSON.stringify(f.steps),
+  };
+}
 
 /**
  * 新工作空间必需的基础数据：角色、会计科目、审批流程。
@@ -209,16 +240,7 @@ export async function ensureWorkspaceDefaults(client: DbClient) {
     await client.approvalFlow.upsert({
       where: { key: f.key },
       update: {},
-      create: {
-        key: f.key,
-        name: f.name,
-        category: f.category,
-        icon: f.icon,
-        description: f.description,
-        system: f.system ?? false,
-        formSchema: JSON.stringify(f.formSchema),
-        steps: JSON.stringify(f.steps),
-      },
+      create: approvalFlowTemplateData(f),
     });
   }
 }

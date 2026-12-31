@@ -1,0 +1,93 @@
+/** 版本与送审的类型和文案，页面与服务端共用 */
+import type { StatusMeta } from "@/lib/labels";
+
+export const WORKFLOW_VERSION_STATUS: Record<string, StatusMeta> = {
+  PENDING: { label: "审批中", color: "blue" },
+  APPROVED: { label: "已通过", color: "green" },
+  REJECTED: { label: "已驳回", color: "red" },
+  WITHDRAWN: { label: "已撤回", color: "gray" },
+};
+
+export const PUBLISH_NOTE_MAX = 500;
+
+type Effect = "read" | "write";
+
+/** 版本引用的能力，送审时固定在 WorkflowVersion.dependenciesJson */
+export type WorkflowDependency =
+  | { kind: "agent"; id: string; name: string; model: string | null }
+  | { kind: "skill"; id: string; name: string; revision: number; effect: Effect }
+  | { kind: "mcp"; serverId: string; serverName: string; toolName: string; schemaHash: string; effect: Effect };
+
+export type RiskLevel = "L1" | "L2" | "L3";
+
+/** 版本里一个有副作用的节点 */
+export type SideEffectItem = {
+  nodeId: string;
+  nodeName: string;
+  kind: "http" | "mcp" | "skill" | "action" | "approval";
+  /** 具体调用什么：方法与地址、Server 与工具、Skill 与修订号、动作名 */
+  target: string;
+  /** 只有 OA 动作有等级；按目标动态判级的列出全部可能 */
+  risks: RiskLevel[];
+  /** 无人值守时怎么处理 */
+  handling: string;
+  /** 在循环体内，一次运行可能执行多次 */
+  inLoop: boolean;
+};
+
+export const SIDE_EFFECT_KIND: Record<SideEffectItem["kind"], string> = { http: "HTTP 请求", mcp: "MCP 工具", skill: "Skill", action: "OA 动作", approval: "人工审批" };
+
+export const RISK_COLOR: Record<RiskLevel, StatusMeta["color"]> = { L1: "green", L2: "yellow", L3: "red" };
+
+export const UNATTENDED_RULES = [
+  "L1 个人可逆动作：自动执行，10 分钟内可撤销",
+  "L2、L3 动作：进入待拍板，由运行身份本人确认后继续",
+  "有副作用的 HTTP、MCP、Skill 调用：审批通过即视为授权，自动调用",
+] as const;
+
+/** 审批单里除文字字段外另存一份逐项数据，详情页按它渲染 */
+export const SIDE_EFFECT_ITEMS_KEY = "sideEffectItems";
+
+const text = (v: unknown): v is string => typeof v === "string";
+
+/** 从审批单取出逐项数据；没有或结构不对时为 null，改为显示文字字段 */
+export function readSideEffectItems(formData: Record<string, unknown>): SideEffectItem[] | null {
+  const items = formData[SIDE_EFFECT_ITEMS_KEY];
+  const valid = (i: SideEffectItem | null) => !!i && text(i.nodeId) && text(i.nodeName) && text(i.target) && text(i.handling) && Object.hasOwn(SIDE_EFFECT_KIND, i.kind) && Array.isArray(i.risks) && i.risks.every((r) => Object.hasOwn(RISK_COLOR, r));
+  return Array.isArray(items) && items.every(valid) ? items : null;
+}
+
+export const sideEffectLine = (i: SideEffectItem) =>
+  `${i.nodeName}：${SIDE_EFFECT_KIND[i.kind]} ${i.target}${i.risks.length ? `（${i.risks.join(" / ")}）` : ""}${i.inLoop ? "，循环内可能执行多次" : ""}。${i.handling}`;
+
+export const dependencyLabel = (d: WorkflowDependency): { name: string; detail: string } =>
+  d.kind === "agent" ? { name: `助手 ${d.name}`, detail: d.model ?? "" } : d.kind === "skill" ? { name: `Skill ${d.name}`, detail: `r${d.revision}` } : { name: `${d.serverName} · ${d.toolName}`, detail: d.schemaHash.slice(0, 8) };
+
+type Person = { id: string; name: string; avatarColor: string };
+
+export type PublishPreview = {
+  workflowName: string;
+  currentVersion: number | null;
+  nextVersion: number;
+  /** 回滚时为来源版本号 */
+  rollbackFrom: number | null;
+  /** 运行身份固定为提交发布的人 */
+  runAs: Person;
+  sideEffects: SideEffectItem[];
+  dependencies: WorkflowDependency[];
+};
+
+export type WorkflowVersionItem = {
+  id: string;
+  version: number;
+  status: string;
+  current: boolean;
+  contentHash: string;
+  note: string | null;
+  rollbackFrom: number | null;
+  /** 账号已删除时为 null */
+  submittedBy: Person | null;
+  createdAt: Date;
+  approvalId: string | null;
+  canRollback: boolean;
+};

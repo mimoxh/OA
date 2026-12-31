@@ -2,11 +2,13 @@ import type { Tx } from "@/lib/db";
 import type { ApprovalInstance } from "@/generated/prisma/client";
 import { ACCOUNT, postJournal } from "@/lib/services/ledger";
 import { onPurchaseApproved } from "@/lib/services/flows";
+import { onWorkflowVersionApproved, onWorkflowVersionRejected, onWorkflowVersionWithdrawn } from "@/lib/workflow/server/publish-approval";
 
 type Hook = (tx: Tx, instance: ApprovalInstance, userId: string) => Promise<unknown>;
 
 /**
  * 审批结束后的业务回调。键为 instance.bizType，没有 bizType 时为流程 key。
+ * 在审批事务内执行，会占住 SQLite 写锁：只改状态，不发网络请求。抛错则整个审批操作回滚。
  */
 export const approvalHooks: Record<string, { onApproved?: Hook; onRejected?: Hook; onWithdrawn?: Hook }> = {
   purchase_order: {
@@ -33,5 +35,10 @@ export const approvalHooks: Record<string, { onApproved?: Hook; onRejected?: Hoo
         ],
       });
     },
+  },
+  workflow_version: {
+    onApproved: onWorkflowVersionApproved,
+    onRejected: onWorkflowVersionRejected,
+    onWithdrawn: onWorkflowVersionWithdrawn,
   },
 };
