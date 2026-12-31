@@ -122,7 +122,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 
 ## AI 工作流
 
-扩展插件 `workflow`，**默认停用**，在「设置 › 应用管理」启用。停用时没有入口，页面、Action、接口与执行器都拒绝，其他模块不受影响。入口在 `/studio/workflows`，代码在 `src/lib/workflow`：
+常驻能力（`permissions.ts` 的 `ALWAYS_ON_MODULES`），没有启停开关，应用管理里也不出现；谁能用只看 `workflow:*` 权限点，内置角色里只有超级管理员默认拥有。入口在 `/studio/workflows`，代码在 `src/lib/workflow`：
 
 - `core/`：定义的结构、表达式与校验，编辑器和服务端共用。`validateDefinition` 的 `draft` 只拦非法内容，允许没填完；`trial` / `publish` 再查完整性。
 - `server/`：流程、发布、触发、执行器（由 `server/realtime.ts` 带起）与各类节点。每个入口都经 `access.ts` 校验。
@@ -140,8 +140,8 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 
 - 数据库是三个纯增量迁移：`0042` 核心表、`0043` 连接 / MCP / Skill、`0044` 触发器与事件。只新建表，另给 `AiActionDraft` 加一个可空列 `workflowNodeRunId`，不改写已有数据。
 - **先停再查**：设 `AI_WORKFLOW_RUNNER=off` 并重启实时服务，触发、运行和定时维护都停，排队的运行留在库里，恢复后继续；停机期间错过的定时触发不补跑；页面仍可查看。只想停一条流程就在列表里停用它。
-- **停用功能**：在应用管理里停用插件，数据都保留。正在执行的运行在下一个节点前以「AI 工作流插件已停用」失败，排队和等待中的留着，重新启用后继续。
-- **回退版本**：先停用插件，再换回旧版本。迁移不用撤销，旧版本不读这些表和列；不要手动删表，重新升级后数据还在。升级前的自动备份在 `backups/`，只有要放弃升级后的全部数据时才用它恢复。
+- **旧版停用过的实例**：`AppSetting` 里 `workflow` 的停用记录不再起作用，但保留不删，回退到旧版时仍是停用。执行器首次发现它时停用全部触发器，取消由触发器排下、还没结束的运行，并通知超级管理员（`pauseAfterLegacyDisable`）；处理过的记在 `workflow:legacy-disable-handled`，不会重复。手动发起、还没结束的运行会继续执行。
+- **回退版本**：先设 `AI_WORKFLOW_RUNNER=off` 停下执行器，再换回旧版本。迁移不用撤销，旧版本不读这些表和列；不要手动删表，重新升级后数据还在。升级前的自动备份在 `backups/`，只有要放弃升级后的全部数据时才用它恢复。
 - 清理过期的节点输入输出：先看日志里报告的条数，再设 `AI_WORKFLOW_RETENTION=purge`，见下面的环境变量表。
 - `pnpm typecheck` 与两个打包脚本（`docker:bundle-server`、`desktop:bundle-server`）自带 4 GB 堆上限，不用手动设 `NODE_OPTIONS`；自己设了 `--max-old-space-size` 时，打包脚本以你的为准（`scripts/build-heap.mjs`）。
 

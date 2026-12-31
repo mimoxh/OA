@@ -204,8 +204,6 @@ describe("权限与输入", () => {
     await setPerms("owner", PERMS.filter((p) => p !== "ai:use"));
     await assert.rejects(generate(), denied(403));
     await setPerms("owner", PERMS);
-    await db.appSetting.update({ where: { key: "workflow" }, data: { enabled: false } });
-    await assert.rejects(generate(), denied(403)).finally(() => db.appSetting.update({ where: { key: "workflow" }, data: { enabled: true } }));
     await db.workflow.update({ where: { id: "wf" }, data: { archivedAt: new Date() } });
     await assert.rejects(generate(), /已归档/);
     assert.equal(calls.length, 0);

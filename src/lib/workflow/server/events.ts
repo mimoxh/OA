@@ -5,7 +5,6 @@
 import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Prisma } from "@/generated/prisma/client";
-import { getDisabledApps } from "@/lib/apps-store";
 import type { DbClient } from "@/lib/db";
 import { WORKFLOW_EVENT_LABELS, type WorkflowEventType } from "../definitions-shared";
 
@@ -31,11 +30,10 @@ export function withWorkflowOrigin<T>(nodeRunId: string | null | undefined, fn: 
   return nodeRunId ? origin.run(nodeRunId, fn) : fn();
 }
 
-/** 须用业务写入的事务 client 调用。值没有变化、没有流程在听或插件停用时不写 */
+/** 须用业务写入的事务 client 调用。值没有变化或没有流程在听时不写 */
 export async function emitWorkflowEvent(tx: DbClient, event: NewEvent): Promise<void> {
   if (event.type !== "task.created" && event.from === event.to) return;
   if (!(await tx.workflowTrigger.findFirst({ where: listeningTo(event.type), select: { id: true } }))) return;
-  if ((await getDisabledApps(tx)).has("workflow")) return;
   const nodeRunId = origin.getStore();
   const cause = nodeRunId ? await tx.workflowNodeRun.findUnique({ where: { id: nodeRunId }, select: { run: { select: { id: true, chainDepth: true } } } }) : null;
   const chainDepth = cause ? cause.run.chainDepth + 1 : 0;

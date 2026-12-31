@@ -8,14 +8,14 @@
 import "server-only";
 import type { Prisma, WorkflowEvent } from "@/generated/prisma/client";
 import { formatZoned } from "@/lib/ai/agent-proactive-shared";
-import { getDisabledApps } from "@/lib/apps-store";
+import { USER_ACCESS_INCLUDE, userAccessOf } from "@/lib/auth/access";
 import type { DbClient, Tx } from "@/lib/db";
 import { loadHiddenOrcaVirtualUsers } from "@/lib/orca/bot-identity";
 import { loadHiddenOrcaUserProjections } from "@/lib/orca/introducer";
 import type { Permission } from "@/lib/permissions";
 import { canViewTask } from "@/lib/pms/task-access";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
-import { audit } from "@/lib/services/notify";
+import { audit, notify } from "@/lib/services/notify";
 import { TRIGGER_KIND_LABELS, type WorkflowTriggerItem } from "../definitions-shared";
 import { assertWorkflowAccess } from "./access";
 import { WorkflowDefinitionError, openForChange } from "./definitions";
@@ -183,9 +183,52 @@ export async function consumeWorkflowEvents(client: RootClient, now: Date, hooks
   await client.workflowEvent.deleteMany({ where: { createdAt: { lt: new Date(now.getTime() - EVENT_RETENTION_MS) }, OR: [{ processedAt: { not: null } }, { attempts: { gte: MAX_EVENT_ATTEMPTS } }] } });
 }
 
-/** 轮询一次：到期的计划，然后是事件。插件停用时都不处理 */
+// ───────────── 升级：旧版停用过工作流的实例 ─────────────
+
+/** 旧版的插件开关；现在只读，不改不删，回退到旧版时仍是停用 */
+const LEGACY_SWITCH = "workflow";
+/** 已处理过哪一次停用：updatedAt 与当时开关记录的相同。不是应用，读应用开关的地方会忽略它 */
+const LEGACY_HANDLED = "workflow:legacy-disable-handled";
+
+/**
+ * 旧版停用过工作流的实例，升级后工作流恢复可用，但不能自己跑起来：停用全部触发器，取消由触发器排下、还没结束的运行，
+ * 丢弃积压的事件，并通知超级管理员。同一次停用只处理一次，之后由人逐个启用触发器。手动发起的运行不动。
+ */
+export async function pauseAfterLegacyDisable(client: RootClient, now: Date): Promise<void> {
+  const rows = await client.appSetting.findMany({ where: { key: { in: [LEGACY_SWITCH, LEGACY_HANDLED] } } });
+  const legacy = rows.find((r) => r.key === LEGACY_SWITCH);
+  if (!legacy || legacy.enabled) return;
+  const { updatedAt } = legacy;
+  if (rows.find((r) => r.key === LEGACY_HANDLED)?.updatedAt.getTime() === updatedAt.getTime()) return;
+
+  await commit(client, async (tx) => {
+    // 第一条语句就写：先拿到 SQLite 写锁，再看是不是已被别的执行器处理
+    await tx.appSetting.deleteMany({ where: { key: LEGACY_HANDLED, NOT: { updatedAt } } });
+    if (await tx.appSetting.findUnique({ where: { key: LEGACY_HANDLED } })) return;
+    await tx.appSetting.create({ data: { key: LEGACY_HANDLED, enabled: true, updatedAt } });
+
+    const { count: triggers } = await tx.workflowTrigger.updateMany({ where: { enabled: true }, data: { enabled: false } });
+    const unfinished = { mode: "LIVE", triggerKind: { not: "MANUAL" }, status: { in: ["QUEUED", "RUNNING", "WAITING"] } } satisfies Prisma.WorkflowRunWhereInput;
+    await tx.workflowNodeRun.updateMany({ where: { run: unfinished, status: { in: ["PENDING", "WAITING"] } }, data: { status: "CANCELLED", finishedAt: now } });
+    const { count: runs } = await tx.workflowRun.updateMany({ where: unfinished, data: { status: "CANCELLED", finishedAt: now } });
+    await tx.workflowEvent.updateMany({ where: { processedAt: null }, data: { processedAt: now } });
+
+    const done = `已暂停 ${triggers} 个触发器，取消 ${runs} 个由触发器排下、尚未结束的运行`;
+    await audit(tx, { entityType: "app", entityId: LEGACY_SWITCH, action: "triggers_paused_on_upgrade", detail: done });
+    const users = await tx.user.findMany({ where: { active: true, isBot: false }, include: USER_ACCESS_INCLUDE });
+    await notify(tx, {
+      userIds: users.filter((u) => userAccessOf(u).superAdmin).map((u) => u.id),
+      type: "system",
+      title: "AI 工作流已改为常驻功能，触发器保持暂停",
+      body: `升级前这里停用了 AI 工作流。升级后有权限的成员可以使用它；为避免流程自动执行，${done}。需要恢复时，请在流程中逐个启用触发器。`,
+      link: "/studio/workflows",
+    });
+  });
+}
+
+/** 轮询一次：到期的计划，然后是事件。旧版停用过的实例先暂停触发器 */
 export async function runTriggerTick(client: RootClient, now: Date, hooks?: WorkflowHooks): Promise<void> {
-  if ((await getDisabledApps(client)).has("workflow")) return;
+  await pauseAfterLegacyDisable(client, now);
   await fireDueSchedules(client, now, hooks);
   await consumeWorkflowEvents(client, now, hooks);
 }

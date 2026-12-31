@@ -360,7 +360,7 @@ export default async function WorkPage() {
     tms: { value: inTransit, hint: "运输中", href: "/tms/orders" },
     pms: { value: activeProjects, hint: "进行中的项目", href: "/pms" },
   };
-  const studioLink = studioEntry(user.permissions, [...enabled]);
+  const studioLink = studioEntry(user.permissions);
   const modules = NAV_MODULES.filter((m) => enabled.has(m.key as ModuleKey) && can(user, m.perm));
   const todoTotal = approvalCount + taskCount;
   const today = startOfDay(now);

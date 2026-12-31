@@ -21,7 +21,7 @@ const ICONS: Record<string, ReactNode> = {
 
 type NavItem = { href: string; label: string; icon: ReactNode; group: string };
 
-/** bots：能否打开「我的机器人」（含只有 Orca Bot 的成员）；workflow：能否管理工作流连接（插件已启用且有权限）；updateAvailable：有新版本且本人能管理更新。都由服务端判断 */
+/** bots：能否打开「我的机器人」（含只有 Orca Bot 的成员）；workflow：能否管理工作流连接；updateAvailable：有新版本且本人能管理更新。都由服务端判断 */
 export function SettingsNav({ permissions, bots, workflow, updateAvailable }: { permissions: string[]; bots: boolean; workflow: boolean; updateAvailable: boolean }) {
   const pathname = usePathname();
   const items: NavItem[] = [

@@ -2,7 +2,7 @@
  * AI 工作流的访问控制，页面、Server Action、执行器与 server/realtime.ts 共用（不依赖 next/*）。
  *
  * 两层都满足才放行：
- * 1. 模块层：插件已启用、在职真人账号、持有动作对应的 workflow 权限点；
+ * 1. 模块层：在职真人账号、持有动作对应的 workflow 权限点；
  * 2. 流程层：是该流程的所有者或成员，且角色够用。
  *
  * workflow:manage 与超级管理员只在流程层多出两件事：看元数据、启停。他们看不到流程内容，也读不到他人运行的输入输出。
@@ -10,7 +10,6 @@
  */
 import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
-import { getDisabledApps } from "@/lib/apps-store";
 import { USER_ACCESS_INCLUDE, userAccessOf } from "@/lib/auth/access";
 import type { DbClient } from "@/lib/db";
 import { hasPermission, type Permission } from "@/lib/permissions";
@@ -51,7 +50,7 @@ const RULES = {
 export type WorkflowAction = keyof typeof RULES;
 export const WORKFLOW_ACTIONS = Object.keys(RULES) as WorkflowAction[];
 
-export type WorkflowAccessCode = "plugin_disabled" | "forbidden" | "not_found" | "role_insufficient" | "payload_forbidden";
+export type WorkflowAccessCode = "forbidden" | "not_found" | "role_insufficient" | "payload_forbidden";
 
 export class WorkflowAccessError extends Error {
   constructor(
@@ -72,11 +71,8 @@ const runNotFound = () => new WorkflowAccessError(404, "not_found", "运行记�
 /** 只能由 loadWorkflowActor 得到：权限来自数据库现值，不用会话里的旧值 */
 export type WorkflowActor = { id: string; permissions: readonly Permission[] };
 
-/** 已通过插件与账号检查的操作人；插件停用、账号停用 / 不存在、机器人账号都抛错 */
+/** 已通过账号检查的操作人；账号停用 / 不存在、机器人账号都抛错 */
 export async function loadWorkflowActor(client: DbClient, userId: string): Promise<WorkflowActor> {
-  if ((await getDisabledApps(client)).has("workflow")) {
-    throw new WorkflowAccessError(403, "plugin_disabled", "「AI 工作流」扩展插件尚未启用，请联系管理员在「设置 · 应用管理」中开启");
-  }
   const user = await client.user.findUnique({ where: { id: userId }, include: USER_ACCESS_INCLUDE });
   if (!user || !user.active || user.isBot) throw forbidden("账号不存在、已停用或不是真人账号，无法使用 AI 工作流");
   return { id: user.id, permissions: userAccessOf(user).permissions };
@@ -160,9 +156,8 @@ export function canReadRunAudits(actor: WorkflowActor, workflow: WorkflowAclRow,
   return canOnWorkflow(actor, workflow, "view") && [run.startedById, run.runAsUserId, workflow.ownerId].includes(actor.id);
 }
 
-/** 流程的所有者与成员里此刻可以执行 action 的人；插件停用时没有人 */
+/** 流程的所有者与成员里此刻可以执行 action 的人 */
 export async function workflowAudience(client: DbClient, workflowId: string, action: WorkflowAction): Promise<string[]> {
-  if ((await getDisabledApps(client)).has("workflow")) return [];
   const workflow = await client.workflow.findUnique({ where: { id: workflowId }, select: { ownerId: true, members: { select: { userId: true, role: true } } } });
   if (!workflow) return [];
   const users = await client.user.findMany({ where: { id: { in: [workflow.ownerId, ...workflow.members.map((m) => m.userId)] }, active: true, isBot: false }, include: USER_ACCESS_INCLUDE });

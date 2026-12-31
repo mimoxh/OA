@@ -85,6 +85,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   trigger_updated: "修改触发",
   trigger_deleted: "删除触发",
   trigger_auto_disabled: "自动停用触发",
+  triggers_paused_on_upgrade: "升级时暂停触发",
   run_identity_stopped: "身份失效停止运行",
   workflow_version_submitted: "提交发布",
   workflow_version_published: "发布版本",

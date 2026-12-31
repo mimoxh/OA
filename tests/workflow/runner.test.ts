@@ -393,15 +393,11 @@ describe("抢占、续租与并发上限", () => {
     assert.deepEqual((await claimWorkflowRuns(db, at(1000))).map((c) => c.runId), [others[2]]);
   });
 
-  it("插件停用时不取运行；执行中停用则在下一个节点前停止，不打扰所有者", async () => {
+  it("库里有旧的停用记录：照常取运行并执行完", async () => {
     const id = await enqueue(chain("a", "b"));
     await setApp("workflow", false);
-    assert.deepEqual(await tick(), []);
-    await setApp("workflow", true);
-    handlers.a = async () => (await setApp("workflow", false), done({ text: "" }));
     await tick();
-    assert.deepEqual([(await run(id)).error, executed], ["plugin_disabled", ["a"]]);
-    assert.deepEqual(await notices(), []);
+    assert.deepEqual([(await run(id)).status, (await run(id)).error, executed], ["SUCCEEDED", null, ["a", "b"]]);
   });
 });
 

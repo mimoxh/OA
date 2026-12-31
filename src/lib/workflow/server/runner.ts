@@ -8,7 +8,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@/generated/prisma/client";
-import { getDisabledApps } from "@/lib/apps-store";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/services/notify";
 import { MAX_CONCURRENT_RUNS, MAX_RUNS_PER_WORKFLOW } from "../core/limits";
@@ -18,7 +17,7 @@ import { DEFAULT_HOOKS } from "./identity";
 import { NODE_ADAPTERS, workflowActionCatalog } from "./nodes";
 import { runWorkflowMaintenance } from "./retention";
 import { queueRunUpdated, runUpdatePublisher } from "./run-events";
-import { runTriggerTick } from "./triggers";
+import { pauseAfterLegacyDisable, runTriggerTick } from "./triggers";
 
 export const LEASE_MS = 60_000;
 const HEARTBEAT_MS = 5_000;
@@ -61,9 +60,8 @@ async function claim(client: RootClient, runId: string, now: Date): Promise<Leas
   });
 }
 
-/** 在并发上限内抢占可执行的运行，先创建的优先。插件停用时不取 */
+/** 在并发上限内抢占可执行的运行，先创建的优先 */
 export async function claimWorkflowRuns(client: RootClient, now: Date): Promise<Lease[]> {
-  if ((await getDisabledApps(client)).has("workflow")) return [];
   const candidates = await client.workflowRun.findMany({
     // 流程已有运行在执行的先排除，免得它的排队记录占满候选
     where: { ...claimable(now), workflow: { runs: { none: executing(now) } } },
@@ -119,6 +117,8 @@ export function startWorkflowRunner(opts: RunnerOptions & { client?: RootClient;
     if (polling || stopped) return;
     polling = true;
     try {
+      // 没暂停成功就整次跳过，下次再试：不能先执行升级前排下的运行
+      await pauseAfterLegacyDisable(client, new Date());
       // 触发出错不影响已经排队的运行
       await runTriggerTick(client, new Date(), options.hooks).catch((e) => console.error("[workflow] 处理触发失败", e instanceof Error ? e.message : e));
       for (const run of await startRuns(client, new Date(), options)) {

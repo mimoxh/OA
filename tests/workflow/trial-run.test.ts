@@ -114,9 +114,10 @@ describe("试运行", () => {
     assert.equal(await codeOf(() => trial("outsider")), "not_found");
     await setPerms("editor", ["workflow:view", "workflow:run"]);
     assert.equal(await codeOf(() => trial("editor")), "forbidden");
-    await setPlugin(false);
-    assert.equal(await codeOf(() => trial("owner")), "plugin_disabled");
     assert.equal(await db.workflowRun.count(), 0);
+    // 旧版留下的停用记录不影响试运行
+    await setPlugin(false);
+    assert.equal(await codeOf(() => trial("owner")), null);
   });
 
   it("失败时 WorkflowRun.error 只存类别代码，明细只在节点上", async () => {
@@ -262,7 +263,7 @@ describe("读取运行", () => {
 describe("「运行已更新」事件", () => {
   const ids = () => [...new Set(published.flatMap((p) => p.userIds))].sort();
 
-  it("只发给能编辑的人；没有编辑权、停用或插件关闭时收不到", async () => {
+  it("只发给能编辑的人；没有编辑权或账号停用时收不到，旧的停用记录不影响", async () => {
     const id = await trial();
     const send = async () => {
       published = [];
@@ -276,7 +277,7 @@ describe("「运行已更新」事件", () => {
     assert.deepEqual(await send(), []);
     await setPerms("owner", PERMS);
     await setPlugin(false);
-    assert.deepEqual(await send(), []);
+    assert.deepEqual(await send(), ["owner"]);
   });
 
   it("正式运行发给能查看流程的成员", async () => {

@@ -61,11 +61,10 @@ describe("权限", () => {
     ];
     const saved = await row(id);
     for (const call of calls("others")) await assert.rejects(call, (e) => e instanceof WorkflowAccessError && e.code === "forbidden");
-    await setPlugin(false);
-    for (const call of calls("manager")) await assert.rejects(call, (e) => e instanceof WorkflowAccessError && e.code === "plugin_disabled");
     assert.deepEqual(await row(id), saved);
     assert.equal(await db.workflowConnection.count(), 1);
-    await setPlugin(true);
+    // 旧版留下的停用记录不影响管理连接
+    await setPlugin(false);
     for (const call of calls("root")) await call();
   });
 });

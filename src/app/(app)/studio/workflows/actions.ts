@@ -24,7 +24,7 @@ import { getWorkflowRun, getWorkflowRunNode, listWorkflowRuns, startPublishedRun
 import type { TriggerInput } from "@/lib/workflow/server/trigger-config";
 import { createWorkflowTrigger, deleteWorkflowTrigger, listWorkflowTriggers, setWorkflowTriggerEnabled, updateWorkflowTrigger } from "@/lib/workflow/server/triggers";
 
-/** 登录、插件开关与 workflow:view 由 runAction 检查；具体动作的权限点与流程角色由 definitions.ts 检查 */
+/** 登录与 workflow:view 由 runAction 检查；具体动作的权限点与流程角色由 definitions.ts 检查 */
 const id = z.string().min(1).max(100);
 const revalidate = () => revalidatePath("/studio/workflows");
 

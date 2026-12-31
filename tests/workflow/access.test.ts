@@ -1,13 +1,12 @@
-// PRJ001-31 A1：AI 工作流的插件开关、权限点与双层访问控制（模块权限点 + 流程级角色，两层都满足才放行）
+// PRJ001-31 A1：AI 工作流的权限点与双层访问控制（模块权限点 + 流程级角色，两层都满足才放行）
 import "./setup-db";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { before, beforeEach, describe, it } from "node:test";
 import { build } from "esbuild";
 import { APP_REQUIRES, moduleOfPermission } from "@/lib/apps";
-import { getDisabledApps } from "@/lib/apps-store";
 import { db } from "@/lib/db";
-import { FINE_PERMISSIONS, PERMISSION_GROUPS, expandRolePermissions, isDefaultEnabledModule, isPluginModule, normalizePermissions } from "@/lib/permissions";
+import { FINE_PERMISSIONS, PERMISSION_GROUPS, expandRolePermissions, normalizePermissions } from "@/lib/permissions";
 import {
   WORKFLOW_ACTIONS,
   WorkflowAccessError,
@@ -22,8 +21,6 @@ const PERMS = ["workflow:view", "workflow:edit", "workflow:run", "workflow:publi
 type Perm = (typeof PERMS)[number];
 const WF = "wf1";
 const FLOW_ROLES = ["viewer", "runner", "editor", "owner"] as const;
-
-const setPlugin = (enabled: boolean) => db.appSetting.upsert({ where: { key: "workflow" }, create: { key: "workflow", enabled }, update: { enabled } });
 
 /** 整体替换某人的模块权限（每人一个专属角色） */
 const grant = (userId: string, perms: readonly string[]) => db.role.update({ where: { id: `role-${userId}` }, data: { permissions: JSON.stringify(perms) } });
@@ -72,24 +69,16 @@ before(async () => {
 });
 
 beforeEach(async () => {
-  await setPlugin(true);
   for (const id of [...FLOW_ROLES, "outsider"]) await grant(id, PERMS.filter((p) => p !== "workflow:manage"));
   await grant("manager", ["workflow:manage"]);
   await grant("root", ["admin"]);
 });
 
-describe("插件与权限点目录", () => {
-  it("workflow 是默认停用、无依赖的扩展插件", async () => {
-    assert.ok(isPluginModule("workflow"));
-    assert.equal(isDefaultEnabledModule("workflow"), false);
-    assert.deepEqual(APP_REQUIRES.workflow, []);
-    await db.appSetting.deleteMany({ where: { key: "workflow" } });
-    assert.ok((await getDisabledApps(db)).has("workflow"));
-  });
-
+describe("权限点目录", () => {
   it("5 个权限点在角色权限分组中成组展示，仅 manage 标高危", () => {
     const group = PERMISSION_GROUPS.find((g) => g.key === "workflow");
     assert.equal(group?.app, "workflow");
+    assert.deepEqual(APP_REQUIRES.workflow, []);
     assert.deepEqual(group?.items.map((i) => i.key), PERMS);
     assert.deepEqual(group?.items.filter((i) => "danger" in i && i.danger).map((i) => i.key), ["workflow:manage"]);
     for (const p of PERMS) {
@@ -104,16 +93,23 @@ describe("插件与权限点目录", () => {
   });
 });
 
-describe("第一层：插件、账号与模块权限点", () => {
-  it("插件停用：所有身份（含所有者与超级管理员）的所有动作一律拒绝，且不透露流程是否存在", async () => {
-    await setPlugin(false);
-    for (const u of ["owner", "manager", "root"]) {
-      for (const a of WORKFLOW_ACTIONS) {
-        const d = await tryAction(u, a);
-        assert.equal(d?.code, "plugin_disabled", `${u} ${a}`);
-        assert.deepEqual(await tryAction(u, a, "nope"), d);
+describe("第一层：账号与模块权限点", () => {
+  it("库里有旧的停用记录：各身份的结果与没有记录时完全相同", async () => {
+    const all = async () => {
+      const out: (Denial | null)[] = [];
+      for (const u of ["owner", "viewer", "outsider", "manager", "root"]) {
+        for (const a of WORKFLOW_ACTIONS) out.push(await tryAction(u, a));
+        out.push(await tryRun(u, "run-runner", "meta"));
       }
-      assert.equal((await tryRun(u, "run-runner", "meta"))?.code, "plugin_disabled");
+      return out;
+    };
+    const normal = await all();
+    await db.appSetting.create({ data: { key: "workflow", enabled: false } });
+    try {
+      assert.deepEqual(await all(), normal);
+      for (const a of WORKFLOW_ACTIONS) assert.equal(await tryAction("owner", a), null, a);
+    } finally {
+      await db.appSetting.deleteMany({ where: { key: "workflow" } });
     }
   });
 

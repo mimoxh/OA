@@ -250,7 +250,7 @@ export function AppRail({
     if (browser?.activeTabId) browser.deactivate();
   };
   const canUse = (app: string, p: Permission) => enabledApps.includes(app) && hasPermission(user.permissions, p);
-  const studioLink = studioEntry(user.permissions, enabledApps);
+  const studioLink = studioEntry(user.permissions);
   const settingsHref = firstAdminPage(user.permissions) ?? "/settings/profile";
 
   // 未读消息数同步到标签页标题与桌面托盘

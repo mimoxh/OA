@@ -26,16 +26,12 @@ export const PLUGIN_MODULES = [
     defaultEnabled: false,
     plugin: true,
   },
-  {
-    key: "workflow",
-    name: "AI 工作流",
-    description: "图形化编排 AI 流程，按版本发布与运行，支持接入 Skills 与 MCP",
-    defaultEnabled: false,
-    plugin: true,
-  },
 ] as const;
 
-export const MODULES = [...CORE_MODULES, ...PLUGIN_MODULES] as const;
+/** 常驻能力：没有启停开关，AppSetting 里的记录不起作用；能否使用只看权限点 */
+export const ALWAYS_ON_MODULES = [{ key: "workflow", name: "AI 工作流", description: "图形化编排 AI 流程，按版本发布与运行，支持接入 Skills 与 MCP" }] as const;
+
+export const MODULES = [...CORE_MODULES, ...PLUGIN_MODULES, ...ALWAYS_ON_MODULES] as const;
 
 export type CoreModuleKey = (typeof CORE_MODULES)[number]["key"];
 export type PluginModuleKey = (typeof PLUGIN_MODULES)[number]["key"];
@@ -43,6 +39,10 @@ export type ModuleKey = (typeof MODULES)[number]["key"];
 
 export function isPluginModule(key: string): key is PluginModuleKey {
   return PLUGIN_MODULES.some((m) => m.key === key);
+}
+
+export function isAlwaysOnModule(key: string): boolean {
+  return ALWAYS_ON_MODULES.some((m) => m.key === key);
 }
 
 export function isDefaultEnabledModule(key: ModuleKey): boolean {
@@ -189,7 +189,7 @@ export const PERMISSION_GROUPS = [
   {
     key: "workflow",
     label: "AI 工作流",
-    description: "可选扩展插件：编排、发布与运行 AI 流程（除权限点外，还需是该流程的所有者或成员）",
+    description: "编排、发布与运行 AI 流程（除权限点外，还需是该流程的所有者或成员）",
     app: "workflow",
     items: [
       { key: "workflow:view", label: "查看", description: "查看本人有权访问的流程、版本与运行" },

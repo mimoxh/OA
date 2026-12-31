@@ -1,4 +1,4 @@
-import { can, isAppEnabled, requireUser } from "@/lib/auth/dal";
+import { can, requireUser } from "@/lib/auth/dal";
 import { canOpenBotSettings } from "@/lib/bots/settings";
 import { db } from "@/lib/db";
 import { hasUpdateFor } from "@/lib/update/service";
@@ -11,7 +11,7 @@ export default async function SettingsLayout({ children }: LayoutProps<"/setting
       <SettingsNav
         permissions={user.permissions}
         bots={await canOpenBotSettings(db, user)}
-        workflow={can(user, "workflow:manage") && (await isAppEnabled("workflow"))}
+        workflow={can(user, "workflow:manage")}
         updateAvailable={await hasUpdateFor(user.permissions)}
       />
       <div className="min-w-0 flex-1">{children}</div>

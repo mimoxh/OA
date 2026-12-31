@@ -19,7 +19,7 @@ const MIGRATIONS_DIR = path.join(ROOT, "desktop/migrations");
 /** 本轮开工时 develop 上最新的迁移；「升级前的实例」就是只跑到这一个为止的库 */
 const LAST_BEFORE_UPGRADE = "0037_orca_group_branch_companions.sql";
 const SUITE = ["erp", "finance", "tms", "wms"] as const;
-const DEFAULT_OFF = ["erp", "finance", "orca", "tms", "wms", "workflow"];
+const DEFAULT_OFF = ["erp", "finance", "orca", "tms", "wms"];
 
 const workDirs: string[] = [];
 after(() => {
@@ -84,10 +84,10 @@ async function appsOf(dbFile: string): Promise<{ disabled: string[]; enabled: st
 }
 
 describe("#04 业务套件默认隐藏，已有实例升级后保持启用", () => {
-  it("没有任何开关记录时，ERP、财务、WMS、TMS 和 Orca、AI 工作流插件默认停用，文档、OA、CRM、PMS 默认启用", async () => {
+  it("没有任何开关记录时，ERP、财务、WMS、TMS 和 Orca 默认停用，文档、OA、CRM、PMS 与常驻的 AI 工作流启用", async () => {
     await db.appSetting.deleteMany();
     assert.deepEqual([...(await getDisabledApps(db))].sort(), DEFAULT_OFF);
-    assert.deepEqual([...(await getEnabledAppKeys(db))].sort(), ["crm", "docs", "oa", "pms"]);
+    assert.deepEqual([...(await getEnabledAppKeys(db))].sort(), ["crm", "docs", "oa", "pms", "workflow"]);
   });
 
   it("全新实例：空库跑完全部迁移后四个应用停用；之后有了成员，再次启动也不会把它们打开", async () => {
@@ -99,13 +99,13 @@ describe("#04 业务套件默认隐藏，已有实例升级后保持启用", () 
     assert.deepEqual((await appsOf(dbFile)).disabled, DEFAULT_OFF);
   });
 
-  it("已有实例：升级前有成员、从没保存过应用开关，升级后四个应用保持启用，Orca 与 AI 工作流仍停用", async () => {
+  it("已有实例：升级前有成员、从没保存过应用开关，升级后四个应用保持启用，Orca 仍停用", async () => {
     const { dir, dbFile, backups } = instance();
     migrate(dbFile, migrationsBeforeUpgrade(dir), backups);
     seedMember(dbFile);
     migrate(dbFile, MIGRATIONS_DIR, backups);
     const apps = await appsOf(dbFile);
-    assert.deepEqual(apps.disabled, ["orca", "workflow"]);
+    assert.deepEqual(apps.disabled, ["orca"]);
     for (const key of SUITE) assert.ok(apps.enabled.includes(key), key);
   });
 
@@ -116,7 +116,7 @@ describe("#04 业务套件默认隐藏，已有实例升级后保持启用", () 
     saveSwitch(dbFile, "wms", false);
     saveSwitch(dbFile, "finance", true);
     migrate(dbFile, MIGRATIONS_DIR, backups);
-    assert.deepEqual((await appsOf(dbFile)).disabled, ["orca", "wms", "workflow"]);
+    assert.deepEqual((await appsOf(dbFile)).disabled, ["orca", "wms"]);
   });
 
   it("升级只做一次：升级后管理员停用 ERP，再次启动不会把它打开", async () => {

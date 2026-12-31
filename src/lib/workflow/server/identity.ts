@@ -34,8 +34,6 @@ export type IdentityCheck = { ok: true; identity: RunIdentity } | { ok: false; s
 /** requires 为节点所需权限；数据范围由节点按 identity.dataScopes 过滤 */
 export async function checkRunIdentity(tx: Tx, run: { workflowId: string; runAsUserId: string; mode: RunMode }, requires: readonly Permission[] = []): Promise<IdentityCheck> {
   const stop = (code: RunErrorCode): IdentityCheck => ({ ok: false, scope: "run", code, message: RUN_ERROR_LABELS[code] });
-  const disabled = await getDisabledApps(tx);
-  if (disabled.has("workflow")) return stop("plugin_disabled");
 
   const user = await tx.user.findUnique({ where: { id: run.runAsUserId }, include: USER_ACCESS_INCLUDE });
   if (!user || !user.active || user.isBot) return stop("account_inactive");
@@ -48,9 +46,10 @@ export async function checkRunIdentity(tx: Tx, run: { workflowId: string; runAsU
   });
   if (!workflow || !canOnWorkflow({ id: user.id, permissions }, workflow, run.mode === "TRIAL" ? "trial" : "run")) return stop("membership_revoked");
 
+  const disabled = requires.length ? await getDisabledApps(tx) : null;
   for (const p of requires) {
     const app = moduleOfPermission(p);
-    if (app && disabled.has(app)) return { ok: false, scope: "node", code: "app_disabled", message: `「${appName(app)}」应用已停用` };
+    if (app && disabled?.has(app)) return { ok: false, scope: "node", code: "app_disabled", message: `「${appName(app)}」应用已停用` };
     if (!hasPermission(permissions, p)) return { ok: false, scope: "node", code: "permission_denied", message: `运行身份缺少权限 ${p}` };
   }
   return { ok: true, identity: { userId: user.id, name: user.name, permissions, dataScopes, superAdmin } };

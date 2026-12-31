@@ -113,11 +113,11 @@ describe("权限", () => {
     assert.deepEqual(await row(), before);
   });
 
-  it("插件停用：所有者的列表、新建与全部操作都拒绝", async () => {
+  it("库里有旧的停用记录：所有者的列表、新建与全部操作照常", async () => {
     await setPlugin(false);
     const all = { ...operations("owner"), list: () => listWorkflows(db, "owner"), create: () => createWorkflow(db, "owner", { name: "x" }) };
-    for (const [name, run] of Object.entries(all)) assert.equal(await code(run), "plugin_disabled", name);
-    assert.equal(await db.workflow.count(), 1);
+    for (const [name, run] of Object.entries(all)) assert.equal(await code(run), null, name);
+    assert.equal(await db.workflow.count(), 2);
   });
 
   it("没有权限点、停用账号、机器人账号：列表与新建都拒绝；只有查看权限不能新建", async () => {
@@ -295,16 +295,10 @@ describe("成员", () => {
 });
 
 describe("「AI 协作」入口", () => {
-  const WITH = ["docs", "workflow"];
-  const WITHOUT = ["docs"];
-  it("插件停用：与现状一致，只看 ai:use，去处都是 /studio", () => {
-    for (const perms of [["ai:use"], ["ai:use", "workflow:view"], ["admin"]]) assert.deepEqual(studioEntry(perms, WITHOUT), { href: "/studio", ai: true, workflows: false });
-    for (const perms of [["workflow:view"], ["docs:view"], []]) assert.equal(studioEntry(perms, WITHOUT), null);
-  });
-  it("插件启用：没有 ai:use 但有 workflow:view 的成员也有入口，直接进入工作流", () => {
-    assert.deepEqual(studioEntry(["workflow:view"], WITH), { href: "/studio/workflows", ai: false, workflows: true });
-    assert.deepEqual(studioEntry(["ai:use", "workflow:view"], WITH), { href: "/studio", ai: true, workflows: true });
-    assert.deepEqual(studioEntry(["ai:use"], WITH), { href: "/studio", ai: true, workflows: false });
-    assert.equal(studioEntry(["docs:view"], WITH), null);
+  it("有 ai:use 进协作中心；只有 workflow:view 的成员直接进入工作流", () => {
+    assert.deepEqual(studioEntry(["workflow:view"]), { href: "/studio/workflows", ai: false, workflows: true });
+    for (const perms of [["ai:use", "workflow:view"], ["admin"]]) assert.deepEqual(studioEntry(perms), { href: "/studio", ai: true, workflows: true });
+    assert.deepEqual(studioEntry(["ai:use"]), { href: "/studio", ai: true, workflows: false });
+    for (const perms of [["docs:view"], []]) assert.equal(studioEntry(perms), null);
   });
 });

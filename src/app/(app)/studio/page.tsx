@@ -33,7 +33,7 @@ export default async function StudioPage({ searchParams }: PageProps<"/studio">)
   const [overview, disabledApps] = await Promise.all([loadStudioOverview(db, user.id), getDisabledApps(db)]);
   const playbooks = availablePlaybooks(user.permissions, disabledApps).map((p) => p.key);
 
-  const showWorkflows = !disabledApps.has("workflow") && hasPermission(user.permissions, "workflow:view");
+  const showWorkflows = hasPermission(user.permissions, "workflow:view");
 
   let panel: ReactNode;
   if (tab === "inbox") {

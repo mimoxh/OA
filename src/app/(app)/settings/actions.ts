@@ -6,7 +6,7 @@ import { z } from "zod";
 import { db, type DbClient } from "@/lib/db";
 import { runAction } from "@/lib/action";
 import { audit } from "@/lib/services/notify";
-import { MODULES, PERMISSION_LABELS, normalizePermissions, type ModuleKey } from "@/lib/permissions";
+import { MODULES, PERMISSION_LABELS, isAlwaysOnModule, normalizePermissions, type ModuleKey } from "@/lib/permissions";
 import { appDependents, appName, missingRequirements } from "@/lib/apps";
 import { getDisabledApps } from "@/lib/apps-store";
 import { parseInput } from "@/lib/oa/validate";
@@ -456,6 +456,7 @@ export async function setAppEnabled(key: string, enabled: boolean) {
   return runAction("settings:apps", async (user) => {
     const k = parseInput(appKeySchema, key);
     const name = appName(k);
+    if (isAlwaysOnModule(k)) throw new Error(`「${name}」是常驻功能，不能启用或停用`);
     await db.$transaction(async (tx) => {
       const disabled = await getDisabledApps(tx);
       const enabledSet = new Set(MODULES.map((m) => m.key).filter((x) => !disabled.has(x)));

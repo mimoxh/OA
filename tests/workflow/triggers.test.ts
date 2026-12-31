@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it, mock } from "node:test";
 import { setupGateway, type Fixture } from "../ai/gateway-fixture";
 import { buildV3Payloads } from "../orca/v3-fixture";
-import { waitUntil } from "../wait";
+import { nextClockTick, waitUntil } from "../wait";
 import { runActionCall, undoActionDraft } from "@/lib/ai/actions/gateway";
 import { confirmDraft } from "@/lib/ai/drafts";
 import { loadToolContext } from "@/lib/ai/tools/context";
@@ -50,7 +50,7 @@ after(() => f.close());
 const setApp = (key: string, enabled: boolean) => db.appSetting.upsert({ where: { key }, create: { key, enabled }, update: { enabled } });
 
 beforeEach(async () => {
-  await setApp("workflow", true);
+  await db.appSetting.deleteMany();
   await setApp("pms", true);
   await db.workflow.deleteMany();
   await db.workflowEvent.deleteMany();
@@ -162,13 +162,10 @@ describe("定时触发", () => {
     assert.equal((await runs()).length, 1);
   });
 
-  it("流程停用、归档或插件停用时不触发；重新启用后从现在起排，不算错过", async () => {
+  it("流程停用时不触发；重新启用后从现在起排，不算错过", async () => {
     const w = await flow();
     const id = await schedule(w, { schedule: "DAILY", timeOfDay: "10:05" });
     const expired = await schedule(w, { schedule: "ONCE", runAt: "2020-01-01 10:00" }, new Date(0));
-    await setApp("workflow", false);
-    await tick(at(5 * MIN));
-    await setApp("workflow", true);
     await setWorkflowEnabled(db, w.owner, w.id, false);
     await tick(at(5 * MIN));
     await setWorkflowEnabled(db, w.owner, w.id, true);
@@ -208,6 +205,88 @@ describe("定时触发", () => {
   });
 });
 
+describe("升级前停用过工作流的实例", () => {
+  const LEFTOVER = { mode: "LIVE", triggerKind: "SCHEDULE", definitionJson: JSON.stringify(DEFINITION), startedById: null };
+  const system = () => db.notification.findMany({ where: { type: "system" }, orderBy: { userId: "asc" } });
+  const superAdmins = async () =>
+    (await db.user.findMany({ where: { active: true, isBot: false }, include: { role: true }, orderBy: { id: "asc" } })).filter((u) => u.role.permissions.includes('"admin"')).map((u) => u.id);
+  let boss: string;
+  before(async () => {
+    const role = await db.role.create({ data: { key: "legacy-admin", name: "超管", permissions: JSON.stringify(["admin"]), permVersion: 2 } });
+    const user = (key: string, extra = {}) => db.user.create({ data: { email: `${key}@legacy.test`, name: key, passwordHash: "h", roleId: role.id, ...extra } });
+    boss = (await user("boss")).id;
+    await user("bot-admin", { isBot: true });
+  });
+  // 后面的用例要核对通知了谁，不能多出一个超级管理员
+  after(() => db.role.update({ where: { key: "legacy-admin" }, data: { permissions: "[]" } }));
+
+  it("首次轮询暂停全部触发器并通知超级管理员：到期的计划与积压的事件都不执行，开关记录保留", async () => {
+    const w = await flow();
+    const timed = await schedule(w, { schedule: "DAILY", timeOfDay: "10:05" });
+    const listening = await listen(w, "task.created");
+    await newTask();
+    await setApp("workflow", false);
+    await tick(at(5 * MIN));
+    assert.deepEqual([(await runs()).length, (await trigger(timed)).enabled, (await trigger(listening)).enabled], [0, false, false]);
+    assert.equal(await db.workflowEvent.count({ where: { processedAt: null } }), 0);
+    const sent = await system();
+    assert.deepEqual(sent.map((n) => n.userId), await superAdmins());
+    assert.ok(sent.some((n) => n.userId === boss));
+    assert.match(sent[0].body!, /2 个触发器/);
+    assert.equal((await db.appSetting.findUniqueOrThrow({ where: { key: "workflow" } })).enabled, false);
+    // 流程本身没有停用，仍可手动运行
+    assert.equal((await db.workflow.findUniqueOrThrow({ where: { id: w.id } })).enabled, true);
+  });
+
+  it("只处理一次：之后人工启用的触发器照常执行，不重复通知；两个执行器同时发现也只通知一次", async () => {
+    const w = await flow();
+    const id = await schedule(w, { schedule: "DAILY", timeOfDay: "10:05" });
+    await setApp("workflow", false);
+    await Promise.all([tick(), tick()]);
+    const count = (await system()).length;
+    assert.equal(count, (await superAdmins()).length);
+    await setWorkflowTriggerEnabled(db, w.owner, w.id, id, true, NOW);
+    await tick(at(5 * MIN));
+    assert.deepEqual([(await runs()).length, (await trigger(id)).enabled, (await system()).length], [1, true, count]);
+  });
+
+  it("停用前由触发器排下的运行一并取消；手动发起的留着", async () => {
+    const w = await flow();
+    const run = (data: object) => db.workflowRun.create({ data: { workflowId: w.id, versionId: w.versionId, runAsUserId: ids.worker, ...LEFTOVER, ...data }, select: { id: true } });
+    const queued = await run({});
+    const waiting = await run({ status: "WAITING", triggerKind: "EVENT", nodeRuns: { create: { nodeId: "x", status: "WAITING", resumeAt: NOW } } });
+    const manual = await run({ triggerKind: "MANUAL", startedById: ids.worker });
+    await setApp("workflow", false);
+    await tick();
+    const status = async (r: { id: string }) => (await db.workflowRun.findUniqueOrThrow({ where: { id: r.id } })).status;
+    assert.deepEqual([await status(queued), await status(waiting), await status(manual)], ["CANCELLED", "CANCELLED", "QUEUED"]);
+    assert.equal((await db.workflowNodeRun.findFirstOrThrow({ where: { runId: waiting.id } })).status, "CANCELLED");
+    assert.match((await system())[0].body!, /2 个/);
+  });
+
+  it("回退到旧版重新停用后再升级，会再暂停一次", async () => {
+    const w = await flow();
+    const id = await schedule(w, { schedule: "DAILY", timeOfDay: "10:05" });
+    await setApp("workflow", false);
+    await tick();
+    await setWorkflowTriggerEnabled(db, w.owner, w.id, id, true, NOW);
+    await setApp("workflow", true);
+    await nextClockTick();
+    await setApp("workflow", false);
+    await tick();
+    assert.equal((await trigger(id)).enabled, false);
+  });
+
+  it("没有停用记录或记录为启用：触发器不受影响，不发通知", async () => {
+    const w = await flow();
+    const id = await schedule(w, { schedule: "DAILY", timeOfDay: "10:05" });
+    await tick();
+    await setApp("workflow", true);
+    await tick();
+    assert.deepEqual([(await trigger(id)).enabled, (await system()).length], [true, 0]);
+  });
+});
+
 describe("事件 Outbox", () => {
   it("创建、状态变更、负责人变更各触发一次；值没变或改其他字段不发", async () => {
     const [created, status, assignee] = [await flow(), await flow(), await flow()];
@@ -243,7 +322,7 @@ describe("事件 Outbox", () => {
     assert.equal(await db.workflowEvent.count(), 0);
   });
 
-  it("没有启用的触发器、流程停用或插件停用时不写事件", async () => {
+  it("没有启用的触发器或流程停用时不写事件；旧的停用记录不影响", async () => {
     await newTask();
     const w = await flow();
     const id = await listen(w, "task.created");
@@ -253,10 +332,8 @@ describe("事件 Outbox", () => {
     await setWorkflowEnabled(db, w.owner, w.id, false);
     await newTask();
     await setWorkflowEnabled(db, w.owner, w.id, true);
-    await setApp("workflow", false);
-    await newTask();
-    await setApp("workflow", true);
     assert.equal(await db.workflowEvent.count(), 0);
+    await setApp("workflow", false);
     await newTask();
     assert.equal(await db.workflowEvent.count(), 1);
   });

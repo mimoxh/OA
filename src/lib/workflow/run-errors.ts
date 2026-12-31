@@ -11,6 +11,7 @@ export const RUN_ERROR_LABELS = {
   permission_denied: "运行身份缺少节点所需的权限或数据范围",
   app_disabled: "节点依赖的应用已停用",
   // 其他
+  // 不再产生，只用来显示工作流还能停用时留下的运行记录
   plugin_disabled: "AI 工作流插件已停用",
   invalid_definition: "流程定义不合法",
   node_not_available: "当前版本不能运行这类节点",

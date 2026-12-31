@@ -130,11 +130,11 @@ export const NAV_MODULES: NavModule[] = [
 
 /**
  * 「AI 协作」入口（左侧栏、手机工作台、命令面板共用）：有 ai:use 进协作中心；只有 workflow:view 时直接进工作流。
- * 工作流插件停用时只看 ai:use。都没有时返回 null，不显示入口。
+ * 都没有时返回 null，不显示入口。
  */
-export function studioEntry(permissions: readonly string[], enabledApps: readonly string[]): { href: string; ai: boolean; workflows: boolean } | null {
+export function studioEntry(permissions: readonly string[]): { href: string; ai: boolean; workflows: boolean } | null {
   const ai = hasPermission(permissions, "ai:use");
-  const workflows = enabledApps.includes("workflow") && hasPermission(permissions, "workflow:view");
+  const workflows = hasPermission(permissions, "workflow:view");
   return ai || workflows ? { href: ai ? "/studio" : "/studio/workflows", ai, workflows } : null;
 }
 
