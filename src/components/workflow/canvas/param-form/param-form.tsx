@@ -6,16 +6,16 @@ import { IconButton } from "@/components/ui/button";
 import { Label } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { typeName, typeOfDecl } from "@/lib/workflow/core/expression/value-type";
-import { isOpaqueId, refValues, sourceToFixed, type ParamControl, type ParamField } from "@/lib/workflow/editor/param-fields";
+import { initialSource, isFixed, isOpaqueId, refValues, type ParamControl, type ParamField } from "@/lib/workflow/editor/param-fields";
 import { ExpressionField, FieldErrors, useFieldErrors } from "../fields";
-import { FixedControl } from "./fixed-control";
+import { FixedControl, fieldHint } from "./fixed-control";
 import { useRefNames } from "./ref-picker";
 
 export type Arg = { key: string; value: string };
 /** typeHint 只在写表达式时显示 */
-export type ParamItem = { key: string; label: string; required: boolean; hint?: string; typeHint?: string; placeholder?: string; control: ParamControl };
+export type ParamItem = { key: string; label: string; required: boolean; hint?: string; typeHint?: string; placeholder?: string; control: ParamControl; /** 必填时一开始填的表达式 */ initial?: string };
 
-/** 没有控件信息的参数（MCP、Skill）只能写表达式 */
+/** 没有控件信息的参数（Skill）只能写表达式 */
 export const EXPRESSION_ONLY: ParamControl = { kind: "expression" };
 export const TEXT_EXAMPLE = '如 "本周"';
 
@@ -23,14 +23,15 @@ export const paramItem = (f: ParamField): ParamItem => ({
   key: f.key,
   label: f.label ?? f.key,
   required: f.required,
-  hint: f.description ?? undefined,
+  hint: fieldHint(f),
+  initial: initialSource(f),
   typeHint: typeName(typeOfDecl(f.type)),
   placeholder: f.type.type === "string" ? TEXT_EXAMPLE : undefined,
   control: f.control,
 });
 
-/** 必填参数先占位，没填时能定位到输入框；换了对象时保留同名参数 */
-export const argsFor = (params: readonly ParamItem[], args: readonly Arg[]): Arg[] => params.flatMap((p) => args.find((a) => a.key === p.key) ?? (p.required ? [{ key: p.key, value: "" }] : []));
+/** 必填参数先占位（声明了默认值的直接填上），没填时能定位到输入框；换了对象时保留同名参数 */
+export const argsFor = (params: readonly ParamItem[], args: readonly Arg[]): Arg[] => params.flatMap((p) => args.find((a) => a.key === p.key) ?? (p.required ? [{ key: p.key, value: p.initial ?? "" }] : []));
 
 type Mode = "fixed" | "variable";
 const MODES: readonly [Mode, string][] = [["fixed", "固定值"], ["variable", "变量"]];
@@ -60,7 +61,7 @@ function ParamInput({ param, field, value, onChange }: { param: ParamItem; field
   const ids = refValues(control, value);
   const names = useRefNames(control.kind === "ref" ? control.entity : null, ids);
   // 旧流程里手写的姓名、项目编号查不到对应的编号，按原文显示，不能说它「不可用」
-  const asFixed = !value || (sourceToFixed(control, value) !== null && ids.every((id) => isOpaqueId(id) || !!names.get(id)));
+  const asFixed = !value || (isFixed(control, value) && ids.every((id) => isOpaqueId(id) || !!names.get(id)));
   const mode: Mode = control.kind === "expression" || !asFixed ? "variable" : (picked ?? "fixed");
   const choose = (next: Mode) => {
     setPicked(next);

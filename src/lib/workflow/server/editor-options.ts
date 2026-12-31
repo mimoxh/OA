@@ -9,7 +9,7 @@ import type { DbClient } from "@/lib/db";
 import { PERSONAL_SPACE_NAME } from "@/lib/docs/personal";
 import { parseFormSchema } from "@/lib/services/approval";
 import { methodsOf } from "../connect/connections";
-import { paramsOf } from "../connect/mcp-servers";
+import { mcpParamFields, paramsOf } from "../connect/mcp-servers";
 import { resolveSkillRevision } from "../connect/skills";
 import type { ValidationIssue, WorkflowDefinition } from "../core/types";
 import type { EditorOptions } from "../definitions-shared";
@@ -35,7 +35,7 @@ export async function loadEditorOptions(client: DbClient, userId: string): Promi
     agents,
     actions: workflowActionOptions(),
     connections: connections.map((c) => ({ id: c.id, name: c.name, baseUrl: c.baseUrl, methods: methodsOf(c) })),
-    tools: tools.map((t) => ({ serverId: t.serverId, serverName: t.server.name, name: t.name, effect: t.effect === "READ" ? "READ" : "WRITE", params: paramsOf(t.inputSchemaJson) })),
+    tools: tools.map((t) => ({ serverId: t.serverId, serverName: t.server.name, name: t.name, effect: t.effect === "READ" ? "READ" : "WRITE", params: paramsOf(t.inputSchemaJson), fields: mcpParamFields(t.inputSchemaJson) })),
     skills: resolved.flatMap(({ id, description, skill }) => ("problem" in skill ? [] : [{ id, name: skill.name, description, kind: skill.content.kind, params: skill.content.params }])),
     approvalFlows: flows.map((f) => ({ key: f.key, name: f.name, fields: parseFormSchema(f.formSchema).map(({ name, label, type, required, options }) => ({ name, label, type, required: !!required, ...(options ? { options } : {}) })) })),
   };

@@ -63,7 +63,7 @@ async function call(x: SkillExecution): Promise<NodeResult> {
   await assertRequired(x, adapter.requires?.(node) ?? []);
   const problem = adapter.validate(node);
   if (problem) throw new NodeError("node_failed", problem);
-  return x.run.mode === "TRIAL" && adapter.effect(node) === "write" ? adapter.dryRun!(inner) : adapter.execute(inner);
+  return x.run.mode === "TRIAL" && (await adapter.effect(node, x)) === "write" ? adapter.dryRun!(inner) : adapter.execute(inner);
 }
 
 /** 执行器只按 Skill 节点本身检查权限，封装的节点另需的在这里查 */

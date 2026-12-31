@@ -146,7 +146,7 @@ export function RunProvider({ context, children }: { context: RunPanelContext; c
   );
 }
 
-const TRIAL_NOTE = "使用当前草稿快照，以你的身份运行。有副作用的步骤只模拟，不会真正执行";
+const TRIAL_NOTE = "使用当前草稿快照，以你的身份运行。有副作用的步骤只模拟，不会真正执行；查询和标为只读的 MCP 工具会真实调用";
 
 /** 顶部工具栏里的按钮 */
 export function RunToolbar() {

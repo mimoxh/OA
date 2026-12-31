@@ -509,7 +509,7 @@ function McpConfig({ node, update }: { node: NodeOf<"mcp">; update: Update }) {
   const own = tools.filter((t) => t.serverId === serverId);
   const tool = own.find((t) => t.name === toolName);
   const set = (config: Partial<typeof node.config>, field: string) => update({ ...node, config: { ...node.config, ...config } }, field);
-  const paramsOf = (name: string): ParamItem[] | null => own.find((t) => t.name === name)?.params.map((p) => ({ key: p.name, label: p.name, required: p.required, control: EXPRESSION_ONLY })) ?? null;
+  const paramsOf = (name: string): ParamItem[] | null => own.find((t) => t.name === name)?.fields.map(paramItem) ?? null;
   return (
     <>
       <SelectField field="config.serverId" label="MCP Server" required value={serverId} hint={servers.length ? undefined : "还没有可用的工具，请管理员在「系统设置 → 工作流」登记 Server 并启用工具。"} onChange={(id) => set({ serverId: id, toolName: "", args: [] }, "serverId")}>
@@ -526,7 +526,7 @@ function McpConfig({ node, update }: { node: NodeOf<"mcp">; update: Update }) {
         label="工具"
         required
         value={toolName}
-        hint={tool ? (tool.effect === "READ" ? "只读。" : "会修改数据：发布审批时逐项列出，通过后自动调用。") : "只列出管理员已启用的工具。"}
+        hint={tool ? (tool.effect === "READ" ? "只读：试运行也会真实调用。" : "会修改数据：试运行只模拟；发布审批时逐项列出，通过后自动调用。") : "只列出管理员已启用的工具。"}
         onChange={(name) => set({ toolName: name, args: argsFor(paramsOf(name) ?? [], args) }, "toolName")}
       >
         <option value="">选择工具</option>

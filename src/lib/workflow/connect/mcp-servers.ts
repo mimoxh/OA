@@ -12,6 +12,7 @@ import type { DbClient, Tx, db } from "@/lib/db";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { audit, notify } from "@/lib/services/notify";
 import { parseInput } from "@/lib/validate";
+import { paramFieldsOf, type ParamField } from "../editor/param-fields";
 import type { WorkflowDependency } from "../publish-shared";
 import { assertWorkflowPermission } from "../server/access";
 import { WorkflowConnectionError, authColumns, authHeaders, connectionFields } from "./connections";
@@ -41,6 +42,13 @@ function toColumns(raw: WorkflowMcpServerInput, current: WorkflowMcpServer | nul
 export function paramsOf(schemaJson: string): WorkflowMcpToolView["params"] {
   const { names, required } = topLevelParams(schemaJson);
   return [...required.map((name) => ({ name, required: true })), ...names.filter((n) => !required.includes(n)).map((name) => ({ name, required: false }))];
+}
+
+/** 编辑器表单的字段。声明里只写了必填、没写定义的也要能填 */
+export function mcpParamFields(schemaJson: string): ParamField[] {
+  const fields = paramFieldsOf(JSON.parse(schemaJson));
+  const undeclared = topLevelParams(schemaJson).required.filter((key) => !fields.some((f) => f.key === key));
+  return [...fields, ...undeclared.map((key): ParamField => ({ key, label: null, description: null, required: true, type: { type: "any" }, control: { kind: "json" } }))];
 }
 
 /** 顶层参数名。closed：不接受其他参数 */
@@ -121,7 +129,7 @@ export function updateWorkflowMcpServer(client: RootClient, userId: string, id: 
       data: { ...columns, ...(reset ? { authFailedAt: null, lastTestAt: null, lastTestOk: null, lastError: null } : {}), ...(moved ? { protocolVersion: null } : {}) },
     });
     // 换了地址就可能是另一个服务，同名工具也要重新确认
-    if (moved) await tx.workflowMcpTool.updateMany({ where: { serverId: id }, data: { enabled: false } });
+    if (moved) await tx.workflowMcpTool.updateMany({ where: { serverId: id }, data: { enabled: false, effect: "WRITE" } });
     const notes = [
       moved && "更换地址，停用全部工具",
       newSecret && (row.secretEncrypted ? "更换凭据" : "清除凭据"),
@@ -153,8 +161,9 @@ export function setWorkflowMcpTool(client: RootClient, userId: string, toolId: s
     if (!tool) throw notFound("工具不存在或已删除");
     if (tool.schemaHash !== input.schemaHash) throw invalid(`工具「${tool.name}」的定义已变化，请刷新后重新确认`);
     if (input.enabled && tool.missingAt) throw invalid(`MCP Server 已不再提供工具「${tool.name}」，不能启用`);
+    const before = effectOf(tool);
     await tx.workflowMcpTool.update({ where: { id: toolId }, data: { enabled: input.enabled, effect: input.effect } });
-    return { id: tool.serverId, name: tool.server.name, note: `${tool.name}：${input.enabled ? "启用" : "停用"}，${MCP_EFFECT_LABELS[input.effect]}` };
+    return { id: tool.serverId, name: tool.server.name, note: `${tool.name}：${input.enabled ? "启用" : "停用"}，${before === input.effect ? MCP_EFFECT_LABELS[before] : `读写标注由「${MCP_EFFECT_LABELS[before]}」改为「${MCP_EFFECT_LABELS[input.effect]}」`}` };
   });
 }
 
@@ -224,7 +233,7 @@ export async function testWorkflowMcpServer(client: RootClient, userId: string, 
   if (failure?.code === "auth_failed") await markAuthFailed(client, server, now);
   if (!handshake || !changes) return { ok: false, durationMs, error: failure!.message };
   const { protocolVersion, transport, tools, skipped, complete } = handshake;
-  return { ok: true, durationMs, protocolVersion, transport, toolCount: tools.length, ...changes, skipped, complete };
+  return { ok: true, durationMs, protocolVersion, transport, toolCount: tools.length, ...changes, readOnlyHints: tools.filter((t) => t.readOnlyHint).map((t) => t.name), skipped, complete };
 }
 
 async function syncTools(tx: Tx, serverId: string, { tools, complete }: McpHandshake, now: Date) {

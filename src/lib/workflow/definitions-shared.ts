@@ -93,7 +93,9 @@ export type ActionOption = { key: string; label: string; description: string; ef
 /** 人工审批节点可选的流程与它的表单字段 */
 export type ApprovalFlowOption = { key: string; name: string; fields: { name: string; label: string; type: string; required: boolean; options?: string[] }[] };
 
-export type EditorOptions = SkillOptions & {
+export type EditorOptions = Omit<SkillOptions, "tools"> & {
+  /** 已启用的 MCP 工具，带上填写参数用的控件 */
+  tools: (SkillOptions["tools"][number] & { fields: ParamField[] })[];
   /** 内容取最新修订；发布时固定 */
   skills: { id: string; name: string; description: string | null; kind: SkillKind; params: SkillParam[] }[];
   approvalFlows: ApprovalFlowOption[];

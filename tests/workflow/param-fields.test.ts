@@ -21,6 +21,7 @@ import { action, def, end, raw, start } from "./core/helpers";
 const controls = (schema: unknown) => Object.fromEntries(paramFieldsOf(schema).map((f) => [f.key, f.control]));
 const TEXT: ParamControl = { kind: "text", multiline: false };
 const EXPR: ParamControl = { kind: "expression" };
+const JSON_INPUT: ParamControl = { kind: "json" };
 
 describe("paramFieldsOf", () => {
   it("按类型给出控件，保留顺序、必填与说明", () => {
@@ -43,14 +44,14 @@ describe("paramFieldsOf", () => {
       t: TEXT,
     });
   });
-  it("没有对应控件的只能写表达式；外部声明写错也不抛错", () => {
-    assert.deepEqual(controls({ properties: { o: { type: "object", properties: {} }, l: { type: "array", items: { type: "string" } }, u: { anyOf: [{ type: "string" }, { type: "number" }] }, r: { $ref: "#/x" }, z: true, e: { enum: [{ a: 1 }] }, d: { type: "string", format: "date-time" } } }), { o: EXPR, l: EXPR, u: EXPR, r: EXPR, z: EXPR, e: EXPR, d: TEXT });
+  it("没有对应控件的填 JSON；外部声明写错也不抛错", () => {
+    assert.deepEqual(controls({ properties: { o: { type: "object", properties: {} }, l: { type: "array", items: { type: "string" } }, u: { anyOf: [{ type: "string" }, { type: "number" }] }, r: { $ref: "#/x" }, z: true, e: { enum: [{ a: 1 }] }, d: { type: "string", format: "date-time" } } }), { o: JSON_INPUT, l: { kind: "list", item: TEXT }, u: JSON_INPUT, r: JSON_INPUT, z: JSON_INPUT, e: JSON_INPUT, d: TEXT });
     for (const bad of [null, "x", 1, [], {}, { properties: null }, { properties: [] }]) assert.deepEqual(paramFieldsOf(bad), []);
     assert.deepEqual(paramFieldsOf(JSON.parse('{"properties":{"__proto__":{"type":"string"},"constructor":{},"ok":{"type":"string"}},"required":"ok"}')).map((f) => [f.key, f.required]), [["ok", false]]);
   });
   it("外部声明不能自称是人员或文档，只有调用方给的提示才算", () => {
     const schema = { properties: { who: { type: "string", ref: "user", "x-oa-ref": "user" }, many: { type: "array", items: { type: "string" } } } };
-    assert.deepEqual(controls(schema), { who: TEXT, many: EXPR });
+    assert.deepEqual(controls(schema), { who: TEXT, many: { kind: "list", item: TEXT } });
     assert.deepEqual(paramFieldsOf(schema, () => ({ ref: "user" })).map((f) => f.control), [{ kind: "ref", entity: "user", multiple: false }, { kind: "ref", entity: "user", multiple: true }]);
   });
   it("OA 动作：只有动作认编号的参数才用选择器", () => {
@@ -67,7 +68,7 @@ describe("paramFieldsOf", () => {
     const task = Object.fromEntries(workflowActionOptions().find((a) => a.key === "pms_create_task")!.fields.map((f) => [f.key, f.control]));
     assert.deepEqual(task.dueDate, { kind: "date", time: false });
     assert.deepEqual(task.priority, { kind: "select", multiple: false, options: [{ value: "LOW", label: "低" }, { value: "MEDIUM", label: "中" }, { value: "HIGH", label: "高" }, { value: "URGENT", label: "紧急" }] });
-    assert.deepEqual(task.subtasks, EXPR);
+    assert.ok(task.subtasks.kind === "list" && task.subtasks.item.kind === "object");
     const event = workflowActionOptions().find((a) => a.key === "calendar_create_event")!.fields;
     assert.deepEqual(event.find((f) => f.key === "startAt")?.control, { kind: "date", time: true });
   });

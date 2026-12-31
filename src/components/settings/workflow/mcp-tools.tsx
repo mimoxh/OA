@@ -5,6 +5,7 @@ import { PlugZap, Wrench } from "lucide-react";
 import { setWorkflowMcpToolAction, testWorkflowMcpServerAction } from "@/app/(app)/settings/workflow/actions";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/common";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { Checkbox, Select } from "@/components/ui/input";
 import { Properties, Property } from "@/components/ui/page";
@@ -12,6 +13,8 @@ import { useAction } from "@/components/ui/use-action";
 import { MCP_EFFECTS, MCP_EFFECT_LABELS, MCP_TRANSPORT_LABELS, type McpEffect, type McpTestResult, type WorkflowMcpServerView, type WorkflowMcpToolView } from "@/lib/workflow/connect/mcp-shared";
 
 const Num = ({ children }: { children: number | string }) => <span className="font-mono">{children}</span>;
+
+const SHOWN_HINTS = 20;
 
 function TestResult({ result: r }: { result: McpTestResult }) {
   if (!r.ok) {
@@ -36,6 +39,7 @@ function TestResult({ result: r }: { result: McpTestResult }) {
     r.skipped > 0 && `略过 ${r.skipped} 个名称或定义不合格的`,
     !r.complete && "工具过多，没有全部列出",
   ].filter(Boolean);
+  const hinted = r.readOnlyHints;
   return (
     <Properties>
       <Property label="结果">
@@ -52,6 +56,18 @@ function TestResult({ result: r }: { result: McpTestResult }) {
         <Num>{`${r.durationMs} ms`}</Num>
       </Property>
       {notes.length > 0 && <Property label="工具变化">{notes.join("；")}</Property>}
+      {hinted.length > 0 && (
+        <Property label="对方自称只读">
+          <span className="break-all font-mono text-[12.5px]">{hinted.slice(0, SHOWN_HINTS).join("  ")}</span>
+          {hinted.length > SHOWN_HINTS && (
+            <>
+              {" "}
+              等 <Num>{hinted.length}</Num> 个
+            </>
+          )}
+          <span className="mt-0.5 block text-xs text-ink-3">仅供参考，不会自动改标注，请自行核实。</span>
+        </Property>
+      )}
     </Properties>
   );
 }
@@ -76,6 +92,7 @@ function ToolRow({ tool: t }: { tool: WorkflowMcpToolView }) {
   const { run, pending } = useAction();
   // 保存后页面刷新前先显示新的选择，失败则恢复
   const [picked, setPicked] = useState<{ enabled: boolean; effect: McpEffect } | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const { enabled, effect } = picked ?? t;
   const save = async (patch: { enabled?: boolean; effect?: McpEffect }) => {
     const next = { enabled, effect, ...patch };
@@ -96,7 +113,7 @@ function ToolRow({ tool: t }: { tool: WorkflowMcpToolView }) {
         </p>
       </div>
       <div className="flex shrink-0 items-center gap-3">
-        <Select aria-label={`${t.name} 的读写标注`} className="w-24" value={effect} disabled={pending} onChange={(e) => save({ effect: e.target.value as McpEffect })}>
+        <Select aria-label={`${t.name} 的读写标注`} className="w-24" value={effect} disabled={pending} onChange={(e) => (e.target.value === "READ" ? setConfirming(true) : void save({ effect: "WRITE" }))}>
           {MCP_EFFECTS.map((e) => (
             <option key={e} value={e}>
               {MCP_EFFECT_LABELS[e]}
@@ -104,6 +121,15 @@ function ToolRow({ tool: t }: { tool: WorkflowMcpToolView }) {
           ))}
         </Select>
         <Checkbox label="启用" checked={enabled} disabled={pending || (t.missing && !enabled)} onChange={(e) => save({ enabled: e.target.checked })} />
+        <ConfirmDialog
+          open={confirming}
+          onOpenChange={setConfirming}
+          danger
+          title={`把「${t.name}」标为只读？`}
+          description="只读工具在试运行时会真实调用，中断后会自动重试，发布审批单也不会列出。如果它其实会修改数据，就可能重复写入。请先核实工具的实际行为，拿不准就保留写入。"
+          confirmText="确认只读"
+          onConfirm={() => save({ effect: "READ" })}
+        />
       </div>
     </li>
   );

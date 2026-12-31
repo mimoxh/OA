@@ -13,6 +13,7 @@ export type RefEntity = (typeof REF_ENTITIES)[number];
 export type RefOption = { id: string; name: string; detail: string | null; avatarColor?: string };
 
 type Scalar = string | number | boolean;
+export type JsonValue = Scalar | null | JsonValue[] | { [key: string]: JsonValue };
 export type ParamControl =
   | { kind: "text"; multiline: boolean }
   | { kind: "number"; integer: boolean; min?: number; max?: number }
@@ -21,10 +22,15 @@ export type ParamControl =
   | { kind: "date"; time: boolean }
   | { kind: "select"; options: { value: Scalar; label: string }[]; multiple: boolean }
   | { kind: "ref"; entity: RefEntity; multiple: boolean }
-  /** 没有合适的控件，只能写表达式 */
+  | { kind: "object"; fields: ParamField[] }
+  | { kind: "list"; item: ParamControl }
+  /** 声明太复杂，直接填 JSON */
+  | { kind: "json" }
+  /** 没有声明，只能写表达式 */
   | { kind: "expression" };
 
-export type ParamField = { key: string; label: string | null; description: string | null; required: boolean; type: TypeDecl; control: ParamControl };
+/** default 是声明里写的默认值，与控件对不上的不采用 */
+export type ParamField = { key: string; label: string | null; description: string | null; required: boolean; type: TypeDecl; control: ParamControl; default?: JsonValue };
 
 /** 声明里看不出来、由调用方补充的信息。不从声明里读：MCP 的声明来自外部，不能让它自称要填的是人员 */
 export type ParamHint = { ref?: RefEntity; date?: "date" | "time"; labels?: Readonly<Record<string, string>> };
@@ -71,13 +77,28 @@ export function typeDeclOf(s: unknown): TypeDecl {
 const isScalar = (v: unknown): v is Scalar => typeof v === "string" || typeof v === "number" || typeof v === "boolean";
 /** 超过这个长度的文本用多行输入框 */
 const ONE_LINE = 200;
+/** 对象与列表最多逐层展开几层，面板很窄，再深的填 JSON */
+const MAX_NESTING = 3;
+/** 出现这些写法时，逐个字段填写表达不了全部约束 */
+const COMPLEX = ["$ref", "allOf", "anyOf", "oneOf", "not", "if", "patternProperties", "dependentRequired", "dependentSchemas", "prefixItems"];
+const JSON_INPUT: ParamControl = { kind: "json" };
 
-function controlOf(s: Record<string, unknown>, hint: ParamHint, multiple = false): ParamControl {
+function nestedControl(s: Record<string, unknown>, depth: number): ParamControl {
+  if (depth >= MAX_NESTING || COMPLEX.some((k) => s[k] !== undefined)) return JSON_INPUT;
+  if (s.type === "array") return isRecord(s.items) ? { kind: "list", item: controlOf(withoutNull(s.items), {}, depth + 1) } : JSON_INPUT;
+  const fields = s.type === "object" ? fieldsOf(s, () => ({}), depth + 1) : [];
+  return fields.length ? { kind: "object", fields } : JSON_INPUT;
+}
+
+function controlOf(s: Record<string, unknown>, hint: ParamHint, depth: number): ParamControl {
+  if (s.type === "array" && isRecord(s.items)) {
+    // 从固定范围里选几个，用一个控件就够
+    const item = controlOf(withoutNull(s.items), hint, depth + 1);
+    if ((item.kind === "select" || item.kind === "ref") && !item.multiple) return { ...item, multiple: true };
+  }
   const values = Array.isArray(s.enum) ? s.enum.filter((v) => v !== null) : isScalar(s.const) ? [s.const] : [];
-  if (values.length) return values.every(isScalar) ? { kind: "select", multiple, options: values.map((value) => ({ value, label: hint.labels?.[String(value)] ?? String(value) })) } : { kind: "expression" };
-  if (s.type === "string" && hint.ref) return { kind: "ref", entity: hint.ref, multiple };
-  if (s.type === "array" && !multiple) return controlOf(withoutNull(s.items), hint, true);
-  if (multiple) return { kind: "expression" };
+  if (values.length) return values.every(isScalar) ? { kind: "select", multiple: false, options: values.map((value) => ({ value, label: hint.labels?.[String(value)] ?? String(value) })) } : JSON_INPUT;
+  if (s.type === "string" && hint.ref) return { kind: "ref", entity: hint.ref, multiple: false };
   switch (s.type) {
     case "string": {
       const date = hint.date ?? (s.format === "date" ? "date" : null);
@@ -91,18 +112,24 @@ function controlOf(s: Record<string, unknown>, hint: ParamHint, multiple = false
     case "boolean":
       return { kind: "switch" };
     default:
-      return { kind: "expression" };
+      return nestedControl(s, depth);
   }
 }
 
-/** JSON Schema 的顶层参数 → 表单字段，顺序与声明一致。声明可以来自外部，认不出的部分只能写表达式，不抛错 */
-export function paramFieldsOf(schema: unknown, hintOf: (key: string, schema: Record<string, unknown>) => ParamHint = () => ({})): ParamField[] {
+type HintOf = (key: string, schema: Record<string, unknown>) => ParamHint;
+
+/** JSON Schema 的参数 → 表单字段，顺序与声明一致。声明可以来自外部，认不出的部分填 JSON，不抛错 */
+export const paramFieldsOf = (schema: unknown, hintOf: HintOf = () => ({})): ParamField[] => fieldsOf(schema, hintOf, 0);
+
+function fieldsOf(schema: unknown, hintOf: HintOf, depth: number): ParamField[] {
   if (!isRecord(schema) || !isRecord(schema.properties)) return [];
   const required = Array.isArray(schema.required) ? schema.required : [];
   return Object.entries(schema.properties).flatMap(([key, raw]) => {
     if (isReservedKey(key)) return [];
     const s = withoutNull(raw);
-    return [{ key, label: str(s.title), description: str(s.description), required: required.includes(key), type: typeDeclOf(s), control: controlOf(s, hintOf(key, s)) }];
+    const control = controlOf(s, hintOf(key, s), depth);
+    const given = s.default as JsonValue | undefined;
+    return [{ key, label: str(s.title), description: str(s.description), required: required.includes(key), type: typeDeclOf(s), control, ...(given !== undefined && given !== null && fits(control, given) ? { default: given } : {}) }];
   });
 }
 
@@ -162,7 +189,7 @@ function parsed(source: string): Expr | null {
 
 /** 表达式是这种控件能表示的固定值时返回该值，否则为 null（按变量显示） */
 export function sourceToFixed(control: ParamControl, source: string): FixedValue | null {
-  if (control.kind === "expression" || !source.trim()) return null;
+  if (isStructured(control) || control.kind === "expression" || !source.trim()) return null;
   if (control.kind === "number") return isNumberText(source.trim(), control.integer) ? source.trim() : null;
   const e = parsed(source);
   if (!e) return null;
@@ -183,6 +210,82 @@ export function sourceToFixed(control: ParamControl, source: string): FixedValue
     default:
       return allowed(v) ? v : null;
   }
+}
+
+// ───────────── 对象、列表与 JSON ─────────────
+
+type Structured = Extract<ParamControl, { kind: "object" | "list" | "json" }>;
+export const isStructured = (c: ParamControl): c is Structured => c.kind === "object" || c.kind === "list" || c.kind === "json";
+
+/** JSON 值写成表达式；同一个值总是写成同样的文字 */
+export function jsonToSource(v: JsonValue): string {
+  if (typeof v === "string") return quoted(v);
+  if (Array.isArray(v)) return `[${v.map(jsonToSource).join(",")}]`;
+  if (typeof v === "object" && v !== null) return `{${Object.entries(v).map(([k, x]) => `${quoted(k)}:${jsonToSource(x)}`).join(",")}}`;
+  return JSON.stringify(v);
+}
+
+/** 不含变量与运算的表达式的值，否则为 undefined */
+function constantOf(e: Expr): JsonValue | undefined {
+  if (e.type === "literal") return e.value;
+  if (e.type === "unary") return e.op === "-" && e.arg.type === "literal" && typeof e.arg.value === "number" ? -e.arg.value : undefined;
+  if (e.type === "array") {
+    const items = e.items.map(constantOf);
+    return items.every((x) => x !== undefined) ? items : undefined;
+  }
+  if (e.type !== "object") return undefined;
+  const entries = e.entries.map(({ key, value }) => [key, constantOf(value)] as const);
+  return entries.every((x): x is readonly [string, JsonValue] => x[1] !== undefined) ? Object.fromEntries(entries) : undefined;
+}
+
+function constant(source: string): JsonValue | undefined {
+  const e = source.trim() ? parsed(source) : null;
+  return e ? constantOf(e) : undefined;
+}
+
+/** 控件能否完整显示这个值；多出的字段显示不了，不能悄悄丢掉 */
+function fits(control: ParamControl, v: JsonValue): boolean {
+  switch (control.kind) {
+    case "json":
+      return true;
+    case "list":
+      return Array.isArray(v) && v.every((x) => fits(control.item, x));
+    case "object":
+      return isRecord(v) && Object.entries(v).every(([key, x]) => control.fields.some((f) => f.key === key && fits(f.control, x as JsonValue)));
+    default:
+      return sourceToFixed(control, jsonToSource(v)) !== null;
+  }
+}
+
+/** 表达式是这种控件能表示的固定值时返回该值，否则为 undefined（按变量显示） */
+export function structuredValue(control: ParamControl, source: string): JsonValue | undefined {
+  const v = constant(source);
+  return v !== undefined && fits(control, v) ? v : undefined;
+}
+
+export const isFixed = (control: ParamControl, source: string): boolean => (isStructured(control) ? structuredValue(control, source) !== undefined : sourceToFixed(control, source) !== null);
+
+/** 各字段的表达式拼成对象，没填的不写入；全都没填为空串 */
+export function objectSource(fields: Readonly<Record<string, string>>): string {
+  const entries = Object.entries(fields).flatMap(([key, source]) => {
+    const v = constant(source);
+    return v === undefined ? [] : [[key, v] as const];
+  });
+  return entries.length ? jsonToSource(Object.fromEntries(entries)) : "";
+}
+
+/** 各项的表达式拼成列表，空白项不写入；全都空白为空串 */
+export function listSource(items: readonly string[]): string {
+  const values = items.map(constant).filter((v) => v !== undefined);
+  return values.length ? jsonToSource(values) : "";
+}
+
+/** 必填参数一开始填什么：声明的默认值；全是选填字段的对象为 {} */
+export function initialSource({ control, default: given }: Pick<ParamField, "control" | "default">): string {
+  if (given !== undefined) return jsonToSource(given);
+  if (control.kind !== "object") return "";
+  const required = control.fields.filter((f) => f.required);
+  return required.length ? objectSource(Object.fromEntries(required.map((f) => [f.key, initialSource(f)]))) : "{}";
 }
 
 /** 系统生成的编号（cuid）。旧流程里手写的姓名、项目编号不是，要继续按原文显示 */
