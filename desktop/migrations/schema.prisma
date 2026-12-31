@@ -3235,6 +3235,7 @@ model Workflow {
   versions           WorkflowVersion[]
   runs               WorkflowRun[]
   triggers           WorkflowTrigger[]
+  triggerHistory     WorkflowTriggerHistory[]
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
 
@@ -3317,6 +3318,7 @@ model WorkflowRun {
   startedAt      DateTime?
   finishedAt     DateTime?
   nodeRuns       WorkflowNodeRun[]
+  triggerHistory WorkflowTriggerHistory[]
   createdAt      DateTime          @default(now())
 
   @@index([workflowId, createdAt])
@@ -3362,8 +3364,14 @@ model WorkflowTrigger {
   workflow    Workflow  @relation(fields: [workflowId], references: [id], onDelete: Cascade)
   // SCHEDULE | EVENT
   kind        String
-  // 定时：schedule（ONCE | DAILY | WEEKLY | INTERVAL）与时间、时区；事件：event（事件类型）
+  // 定时：schedule（ONCE | DAILY | WEEKLY | MONTHLY | CRON | INTERVAL）与时间、时区；事件：event（事件类型）
   configJson  String    @default("{}")
+  // 事件触发器的事件类型。为空的是 0047 之前建的，按 configJson 匹配
+  eventType   String?
+  // 事件条件：[{ field, op, value }]，全部成立才触发；为空没有条件
+  conditionsJson String?
+  // 每次触发都传入的运行输入，不含系统字段；为空没有
+  fixedInputJson String?
   enabled     Boolean   @default(true)
   // 仅定时触发器：下一次计划时间，为空不再触发
   nextRunAt   DateTime?
@@ -3378,6 +3386,33 @@ model WorkflowTrigger {
 
   @@index([workflowId])
   @@index([kind, enabled, nextRunAt])
+}
+
+// 触发历史：每次触发一行，与运行、触发器状态同一事务写入。保留 90 天，条件不成立的保留 7 天
+model WorkflowTriggerHistory {
+  id          String       @id @default(cuid())
+  workflowId  String
+  workflow    Workflow     @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  // WorkflowTrigger.id；触发器删除后历史仍保留，不建外键
+  triggerId   String
+  // SCHEDULE | EVENT
+  kind        String
+  // fired | unmet（条件不成立）| missed（停机错过）| duplicate（已经触发过）| failed
+  status      String
+  // 建立的运行；重复触发时为原来那次
+  runId       String?
+  run         WorkflowRun? @relation(fields: [runId], references: [id], onDelete: SetNull)
+  // 定时触发的计划时间
+  scheduledAt DateTime?
+  // 事件触发的事件类型。能看流程的人不一定能看业务对象，不记对象 id
+  eventType   String?
+  // 失败或错过的原因
+  detail      String?
+  createdAt   DateTime     @default(now())
+
+  @@index([workflowId, createdAt])
+  @@index([status, createdAt])
+  @@index([runId])
 }
 
 // 业务事件 Outbox：与业务写入同一事务写入，由实时服务消费
