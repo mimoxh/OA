@@ -4,7 +4,7 @@ import { Page, TopBar } from "@/components/ui/page";
 import { WorkflowRunPage } from "@/components/workflow/run-page";
 import { requirePermission } from "@/lib/auth/dal";
 import { db } from "@/lib/db";
-import { workflowHref } from "@/lib/workflow/href";
+import { workflowHref, workflowRunsHref } from "@/lib/workflow/href";
 import { WorkflowAccessError } from "@/lib/workflow/server/access";
 import { getWorkflowRun } from "@/lib/workflow/server/runs";
 
@@ -25,6 +25,7 @@ export default async function WorkflowRunDetailPage({ params }: PageProps<"/work
         crumbs={[
           { label: "工作流", href: workflowHref() },
           { label: run.workflowName, ...(run.can.open && { href: workflowHref(id) }) },
+          { label: "运行记录", href: workflowRunsHref(id) },
           { label: "运行详情" },
         ]}
       />

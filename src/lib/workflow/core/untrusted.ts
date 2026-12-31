@@ -3,6 +3,7 @@
  *
  * 沿引用把「沾上 MCP 内容」的值标出来，直到不再变化。引用了就算，不看表达式怎么用它。
  * HTTP 响应与 OA 只读数据来自别的系统，不因为请求里带了 MCP 内容而算沾上。
+ * 开启了状态码分支的 HTTP 节点例外：对方的报错正文会交给后续节点，它的 body 与 contentType 按外部内容处理。没开启的不变，已发布的流程不受影响。
  */
 import { ExpressionError, parseExpression, parseTemplate } from "./expression";
 import type { Expr } from "./expression/ast";
@@ -65,7 +66,7 @@ export function fieldsInTemplate(source: string, nodeId: string, keys: readonly 
 }
 
 export function untrustedSystemIssues(definition: WorkflowDefinition, { actions, sources, systemArgs }: UntrustedOptions = {}): ValidationIssue[] {
-  if (!sources?.size && !definition.nodes.some((n) => n.type === "mcp")) return [];
+  if (!sources?.size && !definition.nodes.some((n) => n.type === "mcp" || (n.type === "http" && n.config.statusBranches))) return [];
   const taints: Taints = { nodes: new Map(), loops: new Map() };
   const expression = (source: string) => !!source.trim() && safely(() => touches(parseExpression(source), taints));
   const template = (source: string) => safely(() => parseTemplate(source).some((p) => p.type === "expr" && touches(p.expr, taints)));
@@ -75,6 +76,8 @@ export function untrustedSystemIssues(definition: WorkflowDefinition, { actions,
     switch (node.type) {
       case "mcp":
         return true;
+      case "http":
+        return new Set(node.config.statusBranches ? ["body", "contentType"] : []);
       case "transform":
         return keysOf(node.config.fields);
       case "ai":
@@ -106,7 +109,7 @@ export function untrustedSystemIssues(definition: WorkflowDefinition, { actions,
     }
   }
 
-  const issue = (nodeId: string, field: string): ValidationIssue => ({ code: "untrusted_system", nodeId, field, message: "系统提示词不能引用 MCP 返回的内容（包括经其他节点转手的），外部内容可能夹带指令。请改放到提示词里" });
+  const issue = (nodeId: string, field: string): ValidationIssue => ({ code: "untrusted_system", nodeId, field, message: "系统提示词不能引用 MCP 或开启了状态码分支的 HTTP 节点返回的内容（包括经其他节点转手的），外部内容可能夹带指令。请改放到提示词里" });
   return definition.nodes.flatMap((node) => {
     if (node.type === "ai" && template(node.config.system ?? "")) return [issue(node.id, "config.system")];
     const guarded = node.type === "skill" ? systemArgs?.get(node.id) : undefined;

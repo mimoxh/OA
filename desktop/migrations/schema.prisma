@@ -3503,3 +3503,30 @@ model WorkflowSkillRevision {
 
   @@unique([skillId, revision])
 }
+
+// 工作流每次调用模型记一行，成功失败都记。不存提示词与回答；各 id 不设外键，流程、运行或模型服务删除后仍保留
+model WorkflowAiUsage {
+  id           String   @id @default(cuid())
+  workflowId   String?
+  // 生成草稿时没有运行与节点
+  runId        String?
+  nodeRunId    String?
+  // 以谁的身份调用
+  userId       String
+  providerId   String
+  model        String
+  // node（节点首次调用）| repair（格式不合格后的修正）| generate（生成草稿，含其修正）
+  purpose      String
+  // SUCCEEDED | TRUNCATED（到输出上限）| REFUSED（模型拒绝）| HTTP_ERROR | TIMEOUT | DISCONNECTED | CANCELLED | FAILED（其他）
+  status       String
+  // 服务没有返回时为空，不估算
+  inputTokens  Int?
+  outputTokens Int?
+  durationMs   Int
+  createdAt    DateTime @default(now())
+
+  @@index([workflowId, createdAt])
+  @@index([runId])
+  @@index([userId, createdAt])
+  @@index([createdAt])
+}

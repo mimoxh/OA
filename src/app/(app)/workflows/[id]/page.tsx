@@ -41,7 +41,7 @@ export default async function WorkflowPage({ params }: PageProps<"/workflows/[id
               </span>
             </div>
             <WorkflowReadonlyList definition={draft} options={options} />
-            <MobileRunEntry workflowId={id} runs={runs} action={runFields && publishedVersion !== null && <PublishedRunButton workflowId={id} version={publishedVersion} fields={runFields} className="h-11" />} />
+            <MobileRunEntry workflowId={id} runs={runs.items.slice(0, 10)} action={runFields && publishedVersion !== null && <PublishedRunButton workflowId={id} version={publishedVersion} fields={runFields} className="h-11" />} />
           </Page>
           <WorkflowEditor workflow={{ id, name, status, canManageMembers: workflow.can.members && status !== "archived", canPublish, canToggle: workflow.can.toggle && status !== "archived", runFields, publishedVersion, pendingVersion }} definition={draft} draftRevision={draftRevision} canEdit={canEdit} options={options} />
         </>

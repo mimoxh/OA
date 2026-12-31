@@ -131,14 +131,18 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 
 几条约束：
 
-- 草稿改动只在画布上，保存、发布、运行都由人触发。画布「AI 生成」（`src/lib/workflow/server/generate.ts`）只返回校验过的定义，不写库；模型给的定义不合法时只列出问题，不进画布。
+- 草稿改动只在画布上，保存、发布、运行都由人触发。画布「AI 生成」（`src/lib/workflow/server/generate.ts`）只返回校验过的定义，不保存；模型给的定义不合法时只列出问题，不进画布。
 - 正式版本要经审批，审批后内容固定（`contentHash`）。运行与重跑以运行身份此刻的权限执行。
-- MCP 返回的内容不能进入 AI 的系统提示词（`core/untrusted.ts`）。新增会转手外部内容的节点时，要在这里标出来。
+- MCP 返回的内容不能进入 AI 的系统提示词（`core/untrusted.ts`），开启了状态码分支的 HTTP 节点的响应内容同样不能。新增会转手外部内容的节点时，要在这里标出来。
+- 工作流里调用模型只走 `server/usage.ts` 的 `callModel`：成功、失败、超时与取消都在 `WorkflowAiUsage` 记一行，不记提示词与回答，服务没返回的用量为空。各模型的输出上限与是否接受 `temperature` 集中在 `src/lib/ai/model-limits.ts`。
+- 无人值守（定时、事件等）的运行失败时通知所有者（`server/failure-notify.ts`），同一流程同一错误类别 1 小时内合并为一条；身份失效与停用触发由 `identity.ts` 通知。通知里只写错误类别，不写节点的错误明细。
+- HTTP 节点默认把非 2xx 当作失败。配置里有 `statusBranches` 时改为走分支（`core/exits.ts` 的 `matchStatusBranch`，精确状态码优先于 `4xx`、`5xx`，其余走 `else`），运行不算失败，也就没有失败通知；写请求的 502、504 仍是 `outcome_unknown`。`simulation` 只在试运行生效。两项都可省略，省略时定义哈希与旧版相同。
+- 草稿里的 Skill 节点可以用 `pin` 固定修订（`editor/skill-pin.ts`），没有时跟随最新；试运行与送审都按它。Skill 的「一键升级」（`connect/skills.ts` 的 `upgradeSkillInDrafts`）只把本人能编辑的草稿固定到最新修订，不改已发布版本，也不代为送审。
 - 未通过的节点在库里也是 `SUCCEEDED`，靠输出里的 `$rejected` 区分，清理过期输出时会留下这个标记。
 
 运维：
 
-- 数据库是三个纯增量迁移：`0042` 核心表、`0043` 连接 / MCP / Skill、`0044` 触发器与事件。只新建表，另给 `AiActionDraft` 加一个可空列 `workflowNodeRunId`，不改写已有数据。
+- 数据库是几个纯增量迁移：`0042` 核心表、`0043` 连接 / MCP / Skill、`0044` 触发器与事件、`0046` AI 用量。只新建表，另给 `AiActionDraft` 加一个可空列 `workflowNodeRunId`，不改写已有数据。
 - **先停再查**：设 `AI_WORKFLOW_RUNNER=off` 并重启实时服务，触发、运行和定时维护都停，排队的运行留在库里，恢复后继续；停机期间错过的定时触发不补跑；页面仍可查看。只想停一条流程就在列表里停用它。
 - **旧版停用过的实例**：`AppSetting` 里 `workflow` 的停用记录不再起作用，但保留不删，回退到旧版时仍是停用。执行器首次发现它时停用全部触发器，取消由触发器排下、还没结束的运行，并通知超级管理员（`pauseAfterLegacyDisable`）；处理过的记在 `workflow:legacy-disable-handled`，不会重复。手动发起、还没结束的运行会继续执行。
 - **回退版本**：先设 `AI_WORKFLOW_RUNNER=off` 停下执行器，再换回旧版本。迁移不用撤销，旧版本不读这些表和列；不要手动删表，重新升级后数据还在。升级前的自动备份在 `backups/`，只有要放弃升级后的全部数据时才用它恢复。

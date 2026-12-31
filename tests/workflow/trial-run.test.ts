@@ -255,7 +255,7 @@ describe("读取运行", () => {
     const first = await trial("owner");
     await db.workflowRun.update({ where: { id: first }, data: { createdAt: new Date(Date.now() - 60_000) } });
     const second = await trial("editor");
-    const list = await listWorkflowRuns(db, "editor", WF);
+    const { items: list } = await listWorkflowRuns(db, "editor", WF);
     assert.deepEqual(list.map((r) => [r.id, r.mine]), [[second, true], [first, false]]);
   });
 });

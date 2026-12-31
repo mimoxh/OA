@@ -9,7 +9,7 @@ import { NextRequest } from "next/server";
 import { parentRoute, parentRoutes, resolveBack } from "@/components/mobile/route-parent";
 import { db } from "@/lib/db";
 import { ensureWorkspaceDefaults, refreshRenamedDefaults } from "@/lib/setup/defaults";
-import { workflowHref } from "@/lib/workflow/href";
+import { workflowHref, workflowRunsHref } from "@/lib/workflow/href";
 import { proxy } from "@/proxy";
 
 const ROOT = path.resolve(__dirname, "../..");
@@ -66,7 +66,7 @@ describe("旧地址", () => {
 describe("新地址", () => {
   it("workflowHref 给出列表、流程与运行的地址，对应的页面都存在", () => {
     assert.deepEqual([workflowHref(), workflowHref("w1"), workflowHref("w1", "r1")], ["/workflows", "/workflows/w1", "/workflows/w1/runs/r1"]);
-    for (const page of ["", "[id]", "[id]/runs/[runId]"]) assert.ok(fs.existsSync(path.join(PAGES, "workflows", page, "page.tsx")), page);
+    for (const page of ["", "[id]", "[id]/runs", "[id]/runs/[runId]"]) assert.ok(fs.existsSync(path.join(PAGES, "workflows", page, "page.tsx")), page);
   });
 
   it("手机返回：运行 → 流程 → 流程列表 → 工作", () => {
@@ -75,6 +75,9 @@ describe("新地址", () => {
     assert.equal(parentRoute(workflowHref()), "/work");
     // 从运行列表以外的地方（如流程列表）直接进运行详情，也能退回去
     assert.ok(parentRoutes(workflowHref("w1", "r1"))!.includes(workflowHref()));
+    // 从运行记录列表进运行详情，退回列表；列表再退回流程
+    assert.deepEqual(resolveBack(workflowHref("w1", "r1"), [workflowRunsHref("w1"), workflowHref("w1", "r1")]), { kind: "history" });
+    assert.equal(parentRoute(workflowRunsHref("w1")), workflowHref("w1"));
     // 从协作中心的入口进来，退回协作中心
     assert.deepEqual(resolveBack(workflowHref(), ["/studio", workflowHref()]), { kind: "history" });
   });
@@ -97,8 +100,6 @@ describe("审批流程的默认说明", () => {
 });
 
 describe("源码扫描", () => {
-  /** 并行工单正在改的文件，合并后再统一改名；改完就从这里删掉 */
-  const OLD_NAME_LATER = ["src/app/(app)/settings/workflow/page.tsx", "src/lib/workflow/connect/outbound.ts"];
   /** 用来认出旧数据的旧文字 */
   const OLD_NAME_COMPAT = ["src/lib/setup/defaults.ts: const OLD_PUBLISH_DESCRIPTION"];
   const REDIRECT = "src/app/(app)/studio/workflows/[[...rest]]/page.tsx";
@@ -122,7 +123,7 @@ describe("源码扫描", () => {
   });
 
   it("界面、通知与说明都叫「工作流」", () => {
-    const found = hits(/AI 工作流/, OLD_NAME_LATER).filter((h) => !OLD_NAME_COMPAT.some((c) => h.startsWith(c)));
+    const found = hits(/AI 工作流/, []).filter((h) => !OLD_NAME_COMPAT.some((c) => h.startsWith(c)));
     assert.deepEqual(found, []);
   });
 });

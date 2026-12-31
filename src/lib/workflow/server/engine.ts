@@ -17,13 +17,14 @@ import type { DbClient, Tx, db } from "@/lib/db";
 import type { Permission } from "@/lib/permissions";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { ExpressionError, evaluateExpression, parseExpression, type ExpressionContext } from "../core/expression";
-import { REJECTED_HANDLE, canReject, isRejected } from "../core/exits";
+import { REJECTED_HANDLE, canReject, isRejected, statusExit } from "../core/exits";
 import { analyzeGraph } from "../core/graph";
 import { MAX_ACTIVE_MS, MAX_AI_CALLS, MAX_FOREACH_ITEMS, MAX_NODE_ATTEMPTS, MAX_NODE_EXECUTIONS, MAX_NODE_PAYLOAD_BYTES, MAX_PARALLEL_NODES, MAX_WHILE_ITERATIONS, NODE_PAYLOAD_RETENTION_DAYS } from "../core/limits";
 import { parseDefinitionJson, utf8Bytes } from "../core/schema";
 import type { ActionCatalog, WorkflowDefinition, WorkflowEdge, WorkflowNode, WorkflowNodeType } from "../core/types";
 import { validateDefinition } from "../core/validate";
 import { RUN_ERROR_LABELS, formatNodeError, parseNodeError, type RunErrorCode } from "../run-errors";
+import { handleRunFailed } from "./failure-notify";
 import { checkRunIdentity, handleAccessFailure, type RunIdentity, type RunMode, type WorkflowHooks } from "./identity";
 
 export type RootClient = typeof db;
@@ -415,7 +416,7 @@ class RunSession {
           await this.saveSkipped(tx);
           if (status === "WAITING") return this.cancelAbandoned(tx);
           await settleLeftovers(tx, this.run, this.opts.adapters, now);
-          if (code) await handleAccessFailure(tx, this.run, code, this.opts.hooks);
+          if (code && !(await handleAccessFailure(tx, this.run, code, this.opts.hooks))) await handleRunFailed(tx, this.run, code);
         },
         { status, error: code, leaseToken: null, lockedUntil: null, ...(status === "WAITING" ? {} : { finishedAt: now }) },
       ),
@@ -534,7 +535,8 @@ class RunSession {
 
   /** 执行过的节点是否走通这条出边 */
   private passes({ source, sourceHandle }: WorkflowEdge, output: unknown): boolean {
-    const type = this.nodes.get(source)!.type;
+    const { type, config } = this.nodes.get(source)!;
+    if (type === "http" && config.statusBranches) return statusExit(config.statusBranches, output) === (sourceHandle ?? null);
     if (type === "condition") return (output as { branch?: unknown }).branch === sourceHandle;
     return (canReject(type) && isRejected(output)) === (sourceHandle === REJECTED_HANDLE);
   }

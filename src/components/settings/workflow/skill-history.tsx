@@ -1,13 +1,18 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { History, Loader2 } from "lucide-react";
-import { getWorkflowSkillHistoryAction } from "@/app/(app)/settings/workflow/actions";
+import { getWorkflowSkillHistoryAction, upgradeSkillInDraftsAction } from "@/app/(app)/settings/workflow/actions";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ConfirmButton } from "@/components/ui/common";
+import { useAction } from "@/components/ui/use-action";
 import { Dialog, DialogTrigger, DrawerContent } from "@/components/ui/dialog";
 import { aiActionMeta } from "@/lib/ai/actions/catalog";
 import { formatDateTime } from "@/lib/format";
-import type { SkillContent, SkillOptions, SkillUsage, WorkflowSkillView } from "@/lib/workflow/connect/skills-shared";
+import type { SkillContent, SkillOptions, SkillUpgradeResult, SkillUsage, WorkflowSkillView } from "@/lib/workflow/connect/skills-shared";
+import { workflowHref } from "@/lib/workflow/href";
 
 type Loaded = Awaited<ReturnType<typeof getWorkflowSkillHistoryAction>>;
 
@@ -66,6 +71,60 @@ function Usage({ usage, latest }: { usage: SkillUsage[]; latest: number }) {
   );
 }
 
+const UPGRADE_GROUPS = [
+  { key: "updated", label: "已升级", color: "green", hint: "草稿已改为最新修订；重新提交发布并通过审批后，正式运行才会使用。" },
+  { key: "conflict", label: "没有升级：草稿刚被其他人改过", color: "yellow", hint: "再点一次升级就会按新的草稿处理。" },
+  { key: "incompatible", label: "没有升级：参数不兼容", color: "red", hint: "打开流程，按最新修订改好参数后再升级。" },
+] as const;
+
+/** 一键升级的结果，分三类列出 */
+export function SkillUpgradeSummary({ result }: { result: SkillUpgradeResult }) {
+  const groups = UPGRADE_GROUPS.filter((g) => result[g.key].length);
+  return (
+    <div className="space-y-3" role="status" data-workflow-skill-upgrade>
+      {!groups.length && <p className="text-[13px] text-ink-3">没有需要升级的草稿。</p>}
+      {groups.map((g) => (
+        <div key={g.key}>
+          <Badge color={g.color}>
+            {g.label} <span className="ml-1 font-mono">{result[g.key].length}</span>
+          </Badge>
+          <ul className="mt-1 divide-y divide-line border-y border-line">
+            {result[g.key].map((w: SkillUpgradeResult["incompatible"][number] | SkillUpgradeResult["updated"][number]) => (
+              <li key={w.workflowId} className="py-2 text-[13.5px]">
+                <Link href={workflowHref(w.workflowId)} className="break-words text-ink hover:underline">
+                  {w.name}
+                </Link>
+                {"reason" in w && <span className="ml-2 text-[12.5px] text-ink-3">{w.reason}</span>}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1 text-xs text-ink-3">{g.hint}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function UpgradeDrafts({ skillId, latest }: { skillId: string; latest: number }) {
+  const { run, pending } = useAction();
+  const [result, setResult] = useState<SkillUpgradeResult | null>(null);
+  return (
+    <section className="space-y-3">
+      <ConfirmButton
+        loading={pending}
+        className="max-md:h-11 max-md:w-full"
+        title={`把草稿升级到 r${latest}`}
+        description="只改你能编辑的草稿，并固定在这个修订，之后有新修订要再次升级。已发布的版本不变，需要重新提交发布。"
+        confirmText="升级"
+        onConfirm={() => run(() => upgradeSkillInDraftsAction(skillId), { onSuccess: setResult })}
+      >
+        一键升级有权限的草稿
+      </ConfirmButton>
+      {result && <SkillUpgradeSummary result={result} />}
+    </section>
+  );
+}
+
 function Revisions({ skillId, options }: { skillId: string; options: SkillOptions }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [reloads, setReloads] = useState(0);
@@ -93,6 +152,7 @@ function Revisions({ skillId, options }: { skillId: string; options: SkillOption
   return (
     <div className="space-y-5">
       <Usage usage={usage} latest={latest} />
+      {usage.length > 0 && <UpgradeDrafts skillId={skillId} latest={latest} />}
       <section>
         <h3 className="text-[13px] font-medium text-ink-2">修订</h3>
         <ul className="mt-1 divide-y divide-line" data-workflow-skill-revisions>

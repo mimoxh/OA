@@ -1,4 +1,4 @@
-// PRJ001-31 B10：自然语言生成流程草稿。假的模型服务走真实请求；重点是不合法的不给出定义、全程不写库、看不到的资源用不了
+// PRJ001-31 B10：自然语言生成流程草稿。假的模型服务走真实请求；重点是不合法的不给出定义、除用量外不写库、看不到的资源用不了
 import "./setup-db";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
@@ -75,14 +75,15 @@ const reply = (change: (d: Raw) => void = () => {}) => {
   change(d);
   return JSON.stringify(d);
 };
-/** 连接至今改动过的行数：执行前后相等就是一行都没写 */
+/** 连接至今改动过的行数 */
 const changes = async () => Number((await db.$queryRawUnsafe<{ n: bigint }[]>("SELECT total_changes() AS n"))[0].n);
 async function generate(input: { agentId?: string; prompt?: string } = {}, userId = "owner", signal?: AbortSignal) {
   const before = await changes();
+  const asked = calls.length;
   try {
     return await generateWorkflowDraft(db, userId, "wf", { agentId: "helper", prompt: "紧急反馈先审批", ...input }, signal);
   } finally {
-    assert.equal(await changes(), before, "生成过程不写库");
+    assert.equal(await changes(), before + calls.length - asked, "只为每次请求写一行用量");
   }
 }
 async function issues(...with_: string[]): Promise<GenerateIssue[]> {
@@ -94,7 +95,7 @@ async function issues(...with_: string[]): Promise<GenerateIssue[]> {
 }
 
 describe("生成草稿", () => {
-  it("合法的定义补齐版本、坐标、连线 id 与所选助手，能直接作为草稿保存；不写库", async () => {
+  it("合法的定义补齐版本、坐标、连线 id 与所选助手，能直接作为草稿保存；不动流程", async () => {
     replies = [reply()];
     const r = await generate();
     assert.ok(r.ok, JSON.stringify(r));

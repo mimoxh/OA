@@ -4,7 +4,7 @@
  */
 import { ExpressionError, checkExpression, parseExpression, parseTemplate, type CheckIssue, type ExpressionScope, type RefResult } from "./expression";
 import { ANY, BOOLEAN, NUMBER, STRING, arrayOf, isAssignable, nullable, objectOf, typeName, typeOfDecl, type ValueType } from "./expression/value-type";
-import { REJECTED_HANDLE, canReject } from "./exits";
+import { REJECTED_HANDLE, canReject, isStatusPattern, isSuccessStatus } from "./exits";
 import { analyzeGraph, type GraphAnalysis, type GraphEdge } from "./graph";
 import { MAX_EDGES, MAX_ISSUES, MAX_LOOP_DEPTH, MAX_NODES, MAX_WHILE_ITERATIONS } from "./limits";
 import { ELSE_HANDLE, parseDefinition } from "./schema";
@@ -102,7 +102,7 @@ function buildModel(definition: WorkflowDefinition, actions: ActionCatalog | und
               ? !handle || !handlesOf(source, actions)!.includes(handle)
                 ? "连线没有对应的条件分支"
                 : null
-              : !handle || (handle === REJECTED_HANDLE && handlesOf(source, actions))
+              : !handle || handlesOf(source, actions)?.includes(handle)
                 ? null
                 : handle === REJECTED_HANDLE
                   ? "只有人工审批、OA 写动作与 Skill 有「未通过」出口"
@@ -137,12 +137,13 @@ function analyzeLayer(id: string | null, { nodes, edges }: { nodes: WorkflowNode
   });
 }
 
-/** 图分析里给「通过」出口的名称：定义中这条连线不带 sourceHandle */
+/** 图分析里给「通过」「成功」出口的名称：定义中这条连线不带 sourceHandle */
 const PASSED = "";
 
 /** 只会走通其中一个的出口；走通全部出边的节点为 null */
 function handlesOf(node: WorkflowNode, actions: ActionCatalog | undefined): string[] | null {
   if (node.type === "condition") return [...node.config.branches.map((b) => b.id), ELSE_HANDLE];
+  if (node.type === "http" && node.config.statusBranches) return [PASSED, ...node.config.statusBranches.map((b) => b.id), ELSE_HANDLE];
   if (!canReject(node.type) || (node.type === "action" && actions?.get(node.config.actionKey)?.effect === "read")) return null;
   return [PASSED, REJECTED_HANDLE];
 }
@@ -326,6 +327,21 @@ function checkFields(model: Model, node: WorkflowNode, report: Report): void {
     list.forEach((a, i) => expression(`config.args.${i}.value`, a.value, typeOf(a.key)));
   };
 
+  const checkStatusBranches = ({ config: { statusBranches = [], simulation } }: NodeOf<"http">) => {
+    uniqueKeys("config.statusBranches", statusBranches.map((b) => ({ id: b.id })));
+    const seen = new Set<string>();
+    statusBranches.forEach(({ status }, i) => {
+      if (!status) return;
+      const at = { nodeId: node.id, field: `config.statusBranches.${i}.status` };
+      if (!isStatusPattern(status)) report("invalid_schema", "请填写 400–599 的状态码，或 4xx、5xx", at);
+      else if (seen.has(status)) report("duplicate_key", `状态码「${status}」重复`, at);
+      seen.add(status);
+    });
+    if (simulation?.status && !isSuccessStatus(simulation.status) && !isStatusPattern(String(simulation.status))) {
+      report("invalid_schema", "模拟状态码须为 200–299 或 400–599", { nodeId: node.id, field: "config.simulation.status" });
+    }
+  };
+
   switch (node.type) {
     case "start":
       return uniqueKeys("config.fields", node.config.fields);
@@ -355,7 +371,8 @@ function checkFields(model: Model, node: WorkflowNode, report: Report): void {
     case "http":
       template("config.url", node.config.url);
       node.config.headers.forEach((h, i) => template(`config.headers.${i}.value`, h.value));
-      return template("config.body", node.config.body);
+      template("config.body", node.config.body);
+      return checkStatusBranches(node);
     case "approval":
       template("config.title", node.config.title);
       return args(node.config.args);
@@ -403,6 +420,7 @@ function checkNodeComplete(model: Model, node: WorkflowNode, stage: "A" | "B", r
 
   if (stage === "A" && !STAGE_A_TYPES.has(node.type)) report("node_not_available", "当前版本还不能运行这类节点", at("type"));
   const parent = model.parentOf(node);
+  const wiredHandles = () => new Set(model.layers.get(parent?.id ?? null)!.edges.filter((e) => e.source === node.id).map((e) => e.handle));
 
   switch (node.type) {
     case "start":
@@ -419,7 +437,7 @@ function checkNodeComplete(model: Model, node: WorkflowNode, stage: "A" | "B", r
     case "condition": {
       if (!node.config.branches.length) report("required", "请至少添加一个分支", at("config.branches"));
       requiredList("config.branches", node.config.branches, "when", (b) => b.when, "分支条件");
-      const wired = new Set(model.layers.get(parent?.id ?? null)!.edges.filter((e) => e.source === node.id).map((e) => e.handle));
+      const wired = wiredHandles();
       node.config.branches.forEach((b, i) => {
         if (!wired.has(b.id)) report("branch_unconnected", `分支「${b.label || b.id}」没有连线`, at(`config.branches.${i}`));
       });
@@ -454,7 +472,19 @@ function checkNodeComplete(model: Model, node: WorkflowNode, stage: "A" | "B", r
     }
     case "http":
       if (!node.config.connectionId?.trim()) report("required", "请选择 HTTP 连接", at("config.connectionId"));
-      return required("config.url", node.config.url, "请求路径");
+      required("config.url", node.config.url, "请求路径");
+      if (node.config.simulation?.status === 0) report("required", "请填写模拟状态码", at("config.simulation.status"));
+      if (node.config.statusBranches) {
+        const wired = wiredHandles();
+        node.config.statusBranches.forEach((b, i) => {
+          required(`config.statusBranches.${i}.status`, b.status, "状态码");
+          if (!wired.has(b.id)) report("branch_unconnected", `状态码「${b.status || b.id}」没有连线`, at(`config.statusBranches.${i}`));
+        });
+        // 与条件节点一样，循环体里不连线表示这一轮到此为止
+        if (!parent && !wired.has(PASSED)) report("branch_unconnected", "「成功」没有连线", at("config.statusBranches"));
+        if (!parent && !wired.has(ELSE_HANDLE)) report("branch_unconnected", "「其他」没有连线", at("config.statusBranches"));
+      }
+      return;
     case "mcp":
       required("config.serverId", node.config.serverId, "MCP Server");
       required("config.toolName", node.config.toolName, "工具");

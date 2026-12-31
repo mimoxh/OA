@@ -26,7 +26,7 @@ export async function loadEditorOptions(client: DbClient, userId: string): Promi
     actions: workflowActionOptions(),
     connections: connections.map((c) => ({ id: c.id, name: c.name, baseUrl: c.baseUrl, methods: methodsOf(c) })),
     tools: tools.map((t) => ({ serverId: t.serverId, serverName: t.server.name, name: t.name, effect: t.effect === "READ" ? "READ" : "WRITE", params: paramsOf(t.inputSchemaJson) })),
-    skills: resolved.flatMap(({ id, description, skill }) => ("problem" in skill ? [] : [{ id, name: skill.name, description, kind: skill.content.kind, params: skill.content.params }])),
+    skills: resolved.flatMap(({ id, description, skill }) => ("problem" in skill ? [] : [{ id, name: skill.name, revision: skill.revision, description, kind: skill.content.kind, params: skill.content.params }])),
     approvalFlows: flows.map((f) => ({ key: f.key, name: f.name, fields: parseFormSchema(f.formSchema).map(({ name, label, type, required, options }) => ({ name, label, type, required: !!required, ...(options ? { options } : {}) })) })),
   };
 }

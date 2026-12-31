@@ -2,7 +2,8 @@
  * 声明式 Skill：把提示词、HTTP 请求、MCP 工具或 OA 动作配好参数，供多个流程复用（不依赖 next/*）。管理入口都要求 workflow:manage。
  *
  * - 内容只有声明式配置，出现脚本字段一律拒绝。保存时换算成对应的节点（toNode），用流程自己的规则检查，运行时也交给那个节点执行。
- * - 每次修改都新建一条修订，旧修订不再变化。流程送审时固定当时最新的修订（server/publish.ts），之后的修改只提示可升级。
+ * - 每次修改都新建一条修订，旧修订不再变化。流程送审时固定修订（server/publish.ts），草稿没有 pin 时固定当时最新的；
+ *   之后的修改只提示可升级，一键升级（upgradeSkillInDrafts）只改草稿，已发布的要重新送审。
  * - 被草稿或任一版本引用的只能停用，不能删除；停用后使用它的流程步骤会失败。
  */
 import "server-only";
@@ -13,9 +14,10 @@ import { ExpressionError, parseExpression, parseTemplate } from "../core/express
 import type { Expr } from "../core/expression/ast";
 import { MAX_NODE_PAYLOAD_BYTES } from "../core/limits";
 import { SCHEMA_VERSION, fieldKey, parseDefinitionJson, typeDecl, utf8Bytes } from "../core/schema";
-import type { WorkflowNode } from "../core/types";
+import type { WorkflowDefinition, WorkflowNode } from "../core/types";
 import { validateDefinition } from "../core/validate";
-import { assertWorkflowPermission } from "../server/access";
+import { pinSkill, pinnedRevision, skillNodesOf, skillPinProblem } from "../editor/skill-pin";
+import { WorkflowAccessError, assertWorkflowAccess, assertWorkflowPermission, canOnWorkflow, workflowScopeWhere } from "../server/access";
 import { listWorkflowAgents } from "../server/nodes/ai";
 import { httpNode } from "../server/nodes/http";
 import { workflowActionCatalog, workflowActionOptions } from "../server/nodes/oa-read";
@@ -28,11 +30,13 @@ import {
   type SkillContent,
   type SkillHistory,
   type SkillOptions,
-  type SkillParam,
+  type SkillUpgradeResult,
   type SkillUsage,
   type WorkflowSkillInput,
   type WorkflowSkillView,
 } from "./skills-shared";
+
+export { checkSkillArgs } from "./skills-shared";
 
 type RootClient = typeof db;
 
@@ -194,14 +198,6 @@ export function toCallNode(c: SkillContent): SkillCallNode {
     case "action":
       return { ...node, config: { ...node.config, args: node.config.args.map((a) => ({ ...a, value: expression(a.value) })) } };
   }
-}
-
-/** 调用时给的参数名与声明对不上时返回说明 */
-export function checkSkillArgs(params: readonly SkillParam[], given: readonly string[]): string | null {
-  const lacking = params.filter((p) => p.required && !given.includes(p.key)).map((p) => p.key);
-  if (lacking.length) return `缺少参数 ${lacking.join("、")}`;
-  const extra = given.filter((k) => !params.some((p) => p.key === k));
-  return extra.length ? `没有参数 ${extra.join("、")}` : null;
 }
 
 /** 按流程的规则检查内容（开始节点的输入就是 Skill 的参数），再检查绑定的能力此刻可用 */
@@ -382,6 +378,69 @@ export function deleteWorkflowSkill(client: RootClient, userId: string, skillId:
     if (used) throw invalid(`「${name}」正被 ${used} 个流程的草稿或版本使用，不能删除，可以停用`);
     return tx.workflowSkill.delete({ where: { id: skillId }, select: { id: true, name: true } });
   });
+}
+
+// ───────────── 升级草稿 ─────────────
+
+/** 用到的参数在两个修订里类型不同时返回说明 */
+function changedParam(definition: WorkflowDefinition, skillId: string, contents: ReadonlyMap<number, SkillContent | null>, latest: SkillContent): string | null {
+  const typeOf = (c: SkillContent | null | undefined, key: string) => JSON.stringify(c?.params.find((p) => p.key === key)?.type);
+  for (const { config } of skillNodesOf(definition, skillId)) {
+    const from = contents.get(pinnedRevision(config) ?? 0);
+    const changed = from && config.args.find((a) => typeOf(from, a.key) !== typeOf(latest, a.key));
+    if (changed) return `参数 ${changed.key} 的类型变了`;
+  }
+  return null;
+}
+
+/**
+ * 把操作人能编辑的草稿里的这个 Skill 固定到最新修订。逐个草稿单独提交，按读取时的 draftRevision 加乐观锁，一个冲突不影响其他。
+ * 没有编辑权、已归档的草稿跳过，不出现在结果里。只改草稿：已发布的版本不动，也不代为送审。
+ */
+export async function upgradeSkillInDrafts(client: RootClient, userId: string, skillId: string): Promise<SkillUpgradeResult> {
+  const actor = await assertWorkflowPermission(client, userId, "workflow:edit");
+  const latest = await resolveSkillRevision(client, skillId);
+  if ("problem" in latest) throw invalid(latest.problem);
+  const { revision, content, name: skillName } = latest;
+  const revisions = await client.workflowSkillRevision.findMany({ where: { skillId } });
+  const contents = new Map(revisions.map((r) => [r.revision, contentOf(content.kind, r)]));
+  const drafts = await client.workflow.findMany({
+    where: { AND: [workflowScopeWhere(actor, "content"), { archivedAt: null, draftJson: { contains: skillId } }] },
+    orderBy: [{ name: "asc" }, { id: "asc" }],
+    select: { id: true, name: true, draftJson: true, draftRevision: true, ownerId: true, members: { where: { userId: actor.id }, select: { userId: true, role: true } } },
+  });
+
+  const result: SkillUpgradeResult = { latest: revision, updated: [], conflict: [], incompatible: [] };
+  for (const w of drafts) {
+    if (!canOnWorkflow(actor, w, "edit")) continue;
+    const item = { workflowId: w.id, name: w.name };
+    const parsed = parseDefinitionJson(w.draftJson);
+    if (!parsed.ok) {
+      result.incompatible.push({ ...item, reason: "草稿的内容无法识别" });
+      continue;
+    }
+    if (skillNodesOf(parsed.definition, skillId).every((n) => pinnedRevision(n.config) === revision)) continue;
+    const reason = skillPinProblem(parsed.definition, skillId, content.params) ?? changedParam(parsed.definition, skillId, contents, content);
+    if (reason) {
+      result.incompatible.push({ ...item, reason });
+      continue;
+    }
+    const saved = await client.$transaction(async (tx) => {
+      // 权限可能在读取之后变了，写之前按现值再查一次
+      await assertWorkflowAccess(tx, userId, w.id, "edit");
+      const { count } = await tx.workflow.updateMany({
+        where: { id: w.id, archivedAt: null, draftRevision: w.draftRevision },
+        data: { draftJson: JSON.stringify(pinSkill(parsed.definition, skillId, revision)), draftRevision: w.draftRevision + 1 },
+      });
+      if (count) await audit(tx, { entityType: "workflow", entityId: w.id, action: "update", detail: `${w.name}：草稿的 Skill「${skillName}」升级到 r${revision}`, userId });
+      return count > 0;
+    }).catch((e: unknown) => {
+      if (e instanceof WorkflowAccessError) return null;
+      throw e;
+    });
+    if (saved !== null) result[saved ? "updated" : "conflict"].push(item);
+  }
+  return result;
 }
 
 // ───────────── 流程使用 ─────────────

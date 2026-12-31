@@ -1,4 +1,4 @@
-import { workflowHref } from "@/lib/workflow/href";
+import { workflowHref, workflowRunsHref } from "@/lib/workflow/href";
 
 /**
  * 手机端「返回」= 退到上一级页面（不是浏览器历史后退）。所有返回入口（Android 返回键、顶栏返回、页面内返回）共用这里的层级表。
@@ -64,9 +64,9 @@ export function parentRoutes(href: string): string[] | null {
     return [qs ? `${path}?${qs}` : path];
   }
   for (const [re, parents] of SPECIAL) if (re.test(path)) return parents;
-  // 中间的 /runs 没有页面
+  // 从运行记录列表进来的，退回列表
   const run = /^\/workflows\/([^/]+)\/runs\/[^/]+$/.exec(path);
-  if (run) return [workflowHref(run[1]), workflowHref()];
+  if (run) return [workflowHref(run[1]), workflowRunsHref(run[1]), workflowHref()];
   if (MODULE_ROOTS.includes(path)) return ["/work"];
   const segs = path.split("/").filter(Boolean);
   if (segs.length === 2 && MODULE_ROOTS.includes(`/${segs[0]}`)) return ["/work", `/${segs[0]}`];

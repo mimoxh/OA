@@ -3,17 +3,21 @@
  *
  * - 能否使用助手按运行身份判断；Hermes 助手自带的工具不受流程管控，首期不能用。
  * - 不给模型提供任何工具：读写数据都由流程里的动作节点完成。
+ * - 每次调用都经 callModel（../usage.ts），记一行用量。
  * - 指定字段时逐项校验返回的 JSON，不合格就带着错误让模型修正一次，仍不合格则失败。
  */
-import { streamChatCompletion, type AiChatMessage, type AiEndpointConfig, type AiUsage, type ChatRequest } from "@/lib/ai/client";
+import type { AiChatMessage, AiUsage } from "@/lib/ai/client";
+import { maxTokensProblem } from "@/lib/ai/model-limits";
 import { agentEndpoint, effectiveModel } from "@/lib/ai/runtime";
 import { parseStringArray } from "@/lib/ai/shared";
 import { isAgentVisibleTo, loadAiViewer, visibleAiAgentWhere } from "@/lib/ai/visibility";
 import type { DbClient } from "@/lib/db";
 import type { AgentOption } from "../../definitions-shared";
+import { DEFAULT_AI_TIMEOUT_SEC } from "../../core/limits";
 import { parseTemplate, renderTemplate, type ExpressionContext } from "../../core/expression";
 import type { TypeDecl } from "../../core/types";
 import type { NodeAdapters, RootClient } from "../engine";
+import { callModel, type AiCallPurpose } from "../usage";
 import { NodeError, conformFields, done, isRecord, type FieldDecl } from "./value";
 
 /** 输出里存放调用信息的键。字段名不允许以 $ 开头，因此不会与用户的字段冲突，表达式也引用不到 */
@@ -26,34 +30,45 @@ type Input = { agentId: string; modelId?: string; system?: string; prompt: strin
 export const aiNode: NodeAdapters["ai"] = {
   effect: () => "read",
   requires: () => ["ai:use"],
-  validate: (node) => (node.config.agentId ? null : "请选择助手"),
+  validate: ({ config }) => (config.agentId ? limitProblem(config.modelId, config.maxTokens) : "请选择助手"),
   resolveInput({ config }, scope): Input {
     const system = render(config.system ?? "", scope);
     return { agentId: config.agentId!, ...(config.modelId ? { modelId: config.modelId } : {}), ...(system ? { system } : {}), prompt: render(config.prompt, scope) };
   },
   async execute(x) {
     const input = x.input as Input;
-    const { output } = x.node.config;
+    const { output, maxTokens, temperature, timeoutSec = DEFAULT_AI_TIMEOUT_SEC } = x.node.config;
     if (!input.prompt) throw new NodeError("node_failed", "提示词为空");
     const agent = await loadAgent(x.client, input.agentId, x.identity.userId);
     const model = pickModel(agent, input.modelId);
+    // 没指定模型时，要到这里才知道助手用的是哪个
+    const problem = limitProblem(model, maxTokens);
+    if (problem) throw new NodeError("node_failed", problem);
     const endpoint = agentEndpoint(agent);
+    const owner = { workflowId: x.run.workflowId, runId: x.run.id, nodeRunId: x.nodeRunId, userId: x.identity.userId, providerId: agent.providerId };
 
     const system = [agent.systemPrompt?.trim(), input.system, output.mode === "fields" ? formatInstructions(output.fields) : ""].filter(Boolean).join("\n\n");
     const messages: AiChatMessage[] = [...(system ? [{ role: "system" as const, content: system }] : []), { role: "user", content: input.prompt }];
     const usages: (AiUsage | undefined)[] = [];
-    const call = async () => {
+    const call = async (purpose: AiCallPurpose) => {
       await x.countAiCall();
-      return completeText(endpoint, { model, messages, temperature: agent.temperature, signal: x.signal }, (usage) => usages.push(usage));
+      const timeout = AbortSignal.timeout(timeoutSec * 1000);
+      try {
+        const { content, usage } = await callModel(x.client, { endpoint, request: { model, messages, temperature: temperature ?? agent.temperature, maxTokens }, purpose, owner, timeout, cancel: x.signal });
+        usages.push(usage);
+        return content;
+      } catch (e) {
+        throw e === timeout.reason ? new NodeError("node_failed", `模型在 ${timeoutSec} 秒内没有完成回复`) : e;
+      }
     };
     const finish = (result: Record<string, unknown>) => done({ ...result, [AI_META_KEY]: { agent: agent.botUser.name, model, calls: usages.length, usage: totalUsage(usages) } satisfies AiNodeMeta });
 
-    let content = await call();
+    let content = await call("node");
     if (output.mode === "text") return finish({ text: content });
     let parsed = parseFields(content, output.fields);
     if (parsed.problems.length) {
       messages.push({ role: "assistant", content }, { role: "user", content: `上面的输出不符合要求：${parsed.problems.join("；")}。请修正，只输出完整的 JSON 对象。` });
-      content = await call();
+      content = await call("repair");
       parsed = parseFields(content, output.fields);
     }
     if (parsed.problems.length) throw new NodeError("node_failed", `模型的输出不符合要求，修正一次后仍不合格：${parsed.problems.join("；")}`);
@@ -63,16 +78,7 @@ export const aiNode: NodeAdapters["ai"] = {
 
 const render = (source: string, scope: ExpressionContext) => renderTemplate(parseTemplate(source), scope).trim();
 
-/** 一次完整的回复；被拦截、截断或为空都算失败 */
-export async function completeText(endpoint: AiEndpointConfig, request: ChatRequest, onUsage?: (usage: AiUsage | undefined) => void): Promise<string> {
-  const r = await streamChatCompletion(endpoint, request);
-  onUsage?.(r.usage);
-  if (r.finishReason === "content_filter") throw new NodeError("node_failed", "内容被模型服务拦截");
-  if (r.finishReason === "length") throw new NodeError("node_failed", "模型的回复超过长度上限，被截断");
-  const content = r.content.trim();
-  if (!content) throw new NodeError("node_failed", "模型没有返回内容");
-  return content;
-}
+const limitProblem = (model: string | undefined, maxTokens: number | undefined) => (model && maxTokens !== undefined ? maxTokensProblem(model, maxTokens) : null);
 
 /** userId 能用且 AI 节点支持的助手；画布的「AI 生成」与运行共用 */
 export async function loadAgent(client: RootClient, agentId: string, userId: string) {

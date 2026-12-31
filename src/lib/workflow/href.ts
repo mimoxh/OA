@@ -3,3 +3,6 @@ export function workflowHref(workflowId?: string, runId?: string): string {
   if (!workflowId) return "/workflows";
   return `/workflows/${workflowId}${runId ? `/runs/${runId}` : ""}`;
 }
+
+/** 某个流程的运行记录列表 */
+export const workflowRunsHref = (workflowId: string) => `${workflowHref(workflowId)}/runs`;

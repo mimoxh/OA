@@ -21,13 +21,21 @@ export type SkillField = { key: string; label?: string; type: TypeDecl };
 /** 在配置里写作 inputs.<key>；选填的没填时为 null */
 export type SkillParam = SkillField & { required: boolean };
 
+/** 调用时给的参数名与声明对不上时返回说明 */
+export function checkSkillArgs(params: readonly SkillParam[], given: readonly string[]): string | null {
+  const lacking = params.filter((p) => p.required && !given.includes(p.key)).map((p) => p.key);
+  if (lacking.length) return `缺少参数 ${lacking.join("、")}`;
+  const extra = given.filter((k) => !params.some((p) => p.key === k));
+  return extra.length ? `没有参数 ${extra.join("、")}` : null;
+}
+
 type ConfigOf<T extends WorkflowNode["type"]> = Extract<WorkflowNode, { type: T }>["config"];
 export type SkillArg = { key: string; value: string };
 
 /** 与对应节点的配置相同，表达式里只能引用 inputs。提示词的输出字段单独存放 */
 export type SkillConfigs = {
   prompt: { agentId: string; modelId?: string; system?: string; prompt: string };
-  http: Omit<ConfigOf<"http">, "connectionId"> & { connectionId: string };
+  http: Omit<ConfigOf<"http">, "connectionId" | "statusBranches" | "simulation"> & { connectionId: string };
   mcp: ConfigOf<"mcp">;
   oa_action: ConfigOf<"action">;
 };
@@ -61,6 +69,17 @@ export type SkillUsage = {
 
 export type SkillRevisionItem = { revision: number; createdAt: Date; createdBy: string | null; content: SkillContent | null };
 export type SkillHistory = { latest: number; revisions: SkillRevisionItem[]; usage: SkillUsage[] };
+
+export type UpgradedDraft = { workflowId: string; name: string };
+/** 一键升级的结果，只含操作人能编辑、需要升级的草稿 */
+export type SkillUpgradeResult = {
+  latest: number;
+  updated: UpgradedDraft[];
+  /** 读取之后草稿又被别人保存过，没有改动 */
+  conflict: UpgradedDraft[];
+  /** 参数与最新修订对不上，没有改动 */
+  incompatible: (UpgradedDraft & { reason: string })[];
+};
 
 /** 表单的可选项，只含已启用的 */
 export type SkillOptions = {

@@ -9,6 +9,8 @@ export const MAX_NODE_PAYLOAD_BYTES = 64 * 1024;
 /** 遍历循环最多处理的项数 */
 export const MAX_FOREACH_ITEMS = 100;
 export const MAX_WHILE_ITERATIONS = 20;
+/** 一个 HTTP 节点的状态码分支数，不含「成功」与「其他」 */
+export const MAX_STATUS_BRANCHES = 20;
 /** 循环套循环的层数 */
 export const MAX_LOOP_DEPTH = 2;
 /** 单次运行的节点执行次数，循环内每轮分别计数 */
@@ -16,6 +18,9 @@ export const MAX_NODE_EXECUTIONS = 500;
 /** 单次运行的活动时间，不含等待审批等挂起时间 */
 export const MAX_ACTIVE_MS = 30 * 60_000;
 export const MAX_AI_CALLS = 30;
+/** AI 节点每次调用模型的时限（秒）：没设置时的值，以及能设置的最大值 */
+export const DEFAULT_AI_TIMEOUT_SEC = 180;
+export const MAX_AI_TIMEOUT_SEC = MAX_ACTIVE_MS / 1000;
 
 export const MAX_EXPRESSION_LENGTH = 2000;
 /** 括号、一元运算、三元、函数参数与下标的嵌套层数 */

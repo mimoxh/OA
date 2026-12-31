@@ -15,20 +15,20 @@ import { db } from "@/lib/db";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { pageNum, str } from "@/lib/search-params";
 import { WORKFLOW_ROLE_LABELS, WORKFLOW_RUN_STATUS, WORKFLOW_STATUS, type WorkflowListItem, type WorkflowStatus } from "@/lib/workflow/definitions-shared";
-import { workflowHref } from "@/lib/workflow/href";
+import { workflowHref, workflowRunsHref } from "@/lib/workflow/href";
 import { listWorkflows } from "@/lib/workflow/server/definitions";
 
 const STATUS_ORDER = ["enabled", "disabled", "draft", "archived"] as const satisfies readonly WorkflowStatus[];
 
-function LastRun({ run }: { run: WorkflowListItem["lastRun"] }) {
+function LastRun({ workflowId, run }: { workflowId: string; run: WorkflowListItem["lastRun"] }) {
   if (!run) return <span className="whitespace-nowrap text-ink-3">还没有运行</span>;
   return (
-    <span className="inline-flex items-center gap-2 whitespace-nowrap">
+    <Link href={workflowRunsHref(workflowId)} title="查看运行记录" className="inline-flex items-center gap-2 whitespace-nowrap hover:underline">
       <StatusBadge map={WORKFLOW_RUN_STATUS} value={run.status} />
       <span className="font-mono text-[12.5px] tabular-nums text-ink-3" title={formatDateTime(run.at)}>
         {formatRelative(run.at)}
       </span>
-    </span>
+    </Link>
   );
 }
 
@@ -93,7 +93,7 @@ export default async function WorkflowsPage({ searchParams }: PageProps<"/workfl
                       <MobileField label="版本">
                         <span className="font-mono tabular-nums">{versionText(w)}</span>
                       </MobileField>
-                      <LastRun run={w.lastRun} />
+                      <LastRun workflowId={w.id} run={w.lastRun} />
                     </>
                   }
                 >
@@ -144,7 +144,7 @@ export default async function WorkflowsPage({ searchParams }: PageProps<"/workfl
                     </TD>
                     <TD className="whitespace-nowrap">{roleText(w)}</TD>
                     <TD>
-                      <LastRun run={w.lastRun} />
+                      <LastRun workflowId={w.id} run={w.lastRun} />
                     </TD>
                     <TD className="whitespace-nowrap font-mono text-[12.5px] tabular-nums text-ink-3">{formatDateTime(w.updatedAt)}</TD>
                     <TD>

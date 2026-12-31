@@ -9,7 +9,7 @@ import { createWorkflowConnection, deleteWorkflowConnection, setWorkflowConnecti
 import type { WorkflowConnectionInput } from "@/lib/workflow/connect/connections-shared";
 import { createWorkflowMcpServer, deleteWorkflowMcpServer, setWorkflowMcpServerEnabled, setWorkflowMcpTool, testWorkflowMcpServer, updateWorkflowMcpServer } from "@/lib/workflow/connect/mcp-servers";
 import type { McpEffect, WorkflowMcpServerInput } from "@/lib/workflow/connect/mcp-shared";
-import { createWorkflowSkill, deleteWorkflowSkill, getWorkflowSkillHistory, setWorkflowSkillEnabled, updateWorkflowSkill } from "@/lib/workflow/connect/skills";
+import { createWorkflowSkill, deleteWorkflowSkill, getWorkflowSkillHistory, setWorkflowSkillEnabled, updateWorkflowSkill, upgradeSkillInDrafts } from "@/lib/workflow/connect/skills";
 import type { WorkflowSkillInput } from "@/lib/workflow/connect/skills-shared";
 
 /** 表单内容由 connections.ts、mcp-servers.ts 与 skills.ts 校验，那里也会按数据库现值再查一次 workflow:manage */
@@ -100,6 +100,15 @@ export async function updateWorkflowSkillAction(skillId: string, input: Workflow
   return runAction("workflow:manage", async (user) => {
     await updateWorkflowSkill(db, user.id, parseInput(id, skillId), input, parseInput(z.int().min(0), baseRevision));
     revalidate();
+  });
+}
+
+/** 只改本人能编辑的草稿；另需 workflow:edit，由 upgradeSkillInDrafts 检查 */
+export async function upgradeSkillInDraftsAction(skillId: string) {
+  return runAction("workflow:manage", async (user) => {
+    const result = await upgradeSkillInDrafts(db, user.id, parseInput(id, skillId));
+    revalidate();
+    return result;
   });
 }
 

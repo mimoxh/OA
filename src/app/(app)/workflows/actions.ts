@@ -17,6 +17,7 @@ import {
   setWorkflowMember,
 } from "@/lib/workflow/server/definitions";
 import { listWorkflowVersions, previewWorkflowPublish, rollbackWorkflowVersion, submitWorkflowVersion } from "@/lib/workflow/server/publish";
+import { parseRunFilter } from "@/lib/workflow/run-filter";
 import { rerunWorkflow, resolveUnknownNode } from "@/lib/workflow/server/rerun";
 import { listRunAudits } from "@/lib/workflow/server/run-audits";
 import { cancelWorkflowRun } from "@/lib/workflow/server/runner";
@@ -210,8 +211,13 @@ export async function listWorkflowRunAuditsAction(input: z.input<typeof auditsSc
   });
 }
 
-export async function listWorkflowRunsAction(workflowId: string) {
-  return runAction("workflow:view", async (user) => listWorkflowRuns(db, user.id, parseInput(id, workflowId)));
+const filterText = z.string().max(100).optional();
+const runsSchema = z.object({ workflowId: id, filter: z.object({ status: filterText, trigger: filterText, by: filterText, from: filterText, to: filterText }).optional(), cursor: z.string().max(200).nullish() });
+export async function listWorkflowRunsAction(input: z.input<typeof runsSchema>) {
+  return runAction("workflow:view", async (user) => {
+    const { workflowId, filter = {}, cursor = null } = parseInput(runsSchema, input);
+    return listWorkflowRuns(db, user.id, workflowId, parseRunFilter(filter), cursor);
+  });
 }
 
 export async function loadWorkflowRunAction(runId: string) {
