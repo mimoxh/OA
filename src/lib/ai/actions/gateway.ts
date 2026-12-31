@@ -8,7 +8,7 @@
  * - 无人值守（定时巡检 source = schedule）：任何写动作（含 L1 与已开启信任策略的 L2）一律只生成待拍板卡片，绝不静默写库；
  * - 工作流（source = workflow）：定时 / 事件触发的运行自动执行目录里标了 unattendedL1 的 L1（回执卡 + 10 分钟撤销），
  *   受频控与熔断约束（见 ./unattended）；超限、熔断、运行信息不全以及 L2 / L3 都退回待拍板。信任策略在工作流中（含手动运行）不生效。
- * 回执与待确认卡经 ReceiptSink 送出（见 ./receipt-sink）：聊天里发卡片，工作流里进收件箱。
+ * 回执与待确认卡经 ReceiptSink 送出（见 ./receipt-sink）：聊天里发卡片，工作流里进收件箱，REST API 的列在 AI 协作中心。
  * prepare 以提问人身份校验实时权限 / 数据范围 / 应用启停并判级；确认（或 L1 直执）时以确认人当前身份再次校验后执行。
  */
 import type { AiActionDraft } from "@/generated/prisma/client";
@@ -62,27 +62,33 @@ export async function runActionCall(ctx: ActionContext, name: AiActionName, rawA
     const r = await def.override(ctx, input);
     if (r !== null) return r;
   }
-  // 工作流恢复或重试时可能带着同一次节点执行再来一次：返回原来的结果，不重新执行
-  const prior = await draftOfNodeRun(ctx);
+  // 工作流恢复或重试时可能带着同一次节点执行再来一次，接口调用方也可能用同一个幂等键重试：返回原来的结果，不重新执行
+  const prior = await priorDraft(ctx);
   if (prior) return replay(ctx, def, prior);
   try {
     return await callWrite(ctx, def, input);
   } catch (e) {
-    // 同一次节点执行的并发调用：后到的被唯一约束挡下
-    const twin = await draftOfNodeRun(ctx);
+    // 同一次节点执行或同一个幂等键的并发调用：后到的被唯一约束挡下
+    const twin = await priorDraft(ctx);
     if (twin) return replay(ctx, def, twin);
     throw e;
   }
 }
 
+/** 这次调用之前已经产生的草稿 */
+const priorDraft = (ctx: ActionContext) => (ctx.idempotency ? ctx.client.aiActionDraft.findUnique({ where: { id: ctx.idempotency.draftId } }) : draftOfNodeRun(ctx));
+
 function replay(ctx: ActionContext, def: WriteActionDef, draft: AiActionDraft) {
+  if (ctx.idempotency && (draft.userId !== ctx.user.id || parse<{ requestHash?: string }>(draft.diffJson)?.requestHash !== ctx.idempotency.requestHash)) {
+    throw new ToolDenied("这个 Idempotency-Key 已经用在另一个内容不同的请求上，请换一个", { code: "idempotency_mismatch" });
+  }
   if (draft.userId !== ctx.user.id || draft.actionName !== def.name) throw new ToolDenied("这个工作流节点已经执行过另一个动作，不能再执行");
   const res = parse<ActionResult>(draft.result);
   const common = { risk: draft.riskLevel, draftId: draft.id, title: res?.title ?? parse<{ title?: string }>(draft.diffJson)?.title ?? label(def.name), replayed: true };
   if (draft.status === "PENDING" || draft.status === "FAILED") return { status: "pending_confirmation", ...common, note: "这个节点已经生成过待拍板卡片，没有重复生成。" };
   if (draft.status === "CANCELLED") return { status: "cancelled", ...common, note: "这个节点生成的待拍板卡片已被取消，没有重新执行。" };
   // 协同写入先占位后执行：占位还在而没有结果，说明正在执行或中途中断
-  if (!res) throw new ToolDenied("这个动作正在执行，或上次执行中断、结果不明。为避免重复写入没有重新执行，请人工核对");
+  if (!res) throw new ToolDenied("这个动作正在执行，或上次执行中断、结果不明。为避免重复写入没有重新执行，请人工核对", { code: "in_progress" });
   return {
     status: draft.status === "UNDONE" ? "undone" : "executed",
     ...common,
@@ -168,6 +174,7 @@ async function noteFailure(client: typeof Db, auto: AutoRun, name: string) {
 
 function draftData(ctx: ActionContext, sink: ReceiptSink, def: WriteActionDef, plan: ActionPlan, risk: "L1" | "L2" | "L3", mode: ActionMode = RISK_MODE[risk], notice: string | null = null) {
   return {
+    ...(ctx.idempotency ? { id: ctx.idempotency.draftId } : {}),
     kind: def.name,
     actionName: def.name,
     riskLevel: risk,
@@ -176,7 +183,7 @@ function draftData(ctx: ActionContext, sink: ReceiptSink, def: WriteActionDef, p
     agentId: ctx.agentId ?? null,
     reminderId: ctx.proactiveRun?.taskId ?? null,
     payload: JSON.stringify(plan.payload ?? {}),
-    diffJson: JSON.stringify({ ...plan.preview, ...(notice ? { notice } : {}) }),
+    diffJson: JSON.stringify({ ...plan.preview, ...(notice ? { notice } : {}), ...(ctx.idempotency ? { requestHash: ctx.idempotency.requestHash } : {}) }),
     workflowNodeRunId: (ctx.source === "workflow" && ctx.workflowRun?.nodeRunId) || null,
     contextEntityType: plan.context?.entityType ?? null,
     contextEntityId: plan.context?.entityId ?? null,

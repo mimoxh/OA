@@ -112,5 +112,5 @@ export function parseActionInput(def: ActionDef, raw: Record<string, unknown>): 
   const r = def.schema.safeParse(normalizeArgs(def.name, raw));
   if (r.success) return r.data;
   const issues = r.error.issues.slice(0, 5).map((i) => `${i.path.join(".") || "参数"}：${i.message}`);
-  throw new ToolDenied(`参数不合法：${issues.join("；")}`);
+  throw new ToolDenied(`参数不合法：${issues.join("；")}`, { code: "invalid_input" });
 }

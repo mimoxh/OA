@@ -141,6 +141,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 - MCP 返回的内容不能进入 AI 的系统提示词（`core/untrusted.ts`），开启了状态码分支的 HTTP 节点的响应内容同样不能。新增会转手外部内容的节点时，要在这里标出来。
 - 给模型或外部接口用的工作流工具都走 `server/tools/`，不要在入口里另写权限、遮蔽或加锁。摘要只取编号、类型、名称与连线，`JSON.stringify` 后不超过 12000 字符；新增节点类型时不要往摘要里加配置内容。`patchWorkflowDraft` 返回的 `restore` 含完整原草稿，只能留在服务端。
 - AI 助手操作工作流的动作在 `src/lib/ai/actions/domains/workflow.ts`：修改本人独占（没有其他成员）的草稿为 L1，可撤销；新建草稿与修改有其他成员的草稿为 L2；送审与正式运行为 L3。目录里 `workflow` 域的动作（`WORKFLOW_TOOL_ACTIONS`）不进动作节点、复合计划，不能标 `unattendedL1`，以工作流的身份调用时网关拒绝，由 `tests/workflow/ai-tools-gateway.test.ts` 检查。
+- REST API（`src/app/api/workflow/**`，画布「AI 生成」的 `generate` 除外）只认浏览器登录态，写请求校验同源。路由只拼参数，一律经同目录 `_lib/rest.ts` 的 `handle` 调用动作网关，来源记为 `api`；不发会话消息，待拍板与回执列在 `/studio`，免确认策略不生效。草稿修订号就是 ETag，修改草稿必须带 `If-Match`。`Idempotency-Key` 换算成 `AiActionDraft` 的主键，按人区分，与草稿保存得一样久；新建必须带，其余写接口可选，不带就不去重；被拒绝的请求不占用键。预期错误经 `ToolDenied.detail` 带错误码，状态码对照在 `rest.ts` 的 `STATUS`。`/api/workflow/hooks` 留给 Webhook 触发，不要在 `[id]` 下占用。
 - AI 节点有两种模式（`core/ai-mode.ts`）：没有 `mode` 时复用内置助手，`direct` 为直选模型服务，不需要 `ai:use`，也不带助手的提示词。能直选的是已启用的系统级服务与本人的个人服务，Hermes 除外；选项、保存、送审与运行都用 `server/model-providers.ts` 判断。草稿保留另一种模式填过的内容，送审时用 `currentModeOnly` 去掉。服务的地址与密钥不进选项、运行详情和错误。
 - 工作流里调用模型只走 `server/usage.ts` 的 `callModel`：成功、失败、超时与取消都在 `WorkflowAiUsage` 记一行，不记提示词与回答，服务没返回的用量为空。各模型的输出上限与是否接受 `temperature` 集中在 `src/lib/ai/model-limits.ts`。
 - 无人值守（定时、事件等）的运行失败时通知所有者（`server/failure-notify.ts`），同一流程同一错误类别 1 小时内合并为一条；身份失效与停用触发由 `identity.ts` 通知。通知里只写错误类别，不写节点的错误明细。

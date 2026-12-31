@@ -26,25 +26,33 @@ const definitions = () => import("@/lib/workflow/server/definitions");
 // ───────────── 权限与错误 ─────────────
 
 const guard = (perm: Permission) => (ctx: ActionContext) => {
-  if (!hasPermission(ctx.user.permissions, "ai:use")) throw new ToolDenied("当前用户没有「AI 助手」的使用权限");
-  requireAccess(ctx, "workflow:view", "workflow", "工作流");
-  requireAccess(ctx, perm, "workflow", "工作流", "操作");
+  try {
+    if (!hasPermission(ctx.user.permissions, "ai:use")) throw new ToolDenied("当前用户没有「AI 助手」的使用权限");
+    requireAccess(ctx, "workflow:view", "workflow", "工作流");
+    requireAccess(ctx, perm, "workflow", "工作流", "操作");
+  } catch (e) {
+    throw e instanceof ToolDenied ? new ToolDenied(e.message, { code: "forbidden" }) : e;
+  }
 };
 const can = (ctx: ActionContext, perm: Permission) => ctx.source !== "workflow" && hasPermission(ctx.user.permissions, "ai:use") && allowed(ctx, "workflow:view", "workflow") && allowed(ctx, perm, "workflow");
 const canWrite = (perm: Permission) => (ctx: ActionContext) => hasReceiptChannel(ctx) && can(ctx, perm);
 
 const ISSUES_MAX = 10;
 
-/** 服务的预期错误转成给模型和用户看的原因。withCode：给模型的带上错误码与逐条问题 */
+/** 服务的预期错误转成给模型和用户看的原因。withCode：给模型的带上错误码与逐条问题。REST API 用 detail 里的 */
 async function explained<T>(fn: () => Promise<T>, withCode: boolean): Promise<T> {
   try {
     return await fn();
   } catch (e) {
     const { WorkflowAccessError, WorkflowDefinitionError, redactText } = await tools();
     if (!(e instanceof WorkflowAccessError || e instanceof WorkflowDefinitionError)) throw e;
-    const issues = e instanceof WorkflowDefinitionError && withCode ? e.issues.slice(0, ISSUES_MAX) : [];
-    const more = issues.map((i) => `- ${[i.nodeId ?? i.edgeId, i.field].filter(Boolean).join(" ")}：${i.message}`);
-    throw new ToolDenied(redactText([withCode ? `${e.message}（${e.code}）` : e.message, ...more].join("\n")));
+    const issues = e instanceof WorkflowDefinitionError ? e.issues.slice(0, ISSUES_MAX) : [];
+    const more = (withCode ? issues : []).map((i) => `- ${[i.nodeId ?? i.edgeId, i.field].filter(Boolean).join(" ")}：${i.message}`);
+    throw new ToolDenied(redactText([withCode ? `${e.message}（${e.code}）` : e.message, ...more].join("\n")), {
+      code: e.code,
+      reason: redactText(e.message),
+      issues: issues.map(({ nodeId, edgeId, field, message }) => ({ nodeId, edgeId, field, message: redactText(message) })),
+    });
   }
 }
 
@@ -302,7 +310,7 @@ const patchDraft = defineWriteAction({
     };
   },
   async execute(ctx, { workflowId: id, name, baseRevision, ops, sole }: PatchPayload) {
-    if (sole && !(await isSoleOwner(ctx.client, ctx.user.id, id))) throw new ToolDenied("这个流程刚刚加入了其他成员，修改需要重新发起并由你确认");
+    if (sole && !(await isSoleOwner(ctx.client, ctx.user.id, id))) throw new ToolDenied("这个流程刚刚加入了其他成员，修改需要重新发起并由你确认", { code: "members_changed" });
     const { patchWorkflowDraft } = await tools();
     return explained(async () => {
       const { result, restore } = await patchWorkflowDraft(joinTransaction(ctx.client), ctx.user.id, id, { baseRevision, ops });
