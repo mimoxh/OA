@@ -16,6 +16,8 @@ export const MAX_NODE_EXECUTIONS = 500;
 /** 单次运行的活动时间，不含等待审批等挂起时间 */
 export const MAX_ACTIVE_MS = 30 * 60_000;
 export const MAX_AI_CALLS = 30;
+/** 人工审批最长等 30 天；不设则一直等 */
+export const MAX_APPROVAL_TIMEOUT_HOURS = 30 * 24;
 
 export const MAX_EXPRESSION_LENGTH = 2000;
 /** 括号、一元运算、三元、函数参数与下标的嵌套层数 */

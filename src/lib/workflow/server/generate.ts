@@ -53,7 +53,7 @@ const SYSTEM = `你把用户的需求设计成 OA 工作流的流程定义。只
 # 结构
 { "nodes": [...], "edges": [...] }
 - 节点：id、type、name、config；循环体里的节点另有 parentId（所在循环的 id）。id 只用字母、数字和下划线，以字母开头，不能重复。name 用简短的中文。不要输出坐标。
-- 连线：source、target；从条件节点连出时必须带 sourceHandle（分支 id 或 "else"）；从 approval、skill 与写动作的「未通过」出口连出时 sourceHandle 为 "rejected"，通过的出口不带。其他节点不带 sourceHandle。
+- 连线：source、target；从条件节点连出时必须带 sourceHandle（分支 id 或 "else"）；从 approval、skill 与写动作的「未通过」出口连出时 sourceHandle 为 "rejected"，onTimeout 为 "timeout" 的 approval 另有 "timeout" 出口，通过的出口不带。其他节点不带 sourceHandle。
 - 恰好一个 start，至少一个 end，都在顶层。每个节点都能从 start 走到，并能走到 end。连线不能成环，不能跨越循环边界。
 - 最多 ${MAX_NODES} 个节点、${MAX_EDGES} 条连线。
 
@@ -65,7 +65,7 @@ const SYSTEM = `你把用户的需求设计成 OA 工作流的流程定义。只
 - transform：{ "fields": [{ "key", "type", "value": 表达式 }] }
 - loop：{ "mode": "forEach", "items": 表达式, "result": 表达式 } 或 { "mode": "while", "continueWhen": 表达式, "maxIterations": 数字, "result": 表达式 }。体内可用 loops.<循环 id>.index 和 .item（while 为 .previous）；result 可引用体内节点。输出 results（数组），while 为 last
 - action：{ "actionKey", "args": [{ "key", "value": 表达式 }] }。OA 动作
-- approval：{ "flowKey", "title": 模板, "args": [{ "key", "value": 表达式 }] }。人工审批，输出 status、comment
+- approval：{ "flowKey", "title": 模板, "args": [{ "key", "value": 表达式 }], "timeoutHours"?: 1 到 720 的整数, "onTimeout"?: "timeout" | "reject" | "fail" }。人工审批，输出 status、comment。要限时才写后两项，须一起写：到期走「超时」出口、按驳回处理或失败
 - http：{ "connectionId", "method", "url": 以 / 开头的模板, "headers": [{ "key", "value": 模板 }], "body": 模板 }。输出 status、body
 - mcp：{ "serverId", "toolName", "args": [{ "key", "value": 表达式 }] }
 - skill：{ "skillId", "args": [{ "key", "value": 表达式 }] }

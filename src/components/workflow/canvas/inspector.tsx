@@ -6,7 +6,7 @@ import { Button, IconButton } from "@/components/ui/button";
 import { Checkbox, Label, Select } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { typeName, typeOfDecl } from "@/lib/workflow/core/expression/value-type";
-import { MAX_WHILE_ITERATIONS } from "@/lib/workflow/core/limits";
+import { MAX_APPROVAL_TIMEOUT_HOURS, MAX_WHILE_ITERATIONS } from "@/lib/workflow/core/limits";
 import type { WorkflowEdge, WorkflowNode, WorkflowNodeType } from "@/lib/workflow/core/types";
 import { nodeKind, nodeTitle } from "@/lib/workflow/editor/node-catalog";
 import { connect, connectProblem, nextSteps, placeProblem, removeElements, setParent, updateNode } from "@/lib/workflow/editor/operations";
@@ -16,6 +16,7 @@ import { SKILL_KIND_LABELS } from "@/lib/workflow/connect/skills-shared";
 import { NodeIcon } from "../node-icon";
 import { useDefinition, useEditor, useSelection } from "./context";
 import { ExpressionField, FieldErrors, FieldNode, ListField, SelectField, TextField, TypeSelect, freshName, useFieldErrors } from "./fields";
+import { FixedControl } from "./param-form/fixed-control";
 import { EXPRESSION_ONLY, ParamForm, TEXT_EXAMPLE, argsFor, paramItem, type ParamItem } from "./param-form/param-form";
 
 type NodeOf<T extends WorkflowNodeType> = Extract<WorkflowNode, { type: T }>;
@@ -571,15 +572,20 @@ function SkillConfig({ node, update }: { node: NodeOf<"skill">; update: Update }
   );
 }
 
+const TIMEOUT_HOURS = { kind: "number", integer: true, min: 1, max: MAX_APPROVAL_TIMEOUT_HOURS } as const;
+const DEFAULT_TIMEOUT_HOURS = 24;
+
 function ApprovalConfig({ node, update }: { node: NodeOf<"approval">; update: Update }) {
   const { approvalFlows } = useEditor().options;
-  const { flowKey, title, args } = node.config;
+  const { flowKey, title, args, timeoutHours, onTimeout, trialResult } = node.config;
   const flow = approvalFlows.find((f) => f.key === flowKey);
   const set = (config: Partial<typeof node.config>, field: string) => update({ ...node, config: { ...node.config, ...config } }, field);
   const paramsOf = (key: string): ParamItem[] | null => {
     const found = approvalFlows.find((f) => f.key === key);
     return found ? approvalParamFields(found.fields).map(paramItem) : null;
   };
+  const setOnTimeout = (next: NonNullable<typeof onTimeout> | "") =>
+    set(next ? { onTimeout: next, timeoutHours: timeoutHours ?? DEFAULT_TIMEOUT_HOURS } : { onTimeout: undefined, timeoutHours: undefined, ...(trialResult === "timeout" ? { trialResult: undefined } : {}) }, "onTimeout");
   return (
     <>
       <SelectField field="config.flowKey" label="审批流程" required value={flowKey} hint="以运行身份为申请人发起。不触发业务记账：通过后只继续流程，不会记账或改动业务单据。" onChange={(key) => set({ flowKey: key, args: argsFor(paramsOf(key) ?? [], args) }, "flowKey")}>
@@ -593,6 +599,21 @@ function ApprovalConfig({ node, update }: { node: NodeOf<"approval">; update: Up
       </SelectField>
       <ExpressionField field="config.title" label="审批标题" required template placeholder="如 确认 {{ nodes.start.topic }}" value={title} onChange={(next) => set({ title: next }, "title")} />
       <ParamForm args={args} params={paramsOf(flowKey)} onChange={(next, field) => set({ args: next }, field)} />
+      <SelectField field="config.onTimeout" label="一直没人处理时" value={onTimeout ?? (timeoutHours === undefined ? "" : "unset")} hint={onTimeout ? "到期后审批单自动撤回，审批人不能再处理。" : "流程停在这一步，直到有人处理。"} onChange={(next) => setOnTimeout(next as NonNullable<typeof onTimeout> | "")}>
+        <option value="">一直等</option>
+        {onTimeout === undefined && timeoutHours !== undefined && <option value="unset">请选择</option>}
+        <option value="timeout">到期走「超时」出口</option>
+        <option value="reject">到期按驳回处理</option>
+        <option value="fail">到期让这一步失败</option>
+      </SelectField>
+      {(onTimeout || timeoutHours !== undefined) && (
+        <FixedControl control={TIMEOUT_HOURS} field="config.timeoutHours" label="等待几小时" required hint="从发起审批算起，最长 30 天" value={String(timeoutHours ?? "")} onChange={(next) => Number(next) > 0 && set({ timeoutHours: Number(next) }, "timeoutHours")} />
+      )}
+      <SelectField field="config.trialResult" label="试运行时模拟" value={trialResult ?? "approved"} hint="试运行不会真的发起审批，也不通知任何人。只影响试运行。" onChange={(next) => set({ trialResult: next === "approved" ? undefined : (next as typeof trialResult) }, "trialResult")}>
+        <option value="approved">审批通过</option>
+        <option value="rejected">审批驳回</option>
+        {(onTimeout || trialResult === "timeout") && <option value="timeout">等待超时</option>}
+      </SelectField>
     </>
   );
 }

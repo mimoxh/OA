@@ -66,7 +66,8 @@ export type IssueCode =
   | "too_many_nodes"
   | "too_many_edges"
   | "loop_too_deep"
-  | "too_many_iterations";
+  | "too_many_iterations"
+  | "out_of_range";
 
 export type ValidationIssue = {
   code: IssueCode;

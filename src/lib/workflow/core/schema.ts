@@ -114,14 +114,27 @@ const nodeSchema = z.discriminatedUnion("type", [
   // 以下节点的输出类型未定，按 any 处理
   node("mcp", z.strictObject({ serverId: z.string().max(200), toolName: z.string().max(200), args })),
   node("skill", z.strictObject({ skillId: z.string().max(200), args })),
-  node("approval", z.strictObject({ flowKey: z.string().max(200), title: template, args })),
+  node(
+    "approval",
+    z.strictObject({
+      flowKey: z.string().max(200),
+      title: template,
+      args,
+      /** 从发起审批算起。不设则一直等；与 onTimeout 一起设 */
+      timeoutHours: z.int().positive().optional(),
+      /** 到期后审批单撤回，然后：走「超时」出口、按驳回处理，或让节点失败 */
+      onTimeout: z.enum(["timeout", "reject", "fail"]).optional(),
+      /** 试运行时模拟的结果，默认通过。正式运行不理会 */
+      trialResult: z.enum(["approved", "rejected", "timeout"]).optional(),
+    }),
+  ),
 ]);
 
 const edgeSchema = z.strictObject({
   id: z.string().min(1).max(200),
   source: nodeId,
   target: nodeId,
-  /** 条件节点的分支 id 或 else；审批、OA 写动作与 Skill「未通过」时走的连线为 rejected（exits.ts）；其余不填 */
+  /** 条件节点的分支 id 或 else；审批、OA 写动作与 Skill「未通过」时走的连线为 rejected，审批超时的为 timeout（exits.ts）；其余不填 */
   sourceHandle: z.string().max(200).nullish(),
 });
 

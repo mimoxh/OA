@@ -8,7 +8,7 @@
  * - 执行器中途消失时，只读节点重做；有副作用的节点标「结果不明」并停下，不自动重试。
  * - 任一节点失败，不再开始新节点，等正在执行的节点收尾后整个运行失败。
  *   例外是失败的分支汇入了 onBranchFailure 为 continue 的节点：分支余下的节点跳过，其他分支照常走完。
- * - 审批、写动作与 Skill 可能「未通过」（core/exits.ts）：只走「未通过」出口。没有接这个出口时后续跳过，
+ * - 审批、写动作与 Skill 可能「未通过」（core/exits.ts）：只走「未通过」出口，审批超时可以另走「超时」。没有接这个出口时后续跳过，
  *   其他分支走完后运行以 REJECTED 结束；循环体内只结束这一轮。
  */
 import "server-only";
@@ -17,7 +17,7 @@ import type { DbClient, Tx, db } from "@/lib/db";
 import type { Permission } from "@/lib/permissions";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { ExpressionError, evaluateExpression, parseExpression, type ExpressionContext } from "../core/expression";
-import { REJECTED_HANDLE, canReject, isRejected } from "../core/exits";
+import { exitTaken } from "../core/exits";
 import { analyzeGraph } from "../core/graph";
 import { MAX_ACTIVE_MS, MAX_AI_CALLS, MAX_FOREACH_ITEMS, MAX_NODE_ATTEMPTS, MAX_NODE_EXECUTIONS, MAX_NODE_PAYLOAD_BYTES, MAX_PARALLEL_NODES, MAX_WHILE_ITERATIONS, NODE_PAYLOAD_RETENTION_DAYS } from "../core/limits";
 import { parseDefinitionJson, utf8Bytes } from "../core/schema";
@@ -429,11 +429,14 @@ class RunSession {
     return status;
   }
 
-  /** 顶层有节点未通过，又没有接「未通过」出口 */
+  /** 顶层有节点未通过（含超时），又没有接它走的那个出口 */
   private endedRejected(): boolean {
     const layer = this.layers.get(null) ?? [];
-    const handled = new Set(layer.flatMap(({ incoming }) => incoming.filter((e) => e.sourceHandle === REJECTED_HANDLE).map((e) => e.source)));
-    return layer.some(({ node }) => canReject(node.type) && !handled.has(node.id) && isRejected(this.rows.get(keyOf(node.id, ""))?.output));
+    const edges = layer.flatMap(({ incoming }) => incoming);
+    return layer.some(({ node }) => {
+      const exit = exitTaken(node, this.rows.get(keyOf(node.id, ""))?.output);
+      return exit !== null && !edges.some((e) => e.source === node.id && e.sourceHandle === exit);
+    });
   }
 
   /** 所在循环已失败、但其他分支还在继续时，循环体里等待的节点不会再恢复；留着会在到期后反复唤醒运行 */
@@ -538,9 +541,9 @@ class RunSession {
 
   /** 执行过的节点是否走通这条出边 */
   private passes({ source, sourceHandle }: WorkflowEdge, output: unknown): boolean {
-    const type = this.nodes.get(source)!.type;
-    if (type === "condition") return (output as { branch?: unknown }).branch === sourceHandle;
-    return (canReject(type) && isRejected(output)) === (sourceHandle === REJECTED_HANDLE);
+    const node = this.nodes.get(source)!;
+    if (node.type === "condition") return (output as { branch?: unknown }).branch === sourceHandle;
+    return exitTaken(node, output) === (sourceHandle ?? null);
   }
 
   private walkLoop(node: LoopNode, row: Row, outer: ExpressionContext, plan: Plan): void {
