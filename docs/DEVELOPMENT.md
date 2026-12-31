@@ -138,6 +138,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 - 连接、MCP Server、Skill 有引用时不能删除，范围见 `server/references.ts`；历史版本不算引用。引用列表里打不开的流程只给数量，不给名称，`workflow:manage` 也一样。
 - MCP 返回的内容不能进入 AI 的系统提示词（`core/untrusted.ts`）。新增会转手外部内容的节点时，要在这里标出来。
 - 不可信的代码与 SQL 只能经 `sandbox/child.ts` 的 `runInChild` 在子进程里执行（入口在 `server/workers`）：环境变量清空，每个进程最多同时两个，超时、超内存或输出超限就强制结束。`workflow-sql` 不判断地址与文件路径能否访问，由调用方先查。新增入口时改 `scripts/sandbox-bundle.mjs`，两个打包脚本共用它；开发时由 Node 直接运行 `.ts`，需要 Node 22.6 以上。
+- JS 节点（`server/nodes/js.ts`）在 `workflow-js` 子进程里执行 `main(input)`，脚本时间从加载脚本起算，不含启动与排队。NaN、循环引用、函数这类 JSON 会悄悄改写的返回值直接报错。
 - SQL 节点查 OA 自身库（`server/nodes/sql.ts` 的 `runOaQuery`）不连真实数据库：只把 `sql/oa-tables.ts` 写明的 10 张表、写明的列、运行身份可见的行装进子进程的内存副本。新增 Prisma 模型时要在那里归类为开放或禁止；加表或加列等于扩大开放的数据，先由人确认，再同步 `tests/workflow/sql-oa.test.ts` 里的完整清单。
 - 未通过的节点在库里也是 `SUCCEEDED`，靠输出里的 `$rejected` 区分，清理过期输出时会留下这个标记。
 
@@ -202,6 +203,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 | `PUSH_DRIVERS` | `realtime` | 手机推送驱动，逗号分隔；目前只实现了 `realtime`，未知名称告警并忽略 |
 | `AI_WORKFLOW_RUNNER` | 开启 | 设为 `off` 时实时服务不启动 AI 工作流执行器，触发、运行与下面的定时维护都停 |
 | `AI_WORKFLOW_RETENTION` | 只统计 | 节点输入输出保留 30 天。默认只在日志里报告过期的条数；设为 `purge` 才真正清空，清空后无法恢复。运行与节点的元数据不删除（`src/lib/workflow/server/retention.ts`） |
+| `WORKFLOW_JS` | 开启 | 设为 `off` 时工作流的 JS 脚本节点不能执行，节点报「已停用」，其他节点不受影响 |
 | `WORKFLOW_SQL_OA` | 开启 | 设为 `off` 时工作流的 SQL 节点不能查询 OA 自身库，节点报「已停用」，其他节点不受影响 |
 | `OA_UPDATE_*` / `OA_UPDATER_*` / `OA_IMAGE_*` | 未设置 | 新版本检查、一键更新与镜像构建信息（`src/lib/update/`，配置见 `docs/NAS_DEPLOY.md` 7.5）。后台检查只在带 `OA_IMAGE_COMMIT` 的生产镜像里默认开启，由 `src/instrumentation.ts` 启动 |
 

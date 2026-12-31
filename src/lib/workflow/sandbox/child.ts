@@ -212,6 +212,7 @@ function execute(s: State, entry: string[], payload: unknown, deadline: number, 
 function readReply(child: ChildProcess, text: string, stderr: string): unknown {
   if (child.exitCode !== 0) {
     if (/heap out of memory|allocation failed|out of memory/i.test(stderr)) throw new SandboxError("memory", "内存超过上限", stderr);
+    if (stderr.endsWith("time limit exceeded")) throw new SandboxError("timeout", "执行超过时间上限，已强制结束", stderr);
     throw new SandboxError("crashed", `执行进程异常退出（${child.signalCode ?? child.exitCode}）`, stderr);
   }
   let reply: { ok?: unknown; value?: unknown; code?: unknown; message?: unknown } | null = null;
@@ -219,6 +220,6 @@ function readReply(child: ChildProcess, text: string, stderr: string): unknown {
     reply = JSON.parse(text);
   } catch {}
   if (reply?.ok === true) return reply.value ?? null;
-  if (reply?.ok === false && typeof reply.message === "string") throw new SandboxError(reply.code === "memory" ? "memory" : "failed", reply.message);
+  if (reply?.ok === false && typeof reply.message === "string") throw new SandboxError(reply.code === "memory" || reply.code === "timeout" ? reply.code : "failed", reply.message);
   throw new SandboxError("invalid_output", "执行进程的输出不是约定的 JSON", stderr);
 }
