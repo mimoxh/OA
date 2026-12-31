@@ -14,6 +14,7 @@ import { decryptApiKey, encryptApiKey, maskStoredApiKey } from "@/lib/ai/secret"
 import type { DbClient, Tx } from "@/lib/db";
 import { audit } from "@/lib/services/notify";
 import { MAX_NODE_PAYLOAD_BYTES } from "../core/limits";
+import { HOOK_HEADERS, HOOK_NAME_MAX, type WorkflowWebhookItem } from "../webhooks-shared";
 import { assertWorkflowAccess } from "./access";
 import { WorkflowDefinitionError, openForChange, startFieldsOf } from "./definitions";
 import { NodeError, type RootClient } from "./engine";
@@ -26,7 +27,6 @@ export const MAX_HOOK_BODY_BYTES = 256 * 1024;
 export const MAX_HOOK_CALLS_PER_MINUTE = 60;
 /** 时间戳偏差的上限（秒），单个 Webhook 只能设得更严 */
 const MAX_REPLAY_WINDOW_SEC = 300;
-const MAX_NAME = 100;
 const DELIVERY = /^[\w:-]{1,200}$/;
 
 // ───────────── 签名 ─────────────
@@ -125,13 +125,13 @@ export async function handleWorkflowHook(root: RootClient, req: Request, token: 
 
   const body = await readBody(req);
   if (!body) return reply(413, { error: `请求体不能超过 ${MAX_HOOK_BODY_BYTES / 1024} KB` });
-  const delivery = req.headers.get("idempotency-key") ?? req.headers.get("x-oa-delivery");
+  const delivery = req.headers.get("idempotency-key") ?? req.headers.get(HOOK_HEADERS.delivery);
   if (delivery !== null && !DELIVERY.test(delivery)) return reply(400, { error: "投递编号只能包含字母、数字、下划线、冒号与连字符，最长 200 个字符" });
 
   const now = new Date();
-  const signature = req.headers.get("x-oa-signature") ?? "";
+  const signature = req.headers.get(HOOK_HEADERS.signature) ?? "";
   const secret = readSecret(hook.id, hook.secretEncrypted);
-  if (!secret || !verifyWebhook(secret, { timestamp: req.headers.get("x-oa-timestamp") ?? "", delivery, body, signature }, hook.allowReplayWindowSec, now)) {
+  if (!secret || !verifyWebhook(secret, { timestamp: req.headers.get(HOOK_HEADERS.timestamp) ?? "", delivery, body, signature }, hook.allowReplayWindowSec, now)) {
     // 与正常调用分开计数：知道地址的人不能靠乱发请求占满额度
     return hitRateLimit(`workflow-hook-denied:${hook.id}`, MAX_HOOK_CALLS_PER_MINUTE, 60_000) ? tooMany() : reply(401, { error: "签名不正确或已过期" });
   }
@@ -162,25 +162,13 @@ export async function handleWorkflowHook(root: RootClient, req: Request, token: 
 
 // ───────────── 管理 ─────────────
 
-export type WorkflowWebhookItem = {
-  id: string;
-  name: string;
-  enabled: boolean;
-  /** 相对本站的调用地址 */
-  path: string;
-  /** 「已配置」与末 4 位 */
-  secret: string;
-  lastTriggeredAt: Date | null;
-  createdAt: Date;
-};
-
 const invalid = (message: string) => new WorkflowDefinitionError("invalid_input", message);
 const pathOf = (token: string) => `/api/workflow/hooks/${token}`;
 const newSecret = () => `whsec_${randomBytes(32).toString("base64url")}`;
 
 function readName(raw: string): string {
   const name = raw.trim();
-  if (!name || name.length > MAX_NAME) throw invalid(`请填写名称，最长 ${MAX_NAME} 个字`);
+  if (!name || name.length > HOOK_NAME_MAX) throw invalid(`请填写名称，最长 ${HOOK_NAME_MAX} 个字`);
   return name;
 }
 
@@ -188,7 +176,12 @@ function readName(raw: string): string {
 export async function listWebhooks(client: DbClient, userId: string, workflowId: string): Promise<WorkflowWebhookItem[]> {
   await assertWorkflowAccess(client, userId, workflowId, "view");
   const rows = await client.workflowWebhook.findMany({ where: { workflowId }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
-  return rows.map(({ id, name, enabled, pathToken, secretEncrypted, lastTriggeredAt, createdAt }) => ({ id, name, enabled, path: pathOf(pathToken), secret: maskStoredApiKey(secretEncrypted) ?? "未配置", lastTriggeredAt, createdAt }));
+  return Promise.all(
+    rows.map(async ({ id, name, enabled, pathToken, secretEncrypted, lastTriggeredAt, createdAt }) => {
+      const last = await client.workflowTriggerHistory.findFirst({ where: { workflowId, triggerId: id }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { status: true, detail: true } });
+      return { id, name, enabled, path: pathOf(pathToken), secret: maskStoredApiKey(secretEncrypted) ?? "未配置", lastTriggeredAt, lastStatus: last?.status ?? null, lastError: last?.detail ?? null, createdAt };
+    }),
+  );
 }
 
 /** 添加 Webhook，须能发布该流程。返回的密钥只有这一次能看到 */

@@ -18,6 +18,7 @@ import { ConfirmButton } from "@/components/ui/common";
 import { DrawerContent } from "@/components/ui/dialog";
 import { Checkbox, Field, Input, Label, Select, Textarea } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
+import { WorkflowWebhooksSection } from "@/components/workflow/workflow-webhooks-section";
 import type { ActionResult } from "@/lib/action";
 import { PROACTIVE_DEFAULT_TIMEZONE, PROACTIVE_MIN_INTERVAL_MINUTES, WEEKDAY_LABELS, formatZoned, toZonedInputValue } from "@/lib/ai/agent-proactive-shared";
 import {
@@ -55,7 +56,7 @@ export function WorkflowTriggersDrawer(props: Props) {
   return (
     <DrawerContent
       title={`「${props.name}」的触发`}
-      description="查看与管理定时和事件触发"
+      description="查看与管理定时、事件和 Webhook 触发"
       header={
         <>
           <div className="truncate text-[17px] font-semibold tracking-[-0.015em] text-ink">{props.name}</div>
@@ -207,7 +208,7 @@ function Triggers({ workflowId, canPublish, canToggle }: Props) {
           ))}
         </ul>
       ) : (
-        editing !== "new" && <p className="text-[13.5px] text-ink-3">还没有触发。没有触发的流程只能手动运行。</p>
+        editing !== "new" && <p className="text-[13.5px] text-ink-3">还没有定时或事件触发。</p>
       )}
       {canPublish && (
         <div className="mt-3 border-t border-line pt-4">
@@ -222,6 +223,7 @@ function Triggers({ workflowId, canPublish, canToggle }: Props) {
         </div>
       )}
       <p className="mt-4 text-[12.5px] text-ink-3">自动执行因多次撤销或失败被暂停时，停用再启用触发即可恢复。</p>
+      <WorkflowWebhooksSection workflowId={workflowId} canPublish={canPublish} canToggle={canToggle} fields={options?.fields ?? []} />
       <TriggerHistory key={version} workflowId={workflowId} />
     </div>
   );
