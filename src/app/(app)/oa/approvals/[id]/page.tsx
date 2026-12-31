@@ -19,6 +19,7 @@ import { DecisionBar, WithdrawButton } from "./approval-actions";
 import { ApprovalComments } from "./approval-comments";
 import { ShareToChatButton } from "@/components/im/share-to-chat";
 import { RegisterPageContext } from "@/components/ai-studio/page-context";
+import { workflowHref } from "@/lib/workflow/href";
 import { SideEffectList } from "@/components/workflow/side-effect-list";
 import { readSideEffectItems } from "@/lib/workflow/publish-shared";
 
@@ -223,7 +224,7 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
                   )}
                   {workflowVersion && (
                     <Property label="关联工作流">
-                      <Link href={`/studio/workflows/${workflowVersion.workflow.id}`} className="inline-flex items-center gap-1.5 text-accent hover:underline">
+                      <Link href={workflowHref(workflowVersion.workflow.id)} className="inline-flex items-center gap-1.5 text-accent hover:underline">
                         {workflowVersion.workflow.name} <span className="font-mono">v{workflowVersion.version}</span>
                         <ExternalLink className="size-3" />
                       </Link>

@@ -1,6 +1,7 @@
 import { Building2, ClipboardCheck, FolderKanban, Landmark, Truck, Users, Warehouse, type LucideIcon } from "lucide-react";
 import { hasPermission, type Permission } from "@/lib/permissions";
 import { isRailWebPinKey } from "@/lib/browser/url";
+import { workflowHref } from "@/lib/workflow/href";
 
 export type NavLink = { href: string; label: string; perm?: Permission };
 export type NavModule = {
@@ -135,7 +136,7 @@ export const NAV_MODULES: NavModule[] = [
 export function studioEntry(permissions: readonly string[]): { href: string; ai: boolean; workflows: boolean } | null {
   const ai = hasPermission(permissions, "ai:use");
   const workflows = hasPermission(permissions, "workflow:view");
-  return ai || workflows ? { href: ai ? "/studio" : "/studio/workflows", ai, workflows } : null;
+  return ai || workflows ? { href: ai ? "/studio" : workflowHref(), ai, workflows } : null;
 }
 
 /** 模块下的子页面（不含模块首页本身），按权限过滤 */

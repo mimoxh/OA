@@ -7,9 +7,10 @@ import { PublishedRunButton } from "@/components/workflow/published-run-button";
 import { MobileRunEntry } from "@/components/workflow/run-panel";
 import { WorkflowEditor } from "@/components/workflow/workflow-editor";
 import { WorkflowReadonlyList } from "@/components/workflow/workflow-readonly-list";
-import { can, requirePermission } from "@/lib/auth/dal";
+import { requirePermission } from "@/lib/auth/dal";
 import { db } from "@/lib/db";
 import { WORKFLOW_STATUS } from "@/lib/workflow/definitions-shared";
+import { workflowHref } from "@/lib/workflow/href";
 import { WorkflowAccessError } from "@/lib/workflow/server/access";
 import { getWorkflow } from "@/lib/workflow/server/definitions";
 import { loadEditorOptions } from "@/lib/workflow/server/editor-options";
@@ -17,7 +18,7 @@ import { listWorkflowRuns } from "@/lib/workflow/server/runs";
 
 export const metadata: Metadata = { title: "编辑流程" };
 
-export default async function WorkflowPage({ params }: PageProps<"/studio/workflows/[id]">) {
+export default async function WorkflowPage({ params }: PageProps<"/workflows/[id]">) {
   const user = await requirePermission("workflow:view");
   const { id } = await params;
   const workflow = await getWorkflow(db, user.id, id).catch((e: unknown) => {
@@ -29,7 +30,7 @@ export default async function WorkflowPage({ params }: PageProps<"/studio/workfl
 
   return (
     <div className="flex flex-col md:h-full">
-      <TopBar crumbs={[{ label: "AI 协作中心", ...(can(user, "ai:use") && { href: "/studio" }) }, { label: "AI 工作流", href: "/studio/workflows" }, { label: name }]} />
+      <TopBar crumbs={[{ label: "工作流", href: workflowHref() }, { label: name }]} />
       {draft ? (
         <>
           <Page className="md:hidden">

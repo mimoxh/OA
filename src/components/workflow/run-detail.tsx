@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
-import { loadWorkflowRunNodeAction } from "@/app/(app)/studio/workflows/actions";
+import { loadWorkflowRunNodeAction } from "@/app/(app)/workflows/actions";
 import { Dot, StatusBadge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import type { WorkflowDefinition } from "@/lib/workflow/core/types";

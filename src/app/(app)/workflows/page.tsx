@@ -15,6 +15,7 @@ import { db } from "@/lib/db";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { pageNum, str } from "@/lib/search-params";
 import { WORKFLOW_ROLE_LABELS, WORKFLOW_RUN_STATUS, WORKFLOW_STATUS, type WorkflowListItem, type WorkflowStatus } from "@/lib/workflow/definitions-shared";
+import { workflowHref } from "@/lib/workflow/href";
 import { listWorkflows } from "@/lib/workflow/server/definitions";
 
 const STATUS_ORDER = ["enabled", "disabled", "draft", "archived"] as const satisfies readonly WorkflowStatus[];
@@ -34,7 +35,7 @@ function LastRun({ run }: { run: WorkflowListItem["lastRun"] }) {
 const versionText = (w: WorkflowListItem) => (w.version === null ? "—" : `v${w.version}`);
 const roleText = (w: WorkflowListItem) => (w.role ? WORKFLOW_ROLE_LABELS[w.role] : "非成员");
 
-export default async function WorkflowsPage({ searchParams }: PageProps<"/studio/workflows">) {
+export default async function WorkflowsPage({ searchParams }: PageProps<"/workflows">) {
   const user = await requirePermission("workflow:view");
   const sp = await searchParams;
   const q = str(sp.q).trim();
@@ -46,7 +47,7 @@ export default async function WorkflowsPage({ searchParams }: PageProps<"/studio
   return (
     <>
       <TopBar
-        crumbs={[{ label: "AI 协作中心", ...(can(user, "ai:use") && { href: "/studio" }) }, { label: "AI 工作流" }]}
+        crumbs={[{ label: "工作流" }]}
         actions={
           <>
             {can(user, "workflow:manage") && <LinkButton href="/settings/workflow">连接设置</LinkButton>}
@@ -55,7 +56,7 @@ export default async function WorkflowsPage({ searchParams }: PageProps<"/studio
         }
       />
       <Page wide>
-        <PageHeader icon={<Workflow />} title="AI 工作流" description="把固定的步骤编排成流程，发布后手动或自动运行；每个流程只对所有者和成员开放" />
+        <PageHeader icon={<Workflow />} title="工作流" description="把固定的步骤编排成流程，发布后手动或自动运行；每个流程只对所有者和成员开放" />
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <FilterPills options={STATUS_ORDER.map((value) => ({ value, label: WORKFLOW_STATUS[value].label, count: list.counts[value] }))} />
           <div className="flex-1" />
@@ -76,7 +77,7 @@ export default async function WorkflowsPage({ searchParams }: PageProps<"/studio
                   key={w.id}
                   title={
                     w.can.view ? (
-                      <Link href={`/studio/workflows/${w.id}`} className="block">
+                      <Link href={workflowHref(w.id)} className="block">
                         {w.name}
                       </Link>
                     ) : (
@@ -120,7 +121,7 @@ export default async function WorkflowsPage({ searchParams }: PageProps<"/studio
                   <TR key={w.id} data-workflow={w.id}>
                     <TD className="w-full max-w-0 min-w-52">
                       {w.can.view ? (
-                        <Link href={`/studio/workflows/${w.id}`} className="block truncate font-medium text-ink hover:underline" title={w.name}>
+                        <Link href={workflowHref(w.id)} className="block truncate font-medium text-ink hover:underline" title={w.name}>
                           {w.name}
                         </Link>
                       ) : (
@@ -155,7 +156,7 @@ export default async function WorkflowsPage({ searchParams }: PageProps<"/studio
                 ))}
               </TBody>
             </Table>
-            <Pagination basePath="/studio/workflows" searchParams={sp} page={list.page} pageSize={list.pageSize} total={list.total} />
+            <Pagination basePath={workflowHref()} searchParams={sp} page={list.page} pageSize={list.pageSize} total={list.total} />
           </>
         )}
       </Page>

@@ -29,7 +29,7 @@ export function SettingsNav({ permissions, bots, workflow, updateAvailable }: { 
     ...(bots ? [{ href: BOT_SETTINGS_PATH, label: BOT_SETTINGS_LABEL, icon: <Bot />, group: "账号" }] : []),
     ...(canOpenAiSettings(permissions) ? [{ href: AI_SERVICES_URL, label: AI_SERVICES_LABEL, icon: <Sparkles />, group: "账号" }] : []),
     ...SETTINGS_ADMIN_PAGES.filter((p) => hasPermission(permissions, p.perm)).map((p) => ({ href: p.href, label: p.label, icon: ICONS[p.href], group: p.group })),
-    ...(workflow ? [{ href: "/settings/workflow", label: "工作流连接", icon: <Workflow />, group: "系统" }] : []),
+    ...(workflow ? [{ href: "/settings/workflow", label: "工作流设置", icon: <Workflow />, group: "系统" }] : []),
   ];
   const groups = [...new Set(items.map((i) => i.group))];
   return (

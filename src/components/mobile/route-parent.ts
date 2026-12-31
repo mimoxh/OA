@@ -1,3 +1,5 @@
+import { workflowHref } from "@/lib/workflow/href";
+
 /**
  * 手机端「返回」= 退到上一级页面（不是浏览器历史后退）。所有返回入口（Android 返回键、顶栏返回、页面内返回）共用这里的层级表。
  *
@@ -21,8 +23,9 @@ const SPECIAL: [pattern: RegExp, parents: string[]][] = [
   [/^\/settings$/, ["/me"]],
   [/^\/settings\/[^/]+$/, ["/settings", "/me"]],
   [/^\/inbox$/, ["/work"]],
-  // 没有 ai:use 的成员直接从工作台进来，进不了 /studio
-  [/^\/studio\/workflows$/, ["/work", "/studio"]],
+  // 工作台与协作中心都有入口
+  [/^\/workflows$/, ["/work", "/studio"]],
+  [/^\/workflows\/[^/]+$/, [workflowHref()]],
   [/^\/pms\/projects$/, ["/pms"]],
   [/^\/pms\/projects\/[^/]+$/, ["/pms", "/work"]],
   // 统一任务中心 → PMS 首页；任务永久链接 → 任务中心（也接受从「我的任务」或项目列表进入后退回去）
@@ -62,8 +65,8 @@ export function parentRoutes(href: string): string[] | null {
   }
   for (const [re, parents] of SPECIAL) if (re.test(path)) return parents;
   // 中间的 /runs 没有页面
-  const run = /^(\/studio\/workflows\/[^/]+)\/runs\/[^/]+$/.exec(path);
-  if (run) return [run[1], "/studio/workflows"];
+  const run = /^\/workflows\/([^/]+)\/runs\/[^/]+$/.exec(path);
+  if (run) return [workflowHref(run[1]), workflowHref()];
   if (MODULE_ROOTS.includes(path)) return ["/work"];
   const segs = path.split("/").filter(Boolean);
   if (segs.length === 2 && MODULE_ROOTS.includes(`/${segs[0]}`)) return ["/work", `/${segs[0]}`];

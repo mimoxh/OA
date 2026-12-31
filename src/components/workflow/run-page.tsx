@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { Square } from "lucide-react";
-import { cancelWorkflowRunAction } from "@/app/(app)/studio/workflows/actions";
+import { cancelWorkflowRunAction } from "@/app/(app)/workflows/actions";
 import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
 import { Avatar } from "@/components/ui/avatar";
 import { StatusBadge } from "@/components/ui/badge";
@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { useAction } from "@/components/ui/use-action";
 import { formatDateTime } from "@/lib/format";
 import { WORKFLOW_RUN_MODE, WORKFLOW_RUN_STATUS, WORKFLOW_RUN_TRIGGER, type RunDetail } from "@/lib/workflow/definitions-shared";
+import { workflowHref } from "@/lib/workflow/href";
 import { RUN_ERROR_LABELS } from "@/lib/workflow/run-errors";
 import { RunAudits } from "./run-audits";
 import { RunNodeList, RunNodeView, RunStatus, formatDuration } from "./run-detail";
@@ -110,7 +111,7 @@ export function WorkflowRunPage({ initial }: { initial: RunDetail }) {
 /** 重跑的来源与由它重跑出来的运行 */
 function RelatedRuns({ run }: { run: RunDetail }) {
   if (!run.retryOfId && !run.reruns.length) return null;
-  const href = (id: string) => `/studio/workflows/${run.workflowId}/runs/${id}`;
+  const href = (id: string) => workflowHref(run.workflowId, id);
   const link = "inline-flex items-center gap-2 text-ink-2 underline-offset-2 hover:text-ink hover:underline max-md:min-h-11";
   return (
     <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5 border-b border-line py-2.5 text-[13px]" data-related-runs>

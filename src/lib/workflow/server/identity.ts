@@ -15,6 +15,7 @@ import { getDisabledApps } from "@/lib/apps-store";
 import type { Tx } from "@/lib/db";
 import { hasPermission, type Permission } from "@/lib/permissions";
 import { audit, notify } from "@/lib/services/notify";
+import { workflowHref } from "../href";
 import { RUN_ERROR_LABELS, type RunErrorCode } from "../run-errors";
 import { canOnWorkflow } from "./access";
 
@@ -95,9 +96,9 @@ export async function handleAccessFailure(tx: Tx, run: EndedRun, code: RunErrorC
   await notify(tx, {
     userIds: ownerUnreachable ? await managerIds(tx, workflow.ownerId) : [workflow.ownerId],
     type: "system",
-    title: `AI 工作流「${workflow.name}」${disable ? "已停用触发" : "运行失败"}`,
+    title: `工作流「${workflow.name}」${disable ? "已停用触发" : "运行失败"}`,
     body: `${RUN_ERROR_LABELS[code]}。${disable ? "请由在职且有权限的成员处理后重新发布。" : "请检查运行身份的权限与应用状态。"}`,
-    link: "/studio/workflows",
+    link: workflowHref(),
   });
 }
 

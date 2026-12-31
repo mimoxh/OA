@@ -3,10 +3,11 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Rocket } from "lucide-react";
-import { startPublishedRunAction } from "@/app/(app)/studio/workflows/actions";
+import { startPublishedRunAction } from "@/app/(app)/workflows/actions";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { useAction } from "@/components/ui/use-action";
+import { workflowHref } from "@/lib/workflow/href";
 import { RunInputForm, type StartField } from "./run-input-form";
 
 /** 手动运行当前生效的版本；没有要填的输入时也先确认，因为写操作会真正执行 */
@@ -19,7 +20,7 @@ export function PublishedRunButton({ workflowId, version, fields, className }: {
     const r = await run(() => startPublishedRunAction({ workflowId, input }), { refresh: false });
     if (!r.ok) return;
     setOpen(false);
-    router.push(`/studio/workflows/${workflowId}/runs/${r.data.id}`);
+    router.push(workflowHref(workflowId, r.data.id));
   };
   return (
     <Dialog open={open} onOpenChange={setOpen}>

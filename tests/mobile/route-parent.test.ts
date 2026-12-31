@@ -33,9 +33,10 @@ describe("parentRoute（手机端返回 = 退到上一级）", () => {
     assert.equal(parentRoute("/pms/my-tasks"), "/work");
   });
 
-  it("工作流的运行详情 → 流程 → 流程列表（/runs 没有页面）", () => {
-    assert.equal(parentRoute("/studio/workflows/w1/runs/r1"), "/studio/workflows/w1");
-    assert.equal(parentRoute("/studio/workflows/w1"), "/studio/workflows");
+  it("工作流的运行详情 → 流程 → 流程列表 → 工作台（/runs 没有页面）", () => {
+    assert.equal(parentRoute("/workflows/w1/runs/r1"), "/workflows/w1");
+    assert.equal(parentRoute("/workflows/w1"), "/workflows");
+    assert.equal(parentRoute("/workflows"), "/work");
   });
 
   it("模块页 → 工作台；多级详情逐级向上", () => {

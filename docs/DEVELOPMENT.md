@@ -75,10 +75,10 @@ export default async function Page({ searchParams }: PageProps<"/crm/customers">
 - 涉及库存、记账、审批、跨模块单据流转时，**必须**在 `db.$transaction(async (tx) => ...)` 内调用 `src/lib/services/*` 中的函数，不要自行改库存或写凭证：
   - `inventory.ts`：`moveStock` / `reserveStock` / `releaseStock` / `transferStock` / `adjustStock`
   - `ledger.ts`：`postJournal`、`ACCOUNT` 科目常量
-  - `approval.ts`：`startApproval` / `actOnApproval` / `withdrawApproval`；审批结束回调在 `approval-hooks.ts`，在审批事务内执行，只改状态、不发网络请求。流程没有步骤时 `startApproval` 会直接通过，不允许免审的业务要自己检查（见 `src/lib/workflow/server/publish.ts`）。AI 工作流的人工审批用 `bizType = "workflow_node"`：回调只唤醒等待的节点，不触发流程原本的业务记账
+  - `approval.ts`：`startApproval` / `actOnApproval` / `withdrawApproval`；审批结束回调在 `approval-hooks.ts`，在审批事务内执行，只改状态、不发网络请求。流程没有步骤时 `startApproval` 会直接通过，不允许免审的业务要自己检查（见 `src/lib/workflow/server/publish.ts`）。工作流的人工审批用 `bizType = "workflow_node"`：回调只唤醒等待的节点，不触发流程原本的业务记账
   - `flows.ts`：采购审批通过 → 入库 → 应付；商机 → 销售订单 → 确认预占 → 出库 → 运输 → 签收 → 应收 → 收款
   - `notify.ts`：`notify(tx, {...})` 发站内通知，`audit(tx, {...})` 写操作日志
-  - `src/lib/workflow/server/events.ts`：直接写任务状态或负责人的代码，写入后在同一事务、同一语句块里调用 `emitWorkflowEvent(tx, {...})`，AI 工作流的事件触发依赖它；漏掉的由 `tests/workflow/task-write-points.test.ts` 拦住
+  - `src/lib/workflow/server/events.ts`：直接写任务状态或负责人的代码，写入后在同一事务、同一语句块里调用 `emitWorkflowEvent(tx, {...})`，工作流的事件触发依赖它；漏掉的由 `tests/workflow/task-write-points.test.ts` 拦住
   - `sequence.ts`：`nextNo(tx, "PO")` 生成单据号，`nextCode(tx, "CUS")` 生成编码
 
 ## PMS 项目客户 / 预算与 Base 视图偏好
@@ -120,9 +120,9 @@ pnpm next dev --port 3103
 
 Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开隔离实例，并把 `COLLAB_PUBLIC_URL` / `REALTIME_PUBLIC_URL` 设成同一主机。以 http 跑生产构建（`next start`）时另设 `SESSION_COOKIE_SECURE=false`，生产环境的会话 Cookie 默认带 `Secure`。用 Orca 浏览器模拟手机时用 `orca viewport --width 390 --height 844 --scale 1 --mobile`（`--scale 3` 点击会落错位置），每次 `goto` 之后重新设置。
 
-## AI 工作流
+## 工作流
 
-常驻能力（`permissions.ts` 的 `ALWAYS_ON_MODULES`），没有启停开关，应用管理里也不出现；谁能用只看 `workflow:*` 权限点，内置角色里只有超级管理员默认拥有。入口在 `/studio/workflows`，代码在 `src/lib/workflow`：
+常驻能力（`permissions.ts` 的 `ALWAYS_ON_MODULES`），没有启停开关，应用管理里也不出现；谁能用只看 `workflow:*` 权限点，内置角色里只有超级管理员默认拥有。入口在 `/workflows`，链接一律用 `workflowHref()`（`href.ts`）生成；`/studio` 下的旧地址会带着查询参数跳过来。代码在 `src/lib/workflow`：
 
 - `core/`：定义的结构、表达式与校验，编辑器和服务端共用。`validateDefinition` 的 `draft` 只拦非法内容，允许没填完；`trial` / `publish` 再查完整性。
 - `server/`：流程、发布、触发、执行器（由 `server/realtime.ts` 带起）与各类节点。每个入口都经 `access.ts` 校验。
@@ -195,7 +195,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 | `ICE_SERVERS` | Google 公共 STUN | 自定义 WebRTC STUN/TURN 列表（JSON 数组） |
 | `LIVEKIT_URL` / `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | 未设置 | 配置后可通过通话令牌接口显式申请 LiveKit SFU JWT |
 | `PUSH_DRIVERS` | `realtime` | 手机推送驱动，逗号分隔；目前只实现了 `realtime`，未知名称告警并忽略 |
-| `AI_WORKFLOW_RUNNER` | 开启 | 设为 `off` 时实时服务不启动 AI 工作流执行器，触发、运行与下面的定时维护都停 |
+| `AI_WORKFLOW_RUNNER` | 开启 | 设为 `off` 时实时服务不启动工作流执行器，触发、运行与下面的定时维护都停 |
 | `AI_WORKFLOW_RETENTION` | 只统计 | 节点输入输出保留 30 天。默认只在日志里报告过期的条数；设为 `purge` 才真正清空，清空后无法恢复。运行与节点的元数据不删除（`src/lib/workflow/server/retention.ts`） |
 | `OA_UPDATE_*` / `OA_UPDATER_*` / `OA_IMAGE_*` | 未设置 | 新版本检查、一键更新与镜像构建信息（`src/lib/update/`，配置见 `docs/NAS_DEPLOY.md` 7.5）。后台检查只在带 `OA_IMAGE_COMMIT` 的生产镜像里默认开启，由 `src/instrumentation.ts` 启动 |
 

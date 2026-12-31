@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/services/notify";
+import { refreshRenamedDefaults } from "@/lib/setup/defaults";
 import { MAX_CONCURRENT_RUNS, MAX_RUNS_PER_WORKFLOW } from "../core/limits";
 import { WorkflowAccessError, assertWorkflowRunRead, canCancelRun } from "./access";
 import { closeCancelledRun, executeRun, type EngineOptions, type RootClient, type RunOutcome } from "./engine";
@@ -129,6 +130,7 @@ export function startWorkflowRunner(opts: RunnerOptions & { client?: RootClient;
       }
       if (Date.now() - maintainedAt >= MAINTENANCE_MS) {
         maintainedAt = Date.now();
+        await refreshRenamedDefaults(client);
         await runWorkflowMaintenance(client, new Date(), log);
       }
     } catch (e) {

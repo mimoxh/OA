@@ -6,7 +6,7 @@
  *   交互态下以本人当前权限二次鉴权后直接执行并发「⚡ 已按个人信任策略自动执行」回执（每分钟限流，超出退回待确认卡）；
  * - L3 高危：生成强确认卡，服务端硬校验必须带卡片上的二次确认（strong），任何路径（含信任策略）都不能免确认执行；
  * - 无人值守（定时巡检 source = schedule）：任何写动作（含 L1 与已开启信任策略的 L2）一律只生成待拍板卡片，绝不静默写库；
- * - AI 工作流（source = workflow）：定时 / 事件触发的运行自动执行目录里标了 unattendedL1 的 L1（回执卡 + 10 分钟撤销），
+ * - 工作流（source = workflow）：定时 / 事件触发的运行自动执行目录里标了 unattendedL1 的 L1（回执卡 + 10 分钟撤销），
  *   受频控与熔断约束（见 ./unattended）；超限、熔断、运行信息不全以及 L2 / L3 都退回待拍板。信任策略在工作流中（含手动运行）不生效。
  * prepare 以提问人身份校验实时权限 / 数据范围 / 应用启停并判级；确认（或 L1 直执）时以确认人当前身份再次校验后执行。
  */
@@ -224,7 +224,7 @@ async function executeDirect(ctx: ActionContext, chat: AiToolChat, def: WriteAct
   const client = ctx.client as typeof Db;
   const now = new Date();
   const risk = trust ? "L2" : "L1";
-  const notice = auto ? `🔀 由 AI 工作流「${auto.name}」自动执行（${TRIGGER_LABELS[auto.trigger]}，无人值守）` : null;
+  const notice = auto ? `🔀 由工作流「${auto.name}」自动执行（${TRIGGER_LABELS[auto.trigger]}，无人值守）` : null;
   const data = { ...draftData(ctx, chat, def, plan, risk, "direct", notice), status: "CONFIRMED", decidedAt: now, autoApproved: !!trust };
   const how = trust ? "L2 · 个人信任策略免确认" : auto ? `L1 · 工作流无人值守自动执行，${TRIGGER_LABELS[auto.trigger]}，运行 ${auto.runId}` : "L1 直接执行";
   const action = trust ? "trust_executed" : auto ? "workflow_executed" : "executed";

@@ -1,5 +1,5 @@
 /**
- * AI 工作流的访问控制，页面、Server Action、执行器与 server/realtime.ts 共用（不依赖 next/*）。
+ * 工作流的访问控制，页面、Server Action、执行器与 server/realtime.ts 共用（不依赖 next/*）。
  *
  * 两层都满足才放行：
  * 1. 模块层：在职真人账号、持有动作对应的 workflow 权限点；
@@ -74,7 +74,7 @@ export type WorkflowActor = { id: string; permissions: readonly Permission[] };
 /** 已通过账号检查的操作人；账号停用 / 不存在、机器人账号都抛错 */
 export async function loadWorkflowActor(client: DbClient, userId: string): Promise<WorkflowActor> {
   const user = await client.user.findUnique({ where: { id: userId }, include: USER_ACCESS_INCLUDE });
-  if (!user || !user.active || user.isBot) throw forbidden("账号不存在、已停用或不是真人账号，无法使用 AI 工作流");
+  if (!user || !user.active || user.isBot) throw forbidden("账号不存在、已停用或不是真人账号，无法使用工作流");
   return { id: user.id, permissions: userAccessOf(user).permissions };
 }
 

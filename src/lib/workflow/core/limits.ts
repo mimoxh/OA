@@ -1,4 +1,4 @@
-/** AI 工作流的规模与运行上限，编辑器、校验与执行器共用 */
+/** 工作流的规模与运行上限，编辑器、校验与执行器共用 */
 
 export const MAX_NODES = 100;
 export const MAX_EDGES = 200;

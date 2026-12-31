@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Loader2, RotateCcw } from "lucide-react";
-import { listWorkflowVersionsAction } from "@/app/(app)/studio/workflows/actions";
+import { listWorkflowVersionsAction } from "@/app/(app)/workflows/actions";
 import { Avatar } from "@/components/ui/avatar";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";

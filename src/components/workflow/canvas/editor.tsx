@@ -7,7 +7,7 @@ import "@xyflow/react/dist/style.css";
 import "./canvas.css";
 import { CloudUpload, History, Send, Users, Zap } from "lucide-react";
 import { toast } from "sonner";
-import { saveWorkflowDraftAction } from "@/app/(app)/studio/workflows/actions";
+import { saveWorkflowDraftAction } from "@/app/(app)/workflows/actions";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";

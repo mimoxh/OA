@@ -296,7 +296,7 @@ describe("成员", () => {
 
 describe("「AI 协作」入口", () => {
   it("有 ai:use 进协作中心；只有 workflow:view 的成员直接进入工作流", () => {
-    assert.deepEqual(studioEntry(["workflow:view"]), { href: "/studio/workflows", ai: false, workflows: true });
+    assert.deepEqual(studioEntry(["workflow:view"]), { href: "/workflows", ai: false, workflows: true });
     for (const perms of [["ai:use", "workflow:view"], ["admin"]]) assert.deepEqual(studioEntry(perms), { href: "/studio", ai: true, workflows: true });
     assert.deepEqual(studioEntry(["ai:use"]), { href: "/studio", ai: true, workflows: false });
     for (const perms of [["docs:view"], []]) assert.equal(studioEntry(perms), null);

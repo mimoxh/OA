@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Loader2, Plus } from "lucide-react";
-import { deleteWorkflowTriggerAction, listWorkflowTriggersAction, saveWorkflowTriggerAction, setWorkflowTriggerEnabledAction } from "@/app/(app)/studio/workflows/actions";
+import { deleteWorkflowTriggerAction, listWorkflowTriggersAction, saveWorkflowTriggerAction, setWorkflowTriggerEnabledAction } from "@/app/(app)/workflows/actions";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";

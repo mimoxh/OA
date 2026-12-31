@@ -35,6 +35,7 @@ import { copyWithToast } from "@/lib/clipboard";
 import { NAV_MODULES, studioEntry } from "@/lib/nav";
 import { firstAdminPage, hasPermission, type Permission } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
+import { workflowHref } from "@/lib/workflow/href";
 import { logout } from "@/app/login/actions";
 import { openCommandPalette } from "./command-palette";
 import { useUnreadCount } from "./use-unread";
@@ -311,7 +312,7 @@ export function AppRail({
   const builtins = [
     { id: "@messages", label: "消息", href: "/messages", icon: <MessageCircle />, show: true, active: pathname.startsWith("/messages"), badge: badgeNode(imUnread) },
     { id: "@inbox", label: "收件箱", href: "/inbox", icon: <Inbox />, show: true, active: pathname.startsWith("/inbox"), badge: badgeNode(unread) },
-    { id: "@studio", label: "AI 协作", href: studioLink?.href ?? "/studio", icon: <BotMessageSquare />, show: !!studioLink, active: pathname.startsWith("/studio"), badge: badgeNode(aiPending) },
+    { id: "@studio", label: "AI 协作", href: studioLink?.href ?? "/studio", icon: <BotMessageSquare />, show: !!studioLink, active: pathname.startsWith("/studio") || inMod(workflowHref()), badge: badgeNode(aiPending) },
     { id: "@docs", label: "云文档", href: "/docs", icon: <FileText />, show: canUse("docs", "docs:view"), active: pathname.startsWith("/docs") },
     { id: "@calendar", label: "日历", href: "/oa/calendar", icon: <CalendarDays />, show: canUse("oa", "oa:view"), active: inCalendar },
     { id: "@work", label: "工作台", href: "/work", icon: <LayoutGrid />, show: true, active: workActive },

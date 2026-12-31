@@ -5,7 +5,7 @@ import Link from "next/link";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, ExternalLink, Play, SkipForward, Square, StepForward } from "lucide-react";
 import { toast } from "sonner";
-import { cancelWorkflowRunAction, listWorkflowRunsAction, startTrialRunAction, stepWorkflowRunAction } from "@/app/(app)/studio/workflows/actions";
+import { cancelWorkflowRunAction, listWorkflowRunsAction, startTrialRunAction, stepWorkflowRunAction } from "@/app/(app)/workflows/actions";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { useAction } from "@/components/ui/use-action";
@@ -13,6 +13,7 @@ import { formatDateTime } from "@/lib/format";
 import type { StatusMeta } from "@/lib/labels";
 import type { ValidationIssue, WorkflowDefinition } from "@/lib/workflow/core/types";
 import { WORKFLOW_NODE_STATUS, WORKFLOW_RUN_MODE, WORKFLOW_RUN_TRIGGER, type RunDetail, type RunListItem } from "@/lib/workflow/definitions-shared";
+import { workflowHref } from "@/lib/workflow/href";
 import { RUN_ERROR_LABELS } from "@/lib/workflow/run-errors";
 import { RunNodeList, RunNodeView, RunStatus } from "./run-detail";
 import { RunInputForm, type StartField } from "./run-input-form";
@@ -214,7 +215,7 @@ export function RunPanel() {
         <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line px-3 text-[12.5px]">
           <RunStatus run={run} />
           <span className="flex-1" />
-          <Link href={`/studio/workflows/${run.workflowId}/runs/${run.id}`} target="_blank" className="inline-flex items-center gap-1 text-ink-3 hover:text-ink">
+          <Link href={workflowHref(run.workflowId, run.id)} target="_blank" className="inline-flex items-center gap-1 text-ink-3 hover:text-ink">
             运行详情
             <ExternalLink className="size-3" />
           </Link>
@@ -261,7 +262,7 @@ export function MobileRunEntry({ workflowId, runs, action }: { workflowId: strin
         <ul className="mt-1 divide-y divide-line">
           {runs.map((r) => (
             <li key={r.id}>
-              <Link href={`/studio/workflows/${workflowId}/runs/${r.id}`} className="flex min-h-12 items-center gap-3 py-2 text-[13px]">
+              <Link href={workflowHref(workflowId, r.id)} className="flex min-h-12 items-center gap-3 py-2 text-[13px]">
                 <RunStatus run={r} />
                 <span className="min-w-0 flex-1 truncate text-ink-2">
                   {WORKFLOW_RUN_MODE[r.mode] ?? r.mode} · {r.retryOfId ? "重跑" : (WORKFLOW_RUN_TRIGGER[r.triggerKind] ?? r.triggerKind)}

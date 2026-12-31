@@ -21,12 +21,13 @@ import { rerunWorkflow, resolveUnknownNode } from "@/lib/workflow/server/rerun";
 import { listRunAudits } from "@/lib/workflow/server/run-audits";
 import { cancelWorkflowRun } from "@/lib/workflow/server/runner";
 import { getWorkflowRun, getWorkflowRunNode, listWorkflowRuns, startPublishedRun, startTrialRun, stepWorkflowRun } from "@/lib/workflow/server/runs";
+import { workflowHref } from "@/lib/workflow/href";
 import type { TriggerInput } from "@/lib/workflow/server/trigger-config";
 import { createWorkflowTrigger, deleteWorkflowTrigger, listWorkflowTriggers, setWorkflowTriggerEnabled, updateWorkflowTrigger } from "@/lib/workflow/server/triggers";
 
 /** 登录与 workflow:view 由 runAction 检查；具体动作的权限点与流程角色由 definitions.ts 检查 */
 const id = z.string().min(1).max(100);
-const revalidate = () => revalidatePath("/studio/workflows");
+const revalidate = () => revalidatePath(workflowHref());
 
 const createSchema = z.object({ name: z.string(), description: z.string() });
 export async function createWorkflowAction(input: z.input<typeof createSchema>) {

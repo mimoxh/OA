@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { Loader2, Send } from "lucide-react";
-import { previewWorkflowPublishAction, submitWorkflowVersionAction } from "@/app/(app)/studio/workflows/actions";
+import { previewWorkflowPublishAction, submitWorkflowVersionAction } from "@/app/(app)/workflows/actions";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { DialogContent } from "@/components/ui/dialog";

@@ -241,7 +241,7 @@ describe("无人值守的工作流", () => {
     const card = await f.card(r.draftId);
     assert.equal(card.status!.label, "已执行");
     assert.ok(card.draft!.action!.undoUntil);
-    assert.match(await noticeOf(r.draftId), new RegExp(`AI 工作流「${run.name}」.*自动执行`));
+    assert.match(await noticeOf(r.draftId), new RegExp(`工作流「${run.name}」.*自动执行`));
     const log = await db.auditLog.findFirstOrThrow({ where: { entityType: "ai_draft", entityId: r.draftId } });
     assert.equal(log.action, "workflow_executed");
     assert.match(log.detail!, new RegExp(`无人值守.*事件触发.*${run.runId}`));
@@ -253,7 +253,7 @@ describe("无人值守的工作流", () => {
     const l2 = await call(run, "crm_change_opportunity_stage", { opportunity: opp.id, stage: "NEGOTIATION" });
     await assertPending(l2, "L2");
     assert.equal((await db.opportunity.findUniqueOrThrow({ where: { id: opp.id } })).stage, "PROPOSAL");
-    assert.match(await noticeOf(l2.draftId), /AI 工作流「/);
+    assert.match(await noticeOf(l2.draftId), /工作流「/);
     assert.doesNotMatch((await noticeOf(l2.draftId)) + l2.note, /巡检/);
 
     const l3 = await call(run, "oa_decide_approval", { instanceId: ids.approval, decision: "approve", comment: "同意" });

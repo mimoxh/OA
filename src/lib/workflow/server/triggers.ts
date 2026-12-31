@@ -17,6 +17,7 @@ import { canViewTask } from "@/lib/pms/task-access";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { audit, notify } from "@/lib/services/notify";
 import { TRIGGER_KIND_LABELS, type WorkflowTriggerItem } from "../definitions-shared";
+import { workflowHref } from "../href";
 import { assertWorkflowAccess } from "./access";
 import { WorkflowDefinitionError, openForChange } from "./definitions";
 import { NodeError, createWorkflowRun, type RootClient } from "./engine";
@@ -219,9 +220,9 @@ export async function pauseAfterLegacyDisable(client: RootClient, now: Date): Pr
     await notify(tx, {
       userIds: users.filter((u) => userAccessOf(u).superAdmin).map((u) => u.id),
       type: "system",
-      title: "AI 工作流已改为常驻功能，触发器保持暂停",
-      body: `升级前这里停用了 AI 工作流。升级后有权限的成员可以使用它；为避免流程自动执行，${done}。需要恢复时，请在流程中逐个启用触发器。`,
-      link: "/studio/workflows",
+      title: "工作流已改为常驻功能，触发器保持暂停",
+      body: `升级前这里停用了工作流。升级后有权限的成员可以使用它；为避免流程自动执行，${done}。需要恢复时，请在流程中逐个启用触发器。`,
+      link: workflowHref(),
     });
   });
 }

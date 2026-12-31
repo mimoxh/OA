@@ -100,7 +100,7 @@ async function cardChat({ client, identity }: ActionExecution): Promise<{ agentI
 async function remind({ client, identity, run }: ActionExecution, title: string, chat: AiToolChat): Promise<void> {
   try {
     const { flush } = await withRealtimeBuffer(() =>
-      notify(client, { userIds: [identity.userId], type: "system", title: `AI 工作流「${run.workflowName}」有操作待你拍板`, body: `${title}。7 天内没有处理会按取消继续。`, link: `/messages/${chat.conversationId}` }),
+      notify(client, { userIds: [identity.userId], type: "system", title: `工作流「${run.workflowName}」有操作待你拍板`, body: `${title}。7 天内没有处理会按取消继续。`, link: `/messages/${chat.conversationId}` }),
     );
     await flush();
   } catch (e) {
