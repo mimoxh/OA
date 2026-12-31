@@ -107,6 +107,7 @@ function prefixDenied(prefix: string, e: unknown): never {
 
 /** propose_action_plan：校验并预检全部步骤，在会话中发出计划卡（不执行任何步骤） */
 export async function proposeActionPlan(ctx: ActionContext, input: PlanInput): Promise<unknown> {
+  if (ctx.source === "workflow") throw new ToolDenied("工作流不能提交复合计划：请在画布上编排步骤");
   const chat = ctx.chat;
   if (!chat) throw new ToolDenied("只能在聊天中提交复合计划（需要在会话中生成计划卡）");
   const actions = input.steps.map((s) => s.action);
