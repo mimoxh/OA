@@ -23,6 +23,7 @@ export const AUDIT_ENTITY_LABELS: Record<string, string> = {
   workflow: "工作流",
   workflow_version: "工作流版本",
   workflow_mcp_server: "工作流 MCP Server",
+  workflow_database: "工作流外部数据库",
   workflow_retention: "工作流运行保留期",
   workflow_skill: "工作流 Skill",
   document: "文档",

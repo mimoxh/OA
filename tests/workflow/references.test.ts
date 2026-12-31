@@ -1,4 +1,4 @@
-// 工单 105：删除 HTTP 连接、MCP Server、Skill 前统一检查引用；看不到的流程只计数；删除与送审并发时不留下悬空引用
+// 工单 105、304：删除 HTTP 连接、MCP Server、外部数据库、Skill 前统一检查引用；看不到的流程只计数；删除与送审并发时不留下悬空引用
 import "./setup-db";
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
@@ -7,6 +7,7 @@ import path from "node:path";
 import { before, beforeEach, describe, it } from "node:test";
 import { db } from "@/lib/db";
 import { deleteWorkflowConnection, listWorkflowConnections } from "@/lib/workflow/connect/connections";
+import { deleteWorkflowDatabase } from "@/lib/workflow/connect/databases";
 import { deleteWorkflowMcpServer, listWorkflowMcpServers } from "@/lib/workflow/connect/mcp-servers";
 import { deleteWorkflowSkill, getWorkflowSkillHistory, listWorkflowSkills } from "@/lib/workflow/connect/skills";
 import type { ReferenceKind } from "@/lib/workflow/connect/references-shared";
@@ -33,7 +34,9 @@ beforeEach(async () => {
   await db.workflowSkill.deleteMany();
   await db.workflowMcpServer.deleteMany();
   await db.workflowConnection.deleteMany();
+  await db.workflowDatabase.deleteMany();
   await addConnection("c");
+  await db.workflowDatabase.create({ data: { id: "ext-db", name: "报表库", kind: "postgres", database: "reports", createdById: "manager" } });
   await db.workflowMcpServer.create({ data: { id: "m", name: "工单 MCP", url: "https://mcp.test/", createdById: "manager", tools: { create: { name: "t", schemaHash: "h", enabled: true } } } });
   await addSkill("s", "prompt", { agentId: "a", prompt: "写" });
 });
@@ -43,11 +46,11 @@ const addSkill = (id: string, kind: string, ...configs: unknown[]) =>
   db.workflowSkill.create({ data: { id, name: `技能 ${id}`, kind, createdById: "manager", revisions: { create: configs.map((c, i) => ({ revision: i + 1, configJson: JSON.stringify(c), createdById: "manager" })) } } });
 const httpConfig = (connectionId: string) => ({ connectionId, method: "GET", url: "/a", headers: [], body: "" });
 
-const NODES = { connection: raw("n", "http", httpConfig("c")), mcp_server: raw("n", "mcp", { serverId: "m", toolName: "t", args: [] }), skill: raw("n", "skill", { skillId: "s", args: [] }) };
-const IDS: Record<ReferenceKind, string> = { connection: "c", mcp_server: "m", skill: "s" };
+const NODES = { connection: raw("n", "http", httpConfig("c")), mcp_server: raw("n", "mcp", { serverId: "m", toolName: "t", args: [] }), database: raw("n", "sql", { databaseId: "ext-db", sql: "SELECT 1" }), skill: raw("n", "skill", { skillId: "s", args: [] }) };
+const IDS: Record<ReferenceKind, string> = { connection: "c", mcp_server: "m", database: "ext-db", skill: "s" };
 const KINDS = Object.keys(IDS) as ReferenceKind[];
 const flowOf = (node: ReturnType<typeof raw>) => JSON.stringify(def([start([]), node, end()], ["start>n", "n>end"]));
-const remove = (kind: ReferenceKind) => ({ connection: deleteWorkflowConnection, mcp_server: deleteWorkflowMcpServer, skill: deleteWorkflowSkill })[kind](db, "manager", IDS[kind]);
+const remove = (kind: ReferenceKind) => ({ connection: deleteWorkflowConnection, mcp_server: deleteWorkflowMcpServer, database: deleteWorkflowDatabase, skill: deleteWorkflowSkill })[kind](db, "manager", IDS[kind]);
 const find = (kind: ReferenceKind, id = IDS[kind]) => findReferences(db, "manager", kind, id);
 
 const addFlow = (id: string, draftJson = "{}", ownerId = "manager") => db.workflow.create({ data: { id, name: `流程 ${id}`, ownerId, draftJson } });

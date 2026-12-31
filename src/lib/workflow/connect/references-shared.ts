@@ -1,6 +1,6 @@
-// HTTP 连接、MCP Server 与 Skill 的引用，页面与服务端共用（只能放客户端可引用的内容）
+// HTTP 连接、MCP Server、外部数据库与 Skill 的引用，页面与服务端共用（只能放客户端可引用的内容）
 
-export type ReferenceKind = "connection" | "mcp_server" | "skill";
+export type ReferenceKind = "connection" | "mcp_server" | "database" | "skill";
 
 /** 流程里哪一处在用；历史版本不算 */
 export type ReferencePlace = "draft" | "pending" | "published" | "run";

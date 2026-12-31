@@ -3461,6 +3461,38 @@ model WorkflowConnection {
   @@index([enabled, name])
 }
 
+// 管理员登记的外部数据库，流程只能选用这里的
+model WorkflowDatabase {
+  id                  String    @id @default(cuid())
+  name                String
+  // postgres | mysql | sqlite
+  kind                String
+  // sqlite 没有主机、端口、用户名与密码
+  host                String?
+  port                Int?
+  // 数据库名；sqlite 为服务器上的绝对路径
+  database            String
+  username            String?
+  // AES-256-GCM 密文（src/lib/ai/secret.ts），明文不返回前端、不写日志
+  secretEncrypted     String?
+  // VERIFY 加密并校验证书与主机名 | DISABLE 不加密
+  tlsMode             String    @default("VERIFY")
+  // READ_ONLY | READ_WRITE
+  accessMode          String    @default("READ_ONLY")
+  // 云元数据与链路本地地址不受此开关影响，始终拦截
+  allowPrivateNetwork Boolean   @default(false)
+  enabled             Boolean   @default(true)
+  // 没测试过为空；连接信息变化后清空
+  lastTestOk          Boolean?
+  lastTestAt          DateTime?
+  lastError           String?
+  createdById         String
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@index([enabled, name])
+}
+
 // 工作流调用的外部 MCP Server。与 Hermes 接入 OA 用的 MCP 无关
 model WorkflowMcpServer {
   id                  String            @id @default(cuid())

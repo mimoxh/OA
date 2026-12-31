@@ -67,11 +67,19 @@ export type OutboundOptions = {
 };
 
 const targetOf = (url: URL) => `${url.protocol}//${url.host}`;
-const hostOf = (url: URL) => url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+/** 去掉 IPv6 的方括号与末尾的点 */
+export const hostOf = (url: URL) => url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
 
 function assertAddress(ip: string, target: string, allowPrivate: boolean): void {
   if (isMetadataAddress(ip) || isLinkLocalAddress(ip)) throw new WorkflowOutboundError("address_blocked", `${target} 指向云元数据或链路本地地址，已拦截（该限制不可放行）`);
   if (!allowPrivate && isPrivateAddress(ip)) throw new WorkflowOutboundError("address_blocked", `${target} 指向内网、环回或保留地址，已拦截。如果是可信的内网服务，请管理员在连接中允许访问内网`);
+}
+
+/** 不查 DNS 的主机校验，外部数据库也用它；target 只用于报错 */
+export function assertOutboundHost(host: string, target: string, allowPrivate: boolean): void {
+  if (isIP(host)) assertAddress(host, target, allowPrivate);
+  else if (isMetadataHost(host)) throw new WorkflowOutboundError("address_blocked", `${target} 指向云元数据或链路本地地址，已拦截（该限制不可放行）`);
+  else if (!allowPrivate && isPrivateHostname(host)) throw new WorkflowOutboundError("address_blocked", `${target} 是内网主机名，已拦截。如果是可信的内网服务，请管理员在连接中允许访问内网`);
 }
 
 /** 不查 DNS 的校验：协议、账号密码、主机名与字面量 IP。保存连接时用，请求前会再查一次 */
@@ -80,10 +88,7 @@ export function assertOutboundUrl(raw: string, allowPrivate: boolean): URL {
   if (!url || !url.hostname) throw new WorkflowOutboundError("invalid_url", "地址格式不正确，例如 https://api.example.com");
   if (url.protocol !== "http:" && url.protocol !== "https:") throw new WorkflowOutboundError("invalid_url", "地址仅支持 http 或 https");
   if (url.username || url.password) throw new WorkflowOutboundError("invalid_url", "地址不能包含账号密码，请使用连接的认证方式");
-  const host = hostOf(url);
-  if (isIP(host)) assertAddress(host, targetOf(url), allowPrivate);
-  else if (isMetadataHost(host)) throw new WorkflowOutboundError("address_blocked", `${targetOf(url)} 指向云元数据或链路本地地址，已拦截（该限制不可放行）`);
-  else if (!allowPrivate && isPrivateHostname(host)) throw new WorkflowOutboundError("address_blocked", `${targetOf(url)} 是内网主机名，已拦截。如果是可信的内网服务，请管理员在连接中允许访问内网`);
+  assertOutboundHost(hostOf(url), targetOf(url), allowPrivate);
   return url;
 }
 
@@ -91,27 +96,33 @@ type Address = { address: string; family: number };
 
 const systemResolve: ResolveHost = (host) => lookup(host, { all: true, verbatim: true });
 
-async function resolveAddresses(url: URL, options: OutboundOptions): Promise<Address[]> {
-  const host = hostOf(url);
+/** 解析一次并校验全部结果；host 须先经过 assertOutboundHost。连接必须固定到返回的地址，见 pinnedLookup */
+export async function resolveOutboundHost(host: string, target: string, options: Pick<OutboundOptions, "allowPrivateNetwork" | "resolve">): Promise<Address[]> {
   if (isIP(host)) return [{ address: host, family: isIP(host) }];
   let found: Address[];
   try {
     found = await (options.resolve ?? systemResolve)(host);
   } catch (e) {
-    throw new WorkflowOutboundError("dns_failed", `${targetOf(url)} 域名解析失败${errorCode(e)}`);
+    throw new WorkflowOutboundError("dns_failed", `${target} 域名解析失败${errorCode(e)}`);
   }
-  if (!found.length) throw new WorkflowOutboundError("dns_failed", `${targetOf(url)} 域名没有解析到任何地址`);
-  for (const { address } of found) assertAddress(address, targetOf(url), !!options.allowPrivateNetwork);
+  if (!found.length) throw new WorkflowOutboundError("dns_failed", `${target} 域名没有解析到任何地址`);
+  for (const { address } of found) assertAddress(address, target, !!options.allowPrivateNetwork);
   return found.map(({ address }) => ({ address, family: isIP(address) }));
 }
 
+/** 代替系统 DNS 的 lookup，只给出已校验的地址 */
+export const pinnedLookup =
+  (addresses: Address[]): LookupFunction =>
+  (_host, opts, callback) =>
+    opts.all ? callback(null, addresses) : callback(null, addresses[0].address, addresses[0].family);
+
 /** 只取错误码，原始错误信息可能含请求内容 */
-function errorCode(e: unknown): string {
+export function errorCode(e: unknown): string {
   const code = (e as NodeJS.ErrnoException | null)?.code;
   return typeof code === "string" && /^[A-Z0-9_]{1,64}$/.test(code) ? `（${code}）` : "";
 }
 
-const TLS_ERROR = /^(ERR_TLS|ERR_SSL|EPROTO|CERT_|SELF_SIGNED|DEPTH_ZERO|UNABLE_TO_|INVALID_CA|INVALID_PURPOSE|HOSTNAME_MISMATCH|PATH_LENGTH|CRL_)/;
+export const TLS_ERROR = /^(ERR_TLS|ERR_SSL|EPROTO|CERT_|SELF_SIGNED|DEPTH_ZERO|UNABLE_TO_|INVALID_CA|INVALID_PURPOSE|HOSTNAME_MISMATCH|PATH_LENGTH|CRL_)/;
 
 function connectionError(e: unknown, target: string): WorkflowOutboundError {
   const code = (e as NodeJS.ErrnoException | null)?.code ?? "";
@@ -245,10 +256,9 @@ export async function workflowSafeFetch(input: string | URL | Request, init: Req
       resolve(new Response(body, init));
     };
 
-    resolveAddresses(url, options)
+    resolveOutboundHost(hostOf(url), target, options)
       .then((addresses) => {
         if (settled) return;
-        const pinned: LookupFunction = (_host, opts, callback) => (opts.all ? callback(null, addresses) : callback(null, addresses[0].address, addresses[0].family));
         const host = hostOf(url);
         const common: http.RequestOptions = {
           host,
@@ -258,7 +268,7 @@ export async function workflowSafeFetch(input: string | URL | Request, init: Req
           // 请求体已整个在内存里，写明长度，不用分块传输
           headers: { ...request.headers, host: url.host, "accept-encoding": "identity", connection: "close", ...(request.body && { "content-length": request.body.byteLength }) },
           agent: false,
-          lookup: pinned,
+          lookup: pinnedLookup(addresses),
           maxHeaderSize: OUTBOUND_MAX_HEADER_BYTES,
         };
         outgoing =
