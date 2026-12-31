@@ -44,7 +44,7 @@ export type McpTarget = {
 
 export type McpOptions = { signal?: AbortSignal; timeoutMs?: number; connectTimeoutMs?: number; outbound?: Pick<OutboundOptions, "resolve" | "ca"> };
 
-export type McpToolInfo = { name: string; description: string | null; inputSchema: Record<string, unknown>; schemaHash: string };
+export type McpToolInfo = { name: string; description: string | null; inputSchema: Record<string, unknown>; schemaHash: string; /** 对方自称只读，不可信，只用于展示 */ readOnlyHint: boolean };
 export type McpHandshake = {
   protocolVersion: string;
   transport: McpTransportKind;
@@ -117,13 +117,13 @@ export function toolSchemaHash(inputSchema: unknown): string {
 }
 
 /** 名称是调用时的标识，不能截短或改写，不合格的整个略过 */
-function readTool(tool: { name: string; description?: string; inputSchema: Record<string, unknown> }, secrets: readonly string[]): McpToolInfo | null {
+function readTool(tool: { name: string; description?: string; inputSchema: Record<string, unknown>; annotations?: { readOnlyHint?: boolean } }, secrets: readonly string[]): McpToolInfo | null {
   const { name, inputSchema } = tool;
   if (!name || name.length > MAX_NAME || /[\p{Cc}\p{Cf}]/u.test(name) || redact(name, secrets) !== name) return null;
   if (tooDeep(inputSchema)) return null;
   const json = JSON.stringify(inputSchema);
   if (utf8Bytes(json) > MAX_SCHEMA_BYTES || redact(json, secrets) !== json) return null;
-  return { name, description: plainLine(tool.description ?? "", MAX_DESCRIPTION, secrets) || null, inputSchema, schemaHash: toolSchemaHash(inputSchema) };
+  return { name, description: plainLine(tool.description ?? "", MAX_DESCRIPTION, secrets) || null, inputSchema, schemaHash: toolSchemaHash(inputSchema), readOnlyHint: tool.annotations?.readOnlyHint === true };
 }
 
 function readResult(result: CallToolResult, secrets: readonly string[]): McpCallOutput {

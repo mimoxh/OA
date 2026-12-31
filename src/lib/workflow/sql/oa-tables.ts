@@ -78,7 +78,7 @@ const FORBIDDEN: Record<ForbiddenModel, string> = {
   OrcaProjectMergeOverride: ORCA, OrcaProjectMergeSuggestion: ORCA, OrcaHostSetup: ORCA, OrcaWorktree: ORCA, OrcaBotItem: ORCA, OrcaBotItemLink: ORCA, OrcaAutomation: ORCA, OrcaRun: ORCA, OrcaWorker: ORCA,
   OrcaImThreadBinding: ORCA, OrcaTaskLink: ORCA, OrcaNativeGroup: ORCA, OrcaNativeGroupMember: ORCA, OrcaGroupBotMember: ORCA, OrcaGroupBranch: ORCA, OrcaGroupBranchRead: ORCA,
   Workflow: WORKFLOW, WorkflowMember: WORKFLOW, WorkflowVersion: WORKFLOW, WorkflowRun: WORKFLOW, WorkflowNodeRun: WORKFLOW, WorkflowTrigger: WORKFLOW, WorkflowEvent: WORKFLOW, WorkflowConnection: WORKFLOW,
-  WorkflowMcpServer: WORKFLOW, WorkflowMcpTool: WORKFLOW, WorkflowSkill: WORKFLOW, WorkflowSkillRevision: WORKFLOW,
+  WorkflowMcpServer: WORKFLOW, WorkflowMcpTool: WORKFLOW, WorkflowSkill: WORKFLOW, WorkflowSkillRevision: WORKFLOW, WorkflowTriggerHistory: WORKFLOW, WorkflowDatabase: WORKFLOW, WorkflowAiUsage: WORKFLOW,
 };
 
 export type ModelAccess = { access: "open"; table: OaTableName; columns: readonly string[] } | { access: "forbidden"; reason: string };

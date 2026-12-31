@@ -542,7 +542,7 @@ describe("运行身份：每个节点执行前重验", () => {
       seen = [x.identity.userId, x.identity.permissions.includes("workflow:run"), typeof x.identity.dataScopes];
       throw new NodeError("permission_denied", "查看范围不含该项目");
     };
-    const id = await enqueue(chain("a"));
+    const id = await enqueue(chain("a"), { triggerKind: "SCHEDULE" });
     await tick();
     assert.deepEqual(seen, ["worker", true, "object"]);
     assert.equal((await run(id)).error, "permission_denied");

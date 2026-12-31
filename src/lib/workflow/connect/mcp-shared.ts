@@ -67,6 +67,8 @@ export type McpTestResult =
       /** 定义有变化，已停用等待重新确认 */
       changed: number;
       missing: number;
+      /** 对方自称只读的工具，只给管理员参考，不影响读写标注 */
+      readOnlyHints: string[];
       skipped: number;
       complete: boolean;
     }

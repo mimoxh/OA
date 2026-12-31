@@ -29,7 +29,7 @@ export const PLUGIN_MODULES = [
 ] as const;
 
 /** 常驻能力：没有启停开关，AppSetting 里的记录不起作用；能否使用只看权限点 */
-export const ALWAYS_ON_MODULES = [{ key: "workflow", name: "AI 工作流", description: "图形化编排 AI 流程，按版本发布与运行，支持接入 Skills 与 MCP" }] as const;
+export const ALWAYS_ON_MODULES = [{ key: "workflow", name: "工作流", description: "图形化编排 AI 流程，按版本发布与运行，支持接入 Skills 与 MCP" }] as const;
 
 export const MODULES = [...CORE_MODULES, ...PLUGIN_MODULES, ...ALWAYS_ON_MODULES] as const;
 
@@ -188,7 +188,7 @@ export const PERMISSION_GROUPS = [
   },
   {
     key: "workflow",
-    label: "AI 工作流",
+    label: "工作流",
     description: "编排、发布与运行 AI 流程（除权限点外，还需是该流程的所有者或成员）",
     app: "workflow",
     items: [

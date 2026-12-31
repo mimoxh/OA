@@ -6,16 +6,20 @@ import { Button, IconButton } from "@/components/ui/button";
 import { Checkbox, Label, Select } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { typeName, typeOfDecl } from "@/lib/workflow/core/expression/value-type";
-import { MAX_WHILE_ITERATIONS } from "@/lib/workflow/core/limits";
+import { MAX_APPROVAL_TIMEOUT_HOURS, MAX_WHILE_ITERATIONS } from "@/lib/workflow/core/limits";
 import type { WorkflowEdge, WorkflowNode, WorkflowNodeType } from "@/lib/workflow/core/types";
 import { nodeKind, nodeTitle } from "@/lib/workflow/editor/node-catalog";
 import { connect, connectProblem, nextSteps, placeProblem, removeElements, setParent, updateNode } from "@/lib/workflow/editor/operations";
-import type { ApprovalFlowOption } from "@/lib/workflow/definitions-shared";
+import { approvalParamFields } from "@/lib/workflow/editor/param-fields";
 import { RISK_COLOR, actionHandling } from "@/lib/workflow/publish-shared";
 import { SKILL_KIND_LABELS } from "@/lib/workflow/connect/skills-shared";
 import { NodeIcon } from "../node-icon";
 import { useDefinition, useEditor, useSelection } from "./context";
 import { ExpressionField, FieldErrors, FieldNode, ListField, SelectField, TextField, TypeSelect, freshName, useFieldErrors } from "./fields";
+import { HttpBranchFields } from "./http-branch-fields";
+import { FixedControl } from "./param-form/fixed-control";
+import { EXPRESSION_ONLY, ParamForm, TEXT_EXAMPLE, argsFor, paramItem, type ParamItem } from "./param-form/param-form";
+import { SkillRevisionBadge } from "./skill-revision-badge";
 
 type NodeOf<T extends WorkflowNodeType> = Extract<WorkflowNode, { type: T }>;
 /** field 决定撤销时哪些输入并为一步 */
@@ -45,7 +49,7 @@ export function Inspector() {
     <aside
       aria-label="配置"
       data-workflow-inspector={node?.id ?? ""}
-      className={cn("flex w-80 shrink-0 flex-col overflow-y-auto border-l border-line-chrome bg-canvas max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-10 max-lg:shadow-pop", !count && "max-lg:hidden")}
+      className={cn("relative flex w-80 shrink-0 flex-col overflow-y-auto border-l border-line-chrome bg-canvas max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-10 max-lg:shadow-pop", !count && "max-lg:hidden")}
     >
       {/* fieldset 一次性禁用全部控件：只读时能看不能改 */}
       <fieldset disabled={!canEdit} className="min-w-0">
@@ -402,59 +406,13 @@ function LoopConfig({ node, update }: { node: NodeOf<"loop">; update: Update }) 
   );
 }
 
-type Arg = { key: string; value: string };
-type Param = { key: string; label?: string; required: boolean; hint?: string; placeholder?: string };
-
-/** 必填参数先占位，没填时能定位到输入框；换了对象时保留同名参数 */
-const argsFor = (params: readonly Param[], args: readonly Arg[]): Arg[] => params.flatMap((p) => args.find((a) => a.key === p.key) ?? (p.required ? [{ key: p.key, value: "" }] : []));
-
-/** 按声明逐个填写参数；声明里没有的列在最后，只能移除。params 为 null 表示还没选，或选的已不可用 */
-function ArgFields({ args, params, onChange }: { args: readonly Arg[]; params: readonly Param[] | null; onChange: (args: Arg[], field: string) => void }) {
-  const errors = useFieldErrors("config.args");
-  /** 选填参数清空就是不传 */
-  const setArg = ({ key, required }: Param, value: string) => {
-    const next = args.some((a) => a.key === key) ? args.map((a) => (a.key === key ? { ...a, value } : a)) : [...args, { key, value }];
-    onChange(value || required ? next : args.filter((a) => a.key !== key), `args.${key}`);
-  };
-  const unknown = args.filter((a) => !params?.some((p) => p.key === a.key));
-  return (
-    <>
-      {params?.map((p) => {
-        const i = args.findIndex((a) => a.key === p.key);
-        return (
-          <ExpressionField key={p.key} field={i < 0 ? `config.args.${p.key}` : `config.args.${i}.value`} label={p.label ?? p.key} required={p.required} hint={p.hint} placeholder={p.placeholder ?? "表达式"} value={args[i]?.value ?? ""} onChange={(value) => setArg(p, value)} />
-        );
-      })}
-      <FieldErrors errors={errors} />
-      {params && !params.length && <p className="text-[13px] text-ink-3">不需要参数。</p>}
-      {unknown.length > 0 && (
-        <div className="space-y-1.5" data-unknown-args>
-          <Label>{params ? "没有声明的参数" : "参数"}</Label>
-          {unknown.map((a) => (
-            <div key={a.key} className="flex items-center gap-1 text-[13px] text-ink-2">
-              <span className="min-w-0 flex-1 break-all font-mono text-[12.5px]">
-                {a.key} = {a.value}
-              </span>
-              <IconButton title={`移除 ${a.key}`} aria-label={`移除参数 ${a.key}`} onClick={() => onChange(args.filter((x) => x !== a), "args")}>
-                <X className="size-3.5" />
-              </IconButton>
-            </div>
-          ))}
-        </div>
-      )}
-    </>
-  );
-}
-
-const TEXT_EXAMPLE = '如 "本周"';
-
 function ActionConfig({ node, update }: { node: NodeOf<"action">; update: Update }) {
   const { actions } = useEditor().options;
   const { actionKey, args } = node.config;
   const chosen = actions.find((a) => a.key === actionKey);
   const set = (config: Partial<typeof node.config>, field: string) => update({ ...node, config: { ...node.config, ...config } }, field);
-  const paramsOf = (key: string): Param[] | null =>
-    actions.find((a) => a.key === key)?.params.map((p) => ({ key: p.key, required: p.required, hint: [typeName(typeOfDecl(p.type)), p.description].filter(Boolean).join(" · "), placeholder: p.type.type === "string" ? TEXT_EXAMPLE : undefined })) ?? null;
+  const paramsOf = (key: string): ParamItem[] | null =>
+    actions.find((a) => a.key === key)?.fields.map(paramItem) ?? null;
   return (
     <>
       <SelectField field="config.actionKey" label="动作" required value={actionKey} hint={chosen?.description} onChange={(key) => set({ actionKey: key, args: argsFor(paramsOf(key) ?? [], args) }, "actionKey")}>
@@ -486,7 +444,7 @@ function ActionConfig({ node, update }: { node: NodeOf<"action">; update: Update
           <p className="mt-1 text-xs text-ink-3">定时与事件触发时：{actionHandling(chosen.key)}。取消或 7 天内没有处理，走「未通过」。</p>
         </div>
       )}
-      <ArgFields args={args} params={paramsOf(actionKey)} onChange={(next, field) => set({ args: next }, field)} />
+      <ParamForm args={args} params={paramsOf(actionKey)} onChange={(next, field) => set({ args: next }, field)} />
     </>
   );
 }
@@ -543,6 +501,7 @@ function HttpConfig({ node, update }: { node: NodeOf<"http">; update: Update }) 
       {method !== "GET" && (
         <ExpressionField field="config.body" label="请求体" template rows={5} placeholder={'{"title": {{ json(nodes.start.title) }}}'} hint="JSON 里插入文字用 json()，会自动加引号并转义。" value={config.body} onChange={(body) => set({ body }, "body")} />
       )}
+      <HttpBranchFields config={config} onChange={set} />
     </>
   );
 }
@@ -554,7 +513,7 @@ function McpConfig({ node, update }: { node: NodeOf<"mcp">; update: Update }) {
   const own = tools.filter((t) => t.serverId === serverId);
   const tool = own.find((t) => t.name === toolName);
   const set = (config: Partial<typeof node.config>, field: string) => update({ ...node, config: { ...node.config, ...config } }, field);
-  const paramsOf = (name: string): Param[] | null => own.find((t) => t.name === name)?.params.map((p) => ({ key: p.name, required: p.required })) ?? null;
+  const paramsOf = (name: string): ParamItem[] | null => own.find((t) => t.name === name)?.fields.map(paramItem) ?? null;
   return (
     <>
       <SelectField field="config.serverId" label="MCP Server" required value={serverId} hint={servers.length ? undefined : "还没有可用的工具，请管理员在「系统设置 → 工作流」登记 Server 并启用工具。"} onChange={(id) => set({ serverId: id, toolName: "", args: [] }, "serverId")}>
@@ -571,7 +530,7 @@ function McpConfig({ node, update }: { node: NodeOf<"mcp">; update: Update }) {
         label="工具"
         required
         value={toolName}
-        hint={tool ? (tool.effect === "READ" ? "只读。" : "会修改数据：发布审批时逐项列出，通过后自动调用。") : "只列出管理员已启用的工具。"}
+        hint={tool ? (tool.effect === "READ" ? "只读：试运行也会真实调用。" : "会修改数据：试运行只模拟；发布审批时逐项列出，通过后自动调用。") : "只列出管理员已启用的工具。"}
         onChange={(name) => set({ toolName: name, args: argsFor(paramsOf(name) ?? [], args) }, "toolName")}
       >
         <option value="">选择工具</option>
@@ -582,7 +541,7 @@ function McpConfig({ node, update }: { node: NodeOf<"mcp">; update: Update }) {
           </option>
         ))}
       </SelectField>
-      <ArgFields args={args} params={paramsOf(toolName)} onChange={(next, field) => set({ args: next }, field)} />
+      <ParamForm args={args} params={paramsOf(toolName)} onChange={(next, field) => set({ args: next }, field)} />
     </>
   );
 }
@@ -592,7 +551,7 @@ function SkillConfig({ node, update }: { node: NodeOf<"skill">; update: Update }
   const { skillId, args } = node.config;
   const skill = skills.find((s) => s.id === skillId);
   const set = (config: Partial<typeof node.config>, field: string) => update({ ...node, config: { ...node.config, ...config } }, field);
-  const paramsOf = (id: string): Param[] | null => skills.find((s) => s.id === id)?.params.map((p) => ({ key: p.key, label: p.label?.trim() || p.key, required: p.required, hint: typeName(typeOfDecl(p.type)), placeholder: p.type.type === "string" ? TEXT_EXAMPLE : undefined })) ?? null;
+  const paramsOf = (id: string): ParamItem[] | null => skills.find((s) => s.id === id)?.params.map((p) => ({ key: p.key, label: p.label?.trim() || p.key, required: p.required, typeHint: typeName(typeOfDecl(p.type)), placeholder: p.type.type === "string" ? TEXT_EXAMPLE : undefined, control: EXPRESSION_ONLY })) ?? null;
   return (
     <>
       <SelectField
@@ -611,20 +570,26 @@ function SkillConfig({ node, update }: { node: NodeOf<"skill">; update: Update }
           </option>
         ))}
       </SelectField>
-      <ArgFields args={args} params={paramsOf(skillId)} onChange={(next, field) => set({ args: next }, field)} />
+      <SkillRevisionBadge node={node} />
+      <ParamForm args={args} params={paramsOf(skillId)} onChange={(next, field) => set({ args: next }, field)} />
     </>
   );
 }
 
-const FORM_FIELD_HINT: Record<string, string> = { number: "数字", date: '日期，如 "2026-05-01"', user: "成员的 id" };
+const TIMEOUT_HOURS = { kind: "number", integer: true, min: 1, max: MAX_APPROVAL_TIMEOUT_HOURS } as const;
+const DEFAULT_TIMEOUT_HOURS = 24;
 
 function ApprovalConfig({ node, update }: { node: NodeOf<"approval">; update: Update }) {
   const { approvalFlows } = useEditor().options;
-  const { flowKey, title, args } = node.config;
+  const { flowKey, title, args, timeoutHours, onTimeout, trialResult } = node.config;
   const flow = approvalFlows.find((f) => f.key === flowKey);
   const set = (config: Partial<typeof node.config>, field: string) => update({ ...node, config: { ...node.config, ...config } }, field);
-  const paramOf = (f: ApprovalFlowOption["fields"][number]): Param => ({ key: f.name, label: f.label, required: f.required, hint: f.type === "select" ? `选项：${(f.options ?? []).join("、")}` : FORM_FIELD_HINT[f.type], placeholder: f.type === "number" ? "如 nodes.start.amount" : TEXT_EXAMPLE });
-  const paramsOf = (key: string): Param[] | null => approvalFlows.find((f) => f.key === key)?.fields.map(paramOf) ?? null;
+  const paramsOf = (key: string): ParamItem[] | null => {
+    const found = approvalFlows.find((f) => f.key === key);
+    return found ? approvalParamFields(found.fields).map(paramItem) : null;
+  };
+  const setOnTimeout = (next: NonNullable<typeof onTimeout> | "") =>
+    set(next ? { onTimeout: next, timeoutHours: timeoutHours ?? DEFAULT_TIMEOUT_HOURS } : { onTimeout: undefined, timeoutHours: undefined, ...(trialResult === "timeout" ? { trialResult: undefined } : {}) }, "onTimeout");
   return (
     <>
       <SelectField field="config.flowKey" label="审批流程" required value={flowKey} hint="以运行身份为申请人发起。不触发业务记账：通过后只继续流程，不会记账或改动业务单据。" onChange={(key) => set({ flowKey: key, args: argsFor(paramsOf(key) ?? [], args) }, "flowKey")}>
@@ -637,7 +602,22 @@ function ApprovalConfig({ node, update }: { node: NodeOf<"approval">; update: Up
         ))}
       </SelectField>
       <ExpressionField field="config.title" label="审批标题" required template placeholder="如 确认 {{ nodes.start.topic }}" value={title} onChange={(next) => set({ title: next }, "title")} />
-      <ArgFields args={args} params={paramsOf(flowKey)} onChange={(next, field) => set({ args: next }, field)} />
+      <ParamForm args={args} params={paramsOf(flowKey)} onChange={(next, field) => set({ args: next }, field)} />
+      <SelectField field="config.onTimeout" label="一直没人处理时" value={onTimeout ?? (timeoutHours === undefined ? "" : "unset")} hint={onTimeout ? "到期后审批单自动撤回，审批人不能再处理。" : "流程停在这一步，直到有人处理。"} onChange={(next) => setOnTimeout(next as NonNullable<typeof onTimeout> | "")}>
+        <option value="">一直等</option>
+        {onTimeout === undefined && timeoutHours !== undefined && <option value="unset">请选择</option>}
+        <option value="timeout">到期走「超时」出口</option>
+        <option value="reject">到期按驳回处理</option>
+        <option value="fail">到期让这一步失败</option>
+      </SelectField>
+      {(onTimeout || timeoutHours !== undefined) && (
+        <FixedControl control={TIMEOUT_HOURS} field="config.timeoutHours" label="等待几小时" required hint="从发起审批算起，最长 30 天" value={String(timeoutHours ?? "")} onChange={(next) => Number(next) > 0 && set({ timeoutHours: Number(next) }, "timeoutHours")} />
+      )}
+      <SelectField field="config.trialResult" label="试运行时模拟" value={trialResult ?? "approved"} hint="试运行不会真的发起审批，也不通知任何人。只影响试运行。" onChange={(next) => set({ trialResult: next === "approved" ? undefined : (next as typeof trialResult) }, "trialResult")}>
+        <option value="approved">审批通过</option>
+        <option value="rejected">审批驳回</option>
+        {(onTimeout || trialResult === "timeout") && <option value="timeout">等待超时</option>}
+      </SelectField>
     </>
   );
 }

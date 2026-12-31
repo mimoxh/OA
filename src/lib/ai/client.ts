@@ -1,3 +1,4 @@
+import { maxTokensProblem, modelLimits, openAiMaxTokensKey } from "./model-limits";
 import { AI_PROVIDER_DEFAULT_BASE_URL, HERMES_DEFAULT_MODEL, HERMES_DEFAULT_PORT, type AiProviderKind } from "./shared";
 import { assertAiUrlAllowed, joinAiUrl, type AiEndpointPath } from "./url";
 
@@ -55,7 +56,8 @@ export class AiServiceError extends Error {
 const TEST_TIMEOUT_MS = 10_000;
 export const CHAT_TIMEOUT_MS = 180_000;
 export const ANTHROPIC_VERSION = "2023-06-01";
-const ANTHROPIC_MAX_TOKENS = 4096;
+/** Anthropic 必须带 max_tokens，请求没有指定时用它 */
+const ANTHROPIC_DEFAULT_MAX_TOKENS = 4096;
 
 const isHermes = (kind: string) => kind === "HERMES";
 
@@ -246,12 +248,17 @@ export type ChatRequest = {
   model: string;
   messages: AiChatMessage[];
   tools?: AiToolSpec[];
+  /** 不接受自定义温度的模型（model-limits.ts）会忽略它 */
   temperature?: number | null;
+  /** 输出上限；不填时 Anthropic 为 4096，其他服务用自己的默认值。超过模型已知的上限时不发请求，直接报错 */
+  maxTokens?: number;
   /** 额外请求头（如 Hermes 会话头） */
   headers?: Record<string, string>;
   signal?: AbortSignal;
   timeoutMs?: number;
   onDelta?: (text: string) => void;
+  /** 流式返回途中服务报告的用量，可能多次、以最后一次为准；请求中断时靠它得到已知的部分 */
+  onUsage?: (usage: AiUsage) => void;
   /** Hermes API Server 的自定义 SSE 事件 `hermes.tool.progress`（工具开始 / 结束） */
   onToolProgress?: (p: HermesToolProgress) => void;
 };
@@ -319,10 +326,15 @@ function usageField(input: unknown, output: unknown): Pick<AiChatResult, "usage"
 
 /** 模型服务按协议分发；中途被 signal 取消时抛出 AbortError，调用方保留已收到的内容 */
 export async function streamChatCompletion(cfg: AiEndpointConfig, req: ChatRequest): Promise<AiChatResult> {
+  const problem = req.maxTokens === undefined ? null : maxTokensProblem(req.model, req.maxTokens);
+  if (problem) throw new AiServiceError(problem);
   if (cfg.kind === "ANTHROPIC") return streamAnthropic(cfg, req);
   if (cfg.kind === "GEMINI") return streamGemini(cfg, req);
   return streamOpenAi(cfg, req);
 }
+
+/** 实际要发送的温度；没设置或模型不接受时为 null */
+const temperatureOf = (req: ChatRequest) => (typeof req.temperature === "number" && modelLimits(req.model).temperature ? req.temperature : null);
 
 // ── OpenAI 兼容（含 Hermes） ──
 
@@ -344,7 +356,9 @@ function mergeToolDeltas(acc: AiToolCall[], deltas: DeltaToolCall[] | undefined)
 async function streamOpenAi(cfg: AiEndpointConfig, req: ChatRequest): Promise<AiChatResult> {
   const body: Record<string, unknown> = { model: req.model, messages: req.messages.map(stripProviderMeta), stream: true };
   if (req.tools?.length) body.tools = req.tools;
-  if (typeof req.temperature === "number") body.temperature = req.temperature;
+  const temperature = temperatureOf(req);
+  if (temperature !== null) body.temperature = temperature;
+  if (req.maxTokens !== undefined) body[openAiMaxTokensKey(req.model)] = req.maxTokens;
   const res = await aiFetch(cfg, "/v1/chat/completions", {
     method: "POST",
     body,
@@ -473,11 +487,12 @@ function anthropicInput(u: AnthropicUsage | null | undefined): number | null {
 
 async function streamAnthropic(cfg: AiEndpointConfig, req: ChatRequest): Promise<AiChatResult> {
   const { system, messages } = toAnthropicMessages(req.messages);
-  const body: Record<string, unknown> = { model: req.model, max_tokens: ANTHROPIC_MAX_TOKENS, messages, stream: true };
+  const body: Record<string, unknown> = { model: req.model, max_tokens: req.maxTokens ?? ANTHROPIC_DEFAULT_MAX_TOKENS, messages, stream: true };
   if (system) body.system = system;
   if (req.tools?.length) body.tools = req.tools.map((t) => ({ name: t.function.name, description: t.function.description, input_schema: t.function.parameters }));
   // Anthropic 的温度范围是 0–1
-  if (typeof req.temperature === "number") body.temperature = Math.min(1, Math.max(0, req.temperature));
+  const temperature = temperatureOf(req);
+  if (temperature !== null) body.temperature = Math.min(1, Math.max(0, temperature));
   const res = await aiFetch(cfg, "/v1/messages", { method: "POST", body, headers: req.headers, signal: req.signal, timeoutMs: req.timeoutMs ?? CHAT_TIMEOUT_MS });
 
   if (!isSse(res)) {
@@ -516,6 +531,7 @@ async function streamAnthropic(cfg: AiEndpointConfig, req: ChatRequest): Promise
       case "message_start":
         // 这里的 output_tokens 只是开头的占位值，总量以 message_delta 为准
         inputTokens = anthropicInput(ev.message?.usage);
+        if (inputTokens !== null) req.onUsage?.({ inputTokens, outputTokens: null });
         return;
       case "content_block_start":
         if (ev.content_block?.type === "tool_use" && typeof ev.index === "number") {
@@ -654,7 +670,10 @@ async function streamGemini(cfg: AiEndpointConfig, req: ChatRequest): Promise<Ai
   if (req.tools?.length) {
     body.tools = [{ functionDeclarations: req.tools.map((t) => ({ name: t.function.name, description: t.function.description, parameters: toGeminiSchema(t.function.parameters) })) }];
   }
-  if (typeof req.temperature === "number") body.generationConfig = { temperature: req.temperature };
+  const temperature = temperatureOf(req);
+  if (temperature !== null || req.maxTokens !== undefined) {
+    body.generationConfig = { ...(temperature !== null ? { temperature } : {}), ...(req.maxTokens !== undefined ? { maxOutputTokens: req.maxTokens } : {}) };
+  }
   const res = await aiFetch(cfg, `/v1beta/models/${geminiModelPath(req.model)}:streamGenerateContent?alt=sse`, {
     method: "POST",
     body,
@@ -671,7 +690,7 @@ async function streamGemini(cfg: AiEndpointConfig, req: ChatRequest): Promise<Ai
     // 每个片段带的是到目前为止的累计值
     usage = chunk.usageMetadata ?? usage;
     if (chunk.error?.message) throw new AiServiceError(`Gemini 返回错误：${chunk.error.message}`, null, chunk.error.status ?? null);
-    if (chunk.promptFeedback?.blockReason) throw new AiServiceError(`Gemini 拒绝了该请求（${chunk.promptFeedback.blockReason}）`);
+    if (chunk.promptFeedback?.blockReason) throw new AiServiceError(`Gemini 拒绝了该请求（${chunk.promptFeedback.blockReason}）`, null, "content_filter");
     const cand = chunk.candidates?.[0];
     for (const part of cand?.content?.parts ?? []) {
       if (part.functionCall?.name) {

@@ -186,5 +186,5 @@ export const NOTIFICATION_TYPE: Record<string, string> = {
   announcement: "公告",
   order: "业务单据",
   event: "日程",
-  workflow: "AI 工作流",
+  workflow: "工作流",
 };

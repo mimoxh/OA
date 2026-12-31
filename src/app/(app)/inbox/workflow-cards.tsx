@@ -28,7 +28,7 @@ export function WorkflowCards({ kind, items, meId }: { kind: "todo" | "receipt";
 
   if (!items.length) {
     if (kind === "receipt") return null;
-    return <EmptyState icon={<CheckCircle2 />} title="没有待你确认的操作" description="AI 工作流里需要你本人确认的写操作会出现在这里，确认后流程继续运行。" />;
+    return <EmptyState icon={<CheckCircle2 />} title="没有待你确认的操作" description="工作流里需要你本人确认的写操作会出现在这里，确认后流程继续运行。" />;
   }
   return (
     <section className="@container py-4" data-inbox-workflow={kind}>
@@ -37,7 +37,7 @@ export function WorkflowCards({ kind, items, meId }: { kind: "todo" | "receipt";
         {items.map((item) => (
           <article key={item.id} className="min-w-0" data-inbox-workflow-item={item.id}>
             <div className="mb-1.5 flex min-w-0 items-baseline justify-between gap-2 px-2 text-xs text-ink-3">
-              <span className="truncate">{item.workflowName ?? "AI 工作流"}</span>
+              <span className="truncate">{item.workflowName ?? "工作流"}</span>
               <time className="shrink-0 font-mono" dateTime={item.at}>
                 {formatDateTime(item.at)}
               </time>

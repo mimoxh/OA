@@ -87,7 +87,7 @@ describe("工作流来源", () => {
   });
   it("来源列表含工作流；未知来源仍显示为 IM 对话", () => {
     assert.equal(isAiActionSource("workflow"), true);
-    assert.equal(aiActionSourceMeta("workflow").label, "AI 工作流");
+    assert.equal(aiActionSourceMeta("workflow").label, "工作流");
     assert.equal(aiActionSourceMeta("?").key, "im");
   });
 });

@@ -105,11 +105,10 @@ function hookKey(instance: ApprovalInstance & { flow: { key: string } }) {
 }
 
 async function finalize(tx: Tx, instanceId: string, status: "APPROVED" | "REJECTED" | "WITHDRAWN", userId: string) {
-  const instance = await tx.approvalInstance.update({
-    where: { id: instanceId },
-    data: { status, finishedAt: new Date() },
-    include: { flow: true },
-  });
+  // 条件更新：两方同时处理时只有先提交的生效，后到的整个回滚
+  const { count } = await tx.approvalInstance.updateMany({ where: { id: instanceId, status: "PENDING" }, data: { status, finishedAt: new Date() } });
+  if (!count) throw new Error("审批单已结束");
+  const instance = await tx.approvalInstance.findUniqueOrThrow({ where: { id: instanceId }, include: { flow: true } });
   await tx.approvalTask.updateMany({
     where: { instanceId, status: "PENDING" },
     data: { status: "SKIPPED" },
@@ -220,13 +219,13 @@ export async function actOnApproval(
   return approved;
 }
 
-/** 申请人撤回审批 */
-export async function withdrawApproval(tx: Tx, input: { instanceId: string; userId: string }) {
+/** 申请人撤回审批。reason 记入审计，用于系统代为撤回 */
+export async function withdrawApproval(tx: Tx, input: { instanceId: string; userId: string; reason?: string }) {
   const instance = await tx.approvalInstance.findUnique({ where: { id: input.instanceId } });
   if (!instance) throw new Error("审批单不存在");
   if (instance.applicantId !== input.userId) throw new Error("只有申请人可以撤回");
   if (instance.status !== "PENDING") throw new Error("审批单已结束，无法撤回");
-  await audit(tx, { entityType: "approval", entityId: instance.id, action: "withdraw", userId: input.userId });
+  await audit(tx, { entityType: "approval", entityId: instance.id, action: "withdraw", detail: input.reason, userId: input.userId });
   const withdrawn = await finalize(tx, instance.id, "WITHDRAWN", input.userId);
   await refreshApprovalCards(tx, instance.id);
   return withdrawn;

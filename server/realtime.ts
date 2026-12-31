@@ -666,7 +666,7 @@ heartbeat.unref();
 const stopProactiveScheduler = process.env.AI_PROACTIVE_SCHEDULER === "off" ? () => {} : startProactiveScheduler({ log });
 // Orca 节点离线排队超过 24 小时的指令：定期通知设置人（每条指令只通知一次，多实例由条件更新抢占）
 const stopStaleOrcaNotifier = process.env.ORCA_STALE_NOTIFIER === "off" ? () => {} : startStaleOfflineCommandNotifier({ client: db, log });
-// AI 工作流执行器，含定时与事件触发：抢占与并发上限由数据库保证，可多实例同时运行；AI_WORKFLOW_RUNNER=off 关闭
+// 工作流执行器，含定时与事件触发：抢占与并发上限由数据库保证，可多实例同时运行；AI_WORKFLOW_RUNNER=off 关闭
 const stopWorkflowRunner = startWorkflowRunner({ log });
 
 // 启动时把遗留「个人待办」项目里的任务迁移为独立任务（幂等，失败不影响服务）

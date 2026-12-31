@@ -2,7 +2,7 @@
  * 写动作的回执与待确认卡送到哪里。网关只认这个接口，不关心是在聊天里还是在工作流里：
  *
  * - 聊天（IM、AI Studio、定时巡检、Hermes MCP）：在会话里发动作卡片，草稿记下会话与消息。
- * - AI 工作流：不需要会话、AI 助手或 ai:use。草稿本身就是待办与回执，在收件箱里按本人名下的草稿实时渲染；这里只发站内通知。
+ * - 工作流：不需要会话、AI 助手或 ai:use。草稿本身就是待办与回执，在收件箱里按本人名下的草稿实时渲染；这里只发站内通知。
  */
 import type { AiActionDraft } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
@@ -60,7 +60,7 @@ export class WorkflowReceiptSink implements ReceiptSink {
   async deliver(tx: DbClient, draft: AiActionDraft) {
     const name = draft.actionName ?? draft.kind;
     const action = `「${aiActionMeta(name)?.label ?? name}」`;
-    const flow = `AI 工作流${this.run?.name ? `「${this.run.name}」` : ""}`;
+    const flow = `工作流${this.run?.name ? `「${this.run.name}」` : ""}`;
     const to = { userIds: [draft.userId], type: "workflow" as const };
     if (draft.status === "PENDING") {
       await notify(tx, { ...to, title: `${flow}有操作待你拍板`, body: `${action}需要你确认后才会执行。7 天内没有处理会按取消继续。`, link: WORKFLOW_TODO_HREF });

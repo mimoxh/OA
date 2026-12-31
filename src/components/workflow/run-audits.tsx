@@ -2,7 +2,7 @@
 
 /** 运行的操作记录：重跑、处置、取消等，可搜索 */
 import { useEffect, useState } from "react";
-import { listWorkflowRunAuditsAction } from "@/app/(app)/studio/workflows/actions";
+import { listWorkflowRunAuditsAction } from "@/app/(app)/workflows/actions";
 import { Avatar } from "@/components/ui/avatar";
 import { SearchBox } from "@/components/ui/search-box";
 import { formatDateTime } from "@/lib/format";

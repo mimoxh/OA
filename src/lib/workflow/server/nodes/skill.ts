@@ -1,7 +1,7 @@
 /**
  * Skill 节点：按版本固定的修订取出内容，交给它封装的 AI / HTTP / MCP / OA 动作节点执行，那些节点的检查、授权与脱敏照旧生效。
  *
- * - 已发布版本只用送审时固定的修订；试运行用最新修订，有副作用的调用只模拟。
+ * - 已发布版本只用送审时固定的修订；试运行用草稿固定的修订，没有固定时用最新修订，有副作用的调用只模拟。
  * - OA 写动作与动作节点走同一套（oa-write.ts）：等待本人拍板，取消或超时走「未通过」出口。
  */
 import { appName, moduleOfPermission } from "@/lib/apps";
@@ -9,6 +9,7 @@ import { getDisabledApps } from "@/lib/apps-store";
 import { hasPermission } from "@/lib/permissions";
 import { SKILL_INPUTS, checkSkillArgs, resolveSkillRevision, toCallNode, type ResolvedSkill, type SkillCallNode } from "../../connect/skills";
 import type { WorkflowNode } from "../../core/types";
+import { pinnedRevision } from "../../editor/skill-pin";
 import type { WorkflowDependency } from "../../publish-shared";
 import type { NodeAdapter, NodeAdapters, NodeExecution, NodeResult } from "../engine";
 import { actionNode } from "./action";
@@ -36,7 +37,7 @@ export const skillNode: NodeAdapters["skill"] = {
 
 async function loadSkill({ client, node, run }: SkillExecution): Promise<ResolvedSkill> {
   const { skillId } = node.config;
-  let revision: number | undefined;
+  let revision = pinnedRevision(node.config);
   if (run.mode !== "TRIAL") {
     const version = run.versionId ? await client.workflowVersion.findUnique({ where: { id: run.versionId }, select: { status: true, dependenciesJson: true } }) : null;
     const pinned = version?.status === "APPROVED" ? (JSON.parse(version.dependenciesJson) as WorkflowDependency[]).find((d) => d.kind === "skill" && d.id === skillId) : undefined;
@@ -63,7 +64,7 @@ async function call(x: SkillExecution): Promise<NodeResult> {
   await assertRequired(x, adapter.requires?.(node) ?? []);
   const problem = adapter.validate(node);
   if (problem) throw new NodeError("node_failed", problem);
-  return x.run.mode === "TRIAL" && adapter.effect(node) === "write" ? adapter.dryRun!(inner) : adapter.execute(inner);
+  return x.run.mode === "TRIAL" && (await adapter.effect(node, x)) === "write" ? adapter.dryRun!(inner) : adapter.execute(inner);
 }
 
 /** 执行器只按 Skill 节点本身检查权限，封装的节点另需的在这里查 */

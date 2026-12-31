@@ -17,16 +17,18 @@ import {
   setWorkflowMember,
 } from "@/lib/workflow/server/definitions";
 import { listWorkflowVersions, previewWorkflowPublish, rollbackWorkflowVersion, submitWorkflowVersion } from "@/lib/workflow/server/publish";
+import { parseRunFilter } from "@/lib/workflow/run-filter";
 import { rerunWorkflow, resolveUnknownNode } from "@/lib/workflow/server/rerun";
 import { listRunAudits } from "@/lib/workflow/server/run-audits";
 import { cancelWorkflowRun } from "@/lib/workflow/server/runner";
 import { getWorkflowRun, getWorkflowRunNode, listWorkflowRuns, startPublishedRun, startTrialRun, stepWorkflowRun } from "@/lib/workflow/server/runs";
-import type { TriggerInput } from "@/lib/workflow/server/trigger-config";
-import { createWorkflowTrigger, deleteWorkflowTrigger, listWorkflowTriggers, setWorkflowTriggerEnabled, updateWorkflowTrigger } from "@/lib/workflow/server/triggers";
+import { workflowHref } from "@/lib/workflow/href";
+import { parseTriggerConfig, upcomingTimes, type ScheduleConfig, type TriggerInput } from "@/lib/workflow/server/trigger-config";
+import { createWorkflowTrigger, deleteWorkflowTrigger, listTriggerHistory, listWorkflowTriggers, loadTriggerFormOptions, setWorkflowTriggerEnabled, updateWorkflowTrigger } from "@/lib/workflow/server/triggers";
 
 /** 登录与 workflow:view 由 runAction 检查；具体动作的权限点与流程角色由 definitions.ts 检查 */
 const id = z.string().min(1).max(100);
-const revalidate = () => revalidatePath("/studio/workflows");
+const revalidate = () => revalidatePath(workflowHref());
 
 const createSchema = z.object({ name: z.string(), description: z.string() });
 export async function createWorkflowAction(input: z.input<typeof createSchema>) {
@@ -127,8 +129,36 @@ export async function listWorkflowTriggersAction(workflowId: string) {
   return runAction("workflow:view", async (user) => listWorkflowTriggers(db, user.id, parseInput(id, workflowId)));
 }
 
+export async function triggerFormOptionsAction(workflowId: string) {
+  return runAction("workflow:view", async (user) => loadTriggerFormOptions(db, user.id, parseInput(id, workflowId)));
+}
+
+const historySchema = z.object({ workflowId: id, cursor: id.nullable() });
+export async function listTriggerHistoryAction(input: z.input<typeof historySchema>) {
+  return runAction("workflow:view", async (user) => {
+    const v = parseInput(historySchema, input);
+    return listTriggerHistory(db, user.id, v.workflowId, v.cursor);
+  });
+}
+
+/** 按还没保存的定时配置算接下来几次；配置不正确是正常的填写过程，返回 problem */
+export async function previewTriggerScheduleAction(config: Record<string, unknown>) {
+  return runAction("workflow:view", async () => {
+    const parsed = parseTriggerConfig("SCHEDULE", config);
+    if (!parsed.ok) return { times: [], problem: parsed.message };
+    return { times: upcomingTimes(parsed.config as ScheduleConfig, new Date()), problem: null };
+  });
+}
+
 /** 不带 triggerId 为新建 */
-const triggerSchema = z.object({ workflowId: id, triggerId: id.nullable(), kind: z.enum(["SCHEDULE", "EVENT"]), config: z.record(z.string(), z.unknown()) });
+const triggerSchema = z.object({
+  workflowId: id,
+  triggerId: id.nullable(),
+  kind: z.enum(["SCHEDULE", "EVENT"]),
+  config: z.record(z.string(), z.unknown()),
+  conditions: z.array(z.unknown()).optional(),
+  fixedInput: z.record(z.string(), z.unknown()).nullable().optional(),
+});
 export async function saveWorkflowTriggerAction(input: z.input<typeof triggerSchema>) {
   return runAction("workflow:view", async (user) => {
     const { workflowId, triggerId, ...rest } = parseInput(triggerSchema, input);
@@ -209,8 +239,13 @@ export async function listWorkflowRunAuditsAction(input: z.input<typeof auditsSc
   });
 }
 
-export async function listWorkflowRunsAction(workflowId: string) {
-  return runAction("workflow:view", async (user) => listWorkflowRuns(db, user.id, parseInput(id, workflowId)));
+const filterText = z.string().max(100).optional();
+const runsSchema = z.object({ workflowId: id, filter: z.object({ status: filterText, trigger: filterText, by: filterText, from: filterText, to: filterText }).optional(), cursor: z.string().max(200).nullish() });
+export async function listWorkflowRunsAction(input: z.input<typeof runsSchema>) {
+  return runAction("workflow:view", async (user) => {
+    const { workflowId, filter = {}, cursor = null } = parseInput(runsSchema, input);
+    return listWorkflowRuns(db, user.id, workflowId, parseRunFilter(filter), cursor);
+  });
 }
 
 export async function loadWorkflowRunAction(runId: string) {

@@ -79,7 +79,7 @@ export default async function InboxPage({ searchParams }: PageProps<"/inbox">) {
             <EmptyState
               icon="📭"
               title={workflowTab ? "没有工作流通知" : unreadOnly ? "没有未读通知" : "收件箱是空的"}
-              description={workflowTab ? "AI 工作流的执行回执、运行失败与停用提醒会出现在这里" : "审批、评论、@提及、任务、公告和日程邀请等通知都会出现在这里"}
+              description={workflowTab ? "工作流的执行回执、运行失败与停用提醒会出现在这里" : "审批、评论、@提及、任务、公告和日程邀请等通知都会出现在这里"}
             />
           )
         ) : (

@@ -416,7 +416,7 @@ export function AgentsPanel({ agents, inspections, templates }: { agents: Studio
           </Button>
         </div>
         <p className="mb-2 text-xs leading-relaxed text-ink-3">
-          无人值守铁律：后台巡检以你的身份只读查询；任何写操作（包括 L1 与你已开启免确认的 L2 动作）都只生成来源为「定时巡检」的待拍板卡片，绝不在后台静默修改业务数据。AI 工作流的规则不同：定时或事件触发时会自动执行可撤销的 L1 动作并发回执卡，L2 与 L3 仍待你拍板。
+          无人值守铁律：后台巡检以你的身份只读查询；任何写操作（包括 L1 与你已开启免确认的 L2 动作）都只生成来源为「定时巡检」的待拍板卡片，绝不在后台静默修改业务数据。工作流的规则不同：定时或事件触发时会自动执行可撤销的 L1 动作并发回执卡，L2 与 L3 仍待你拍板。
         </p>
         {inspections.length === 0 ? (
           <div className="rounded-lg border border-dashed border-line-strong p-6 text-center text-sm text-ink-2">还没有定时巡检，可以从下方模板一键套用</div>

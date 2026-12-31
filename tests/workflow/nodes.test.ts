@@ -314,7 +314,7 @@ describe("OA 只读动作", () => {
       const r = await run(line(create), { mode: "TRIAL", opts });
       assert.equal(r.row.status, "SUCCEEDED", r.error("w")?.message);
     }
-    assert.equal(NODE_ADAPTERS.action!.effect(create as never), "write");
+    assert.equal(NODE_ADAPTERS.action!.effect(create as never, {} as never), "write");
     assert.equal(await db.task.count(), 0);
     assert.equal(await db.aiActionDraft.count(), 0);
   });

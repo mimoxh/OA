@@ -2,7 +2,7 @@
  * 运行身份：每个节点执行前按数据库现值重新校验，不沿用运行开始时的权限。
  *
  * - 身份失效（账号停用、失去运行权限或成员资格）：停止运行，停用触发，通知所有者，写审计；
- * - 只缺某个节点的权限，或节点所属应用停用：该节点失败并通知所有者，同一版本连续 3 次无人值守运行都因此失败才停用触发。
+ * - 只缺某个节点的权限，或节点所属应用停用：该节点失败，按普通失败通知（failure-notify.ts）；同一版本连续 3 次无人值守运行都因此失败才停用触发。
  *
  * 手动运行的身份是发起人本人，与触发使用的身份无关，因此手动运行出问题时不停用触发。
  * 重跑也算手动，但沿用原运行的身份（rerun.ts）。
@@ -15,6 +15,7 @@ import { getDisabledApps } from "@/lib/apps-store";
 import type { Tx } from "@/lib/db";
 import { hasPermission, type Permission } from "@/lib/permissions";
 import { audit, notify } from "@/lib/services/notify";
+import { workflowHref } from "../href";
 import { RUN_ERROR_LABELS, type RunErrorCode } from "../run-errors";
 import { canOnWorkflow } from "./access";
 
@@ -71,40 +72,45 @@ export const DEFAULT_HOOKS: WorkflowHooks = {
 /** id 为 null：触发前重验身份就没通过，没有建立运行 */
 type EndedRun = { id: string | null; workflowId: string; versionId: string | null; mode: string; triggerKind: string; runAsUserId: string };
 
-const isUnattended = (run: { mode: string; triggerKind: string }) => run.mode === "LIVE" && run.triggerKind !== "MANUAL";
+/** 定时、事件等没有人在场的运行；两种写法含义相同 */
+export const isUnattended = (run: { mode: string; triggerKind: string }) => run.mode === "LIVE" && run.triggerKind !== "MANUAL";
+export const UNATTENDED_RUN = { mode: "LIVE", triggerKind: { not: "MANUAL" } } as const;
 
-/** 运行因 code 失败（或因此没能触发）后的处理，与写入失败状态在同一事务。与身份、权限无关的错误不处理 */
-export async function handleAccessFailure(tx: Tx, run: EndedRun, code: RunErrorCode, hooks: WorkflowHooks): Promise<void> {
+/**
+ * 运行因 code 失败（或因此没能触发）后的处理，与写入失败状态在同一事务。与身份、权限无关的错误不处理。
+ * 返回是否已通知：身份失效或停用触发时在这里通知，其余由 handleRunFailed 通知，两边不会重复。
+ */
+export async function handleAccessFailure(tx: Tx, run: EndedRun, code: RunErrorCode, hooks: WorkflowHooks): Promise<boolean> {
   const identityLost = IDENTITY_CODES.has(code);
-  if (!identityLost && !NODE_ACCESS_CODES.has(code)) return;
+  if (!identityLost && !NODE_ACCESS_CODES.has(code)) return false;
+  const disable = isUnattended(run) && (identityLost || (await failedInARow(tx, run)));
+  if (!disable && !identityLost) return false;
   const workflow = await tx.workflow.findUniqueOrThrow({ where: { id: run.workflowId }, select: { name: true, ownerId: true, owner: { select: { active: true } } } });
 
-  const disable = isUnattended(run) && (identityLost || (await failedInARow(tx, run)));
   if (disable) await hooks.disableTriggers(tx, { workflowId: run.workflowId, reason: code });
-  if (disable || identityLost) {
-    await audit(tx, {
-      entityType: "workflow",
-      entityId: run.workflowId,
-      action: disable ? "trigger_auto_disabled" : "run_identity_stopped",
-      detail: `「${workflow.name}」：${RUN_ERROR_LABELS[code]}（${run.id ? `运行 ${run.id}` : "触发前检查"}）`,
-      userId: run.runAsUserId,
-    });
-  }
+  await audit(tx, {
+    entityType: "workflow",
+    entityId: run.workflowId,
+    action: disable ? "trigger_auto_disabled" : "run_identity_stopped",
+    detail: `「${workflow.name}」：${RUN_ERROR_LABELS[code]}（${run.id ? `运行 ${run.id}` : "触发前检查"}）`,
+    userId: run.runAsUserId,
+  });
 
   const ownerUnreachable = !workflow.owner.active || (identityLost && run.runAsUserId === workflow.ownerId);
   await notify(tx, {
     userIds: ownerUnreachable ? await managerIds(tx, workflow.ownerId) : [workflow.ownerId],
     type: "system",
-    title: `AI 工作流「${workflow.name}」${disable ? "已停用触发" : "运行失败"}`,
+    title: `工作流「${workflow.name}」${disable ? "已停用触发" : "运行失败"}`,
     body: `${RUN_ERROR_LABELS[code]}。${disable ? "请由在职且有权限的成员处理后重新发布。" : "请检查运行身份的权限与应用状态。"}`,
-    link: "/studio/workflows",
+    link: workflowHref(),
   });
+  return true;
 }
 
 /** 该版本最近 3 次无人值守运行（含本次）是否都因节点缺权限失败；取消的不计 */
 async function failedInARow(tx: Tx, run: EndedRun): Promise<boolean> {
   const recent = await tx.workflowRun.findMany({
-    where: { workflowId: run.workflowId, versionId: run.versionId, mode: "LIVE", triggerKind: { not: "MANUAL" }, status: { in: ["SUCCEEDED", "REJECTED", "FAILED"] } },
+    where: { workflowId: run.workflowId, versionId: run.versionId, ...UNATTENDED_RUN, status: { in: ["SUCCEEDED", "REJECTED", "FAILED"] } },
     orderBy: [{ finishedAt: "desc" }, { createdAt: "desc" }],
     take: FAILURES_BEFORE_DISABLE,
     select: { error: true },
@@ -112,7 +118,8 @@ async function failedInARow(tx: Tx, run: EndedRun): Promise<boolean> {
   return recent.length === FAILURES_BEFORE_DISABLE && recent.every((r) => NODE_ACCESS_CODES.has(r.error as RunErrorCode));
 }
 
-async function managerIds(tx: Tx, exceptUserId: string): Promise<string[]> {
+/** 所有者收不到时改发给 workflow:manage 持有者 */
+export async function managerIds(tx: Tx, exceptUserId: string): Promise<string[]> {
   const users = await tx.user.findMany({ where: { active: true, isBot: false, id: { not: exceptUserId } }, include: USER_ACCESS_INCLUDE });
   return users.filter((u) => hasPermission(userAccessOf(u).permissions, "workflow:manage")).map((u) => u.id);
 }

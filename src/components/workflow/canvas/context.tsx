@@ -25,6 +25,7 @@ export type EditorCommands = {
 };
 
 export type EditorContextValue = {
+  workflowId: string;
   store: EditorStore;
   canEdit: boolean;
   options: EditorOptions;
@@ -50,7 +51,8 @@ export function useEditor(): EditorContextValue {
 
 /** 订阅编辑器状态的一部分；selector 要返回状态里现成的值，不要每次新建对象 */
 export function useStoreState<T>(store: EditorStore, selector: (s: EditorState) => T): T {
-  return useSyncExternalStore(store.subscribe, () => selector(store.getState()));
+  const snapshot = () => selector(store.getState());
+  return useSyncExternalStore(store.subscribe, snapshot, snapshot);
 }
 export const useEditorState = <T,>(selector: (s: EditorState) => T): T => useStoreState(useEditor().store, selector);
 export const useDefinition = () => useEditorState((s) => s.history.present);

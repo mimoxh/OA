@@ -1,6 +1,6 @@
 /**
  * 动作草稿 → IM 卡片（纯函数）：L1 执行回执卡（10 分钟内可撤销）、L2 Diff 待确认卡、L3 强确认卡，
- * 以及按个人信任策略免确认执行的 L2 回执（⚡ 标识）与无人值守（定时巡检、AI 工作流）生成的卡片（来源提示）。
+ * 以及按个人信任策略免确认执行的 L2 回执（⚡ 标识）与无人值守（定时巡检、工作流）生成的卡片（来源提示）。
  */
 import type { AiActionDraft } from "@/generated/prisma/client";
 import type { Card, CardAction } from "@/lib/im/types";
@@ -35,7 +35,7 @@ export function undoDeadline(d: Pick<ActionDraftLike, "status" | "executionMode"
 export function unattendedNotice(ctx: Pick<ActionContext, "source" | "proactiveRun" | "workflowRun">, held: string | null = null): string {
   if (ctx.source === "workflow" && !ctx.proactiveRun) {
     const name = ctx.workflowRun?.name;
-    return `🔀 来自 AI 工作流${name ? `「${name}」` : ""}：${held ?? "这项操作在无人值守的运行中不会自动执行"}，需你确认后才执行`;
+    return `🔀 来自工作流${name ? `「${name}」` : ""}：${held ?? "这项操作在无人值守的运行中不会自动执行"}，需你确认后才执行`;
   }
   const name = ctx.proactiveRun?.name;
   return `⏰ 来自定时巡检${name ? `「${name}」` : ""}：后台巡检只生成建议，不会自动修改业务数据，需你确认后才执行`;

@@ -1,5 +1,5 @@
 /**
- * HTTP 连接、MCP Server 与 Skill 被谁引用（不依赖 next/*）。能否删除、列表里的引用数都以这里为准。
+ * HTTP 连接、MCP Server、外部数据库与 Skill 被谁引用（不依赖 next/*）。能否删除、列表里的引用数都以这里为准。
  *
  * - 算引用：草稿、待审版本、当前生效版本、未结束的运行（含已归档流程的）；连接与 MCP Server 另算 Skill 的最新修订，
  *   以及上述各处还在用的旧修订。历史版本不算，回滚时由 publish.ts 按此刻的登记重新检查。
@@ -24,7 +24,7 @@ export type ReferenceUsage = {
 
 const ACTIVE_RUN = ["QUEUED", "RUNNING", "WAITING"];
 const PLACES: readonly ReferencePlace[] = ["draft", "pending", "published", "run"];
-const NODE_KEY: Record<ReferenceKind, string> = { connection: "connectionId", mcp_server: "serverId", skill: "skillId" };
+const NODE_KEY: Record<ReferenceKind, string> = { connection: "connectionId", mcp_server: "serverId", database: "databaseId", skill: "skillId" };
 
 /** dependenciesJson 为空表示没有固定过，按 Skill 的最新修订算 */
 type Source = { workflowId: string; place: ReferencePlace; definitionJson: string; dependenciesJson?: string };
@@ -47,7 +47,8 @@ async function loadSources(client: DbClient, contains: readonly string[]): Promi
 }
 
 const targetOf = (kind: ReferenceKind, n: WorkflowNode): string | undefined =>
-  kind === "connection" && n.type === "http" ? n.config.connectionId : kind === "mcp_server" && n.type === "mcp" ? n.config.serverId : kind === "skill" && n.type === "skill" ? n.config.skillId : undefined;
+  // 用到外部数据库的节点都把 id 放在 config.databaseId
+  kind === "database" ? (n.config as { databaseId?: string }).databaseId : kind === "connection" && n.type === "http" ? n.config.connectionId : kind === "mcp_server" && n.type === "mcp" ? n.config.serverId : kind === "skill" && n.type === "skill" ? n.config.skillId : undefined;
 
 /** 修订里的连接或 Server id；内容无法识别时同样按出现过的 id 处理 */
 function configTarget(kind: ReferenceKind, json: string, ids: readonly string[]): string {
@@ -62,7 +63,7 @@ type SkillTargets = { name: string; latest: number; byRevision: Map<number, stri
 
 /** 封装了连接或 MCP 工具的 Skill，各修订用到的 id */
 async function loadSkillTargets(client: DbClient, kind: ReferenceKind, ids: readonly string[]): Promise<Map<string, SkillTargets>> {
-  if (kind === "skill") return new Map();
+  if (kind !== "connection" && kind !== "mcp_server") return new Map();
   const rows = await client.workflowSkill.findMany({ where: { kind: kind === "connection" ? "http" : "mcp" }, select: { id: true, name: true, revisions: { select: { revision: true, configJson: true } } } });
   return new Map(
     rows.map((s) => [
@@ -78,7 +79,7 @@ export async function loadReferences(client: DbClient, kind: ReferenceKind, ids:
   if (!ids.length) return found;
   // 只查一个时按 id 找；经由 Skill 的引用在定义里只有 skillId
   const direct = ids.length === 1 ? ids[0] : `"${NODE_KEY[kind]}"`;
-  const [sources, skills] = await Promise.all([loadSources(client, kind === "skill" ? [direct] : [direct, '"skillId"']), loadSkillTargets(client, kind, ids)]);
+  const [sources, skills] = await Promise.all([loadSources(client, kind === "skill" || kind === "database" ? [direct] : [direct, '"skillId"']), loadSkillTargets(client, kind, ids)]);
 
   for (const [id, s] of skills) found.get(s.byRevision.get(s.latest) ?? "")?.skills.set(id, s.name);
   for (const { workflowId, place, definitionJson, dependenciesJson } of sources) {

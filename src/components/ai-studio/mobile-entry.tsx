@@ -14,7 +14,7 @@ export function AiStudioMobileEntry({ href, ai }: { href: string; /** 有 ai:use
       </span>
       <span className="min-w-0 flex-1">
         <span className="block text-sm font-medium text-ink">AI 协作</span>
-        <span className="block truncate text-xs text-ink-3">{!ai ? "AI 工作流" : pending > 0 ? `${pending} 项待我拍板` : "待拍板、定时巡检、执行轨迹与信任策略"}</span>
+        <span className="block truncate text-xs text-ink-3">{!ai ? "工作流" : pending > 0 ? `${pending} 项待我拍板` : "待拍板、定时巡检、执行轨迹与信任策略"}</span>
       </span>
       {pending > 0 && (
         <span className="rounded-full oa-obsidian-badge px-2 py-0.5 text-xs font-medium" data-mobile-ai-pending>

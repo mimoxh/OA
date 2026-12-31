@@ -1,7 +1,7 @@
 import type { IssueCode } from "../types";
 import type { BinaryOp, Expr } from "./ast";
 import { FUNCTIONS, PARAM_NAMES, arityError, paramAccepts, paramAt } from "./functions";
-import { ANY, BOOLEAN, NULL, NUMBER, STRING, nonNull, typeName, unify, type ValueType } from "./value-type";
+import { ANY, BOOLEAN, NULL, NUMBER, STRING, arrayOf, nonNull, objectOf, typeName, unify, type ValueType } from "./value-type";
 
 export type CheckIssue = { code: IssueCode; message: string; pos: number };
 
@@ -54,13 +54,24 @@ export function checkExpression(expr: Expr, scope: ExpressionScope): { type: Val
     return object.fields.get(key) ?? report("unknown_field", `字段「${key}」不存在`, pos);
   };
 
+  /** map / filter 的参数，只在 => 后面可用 */
+  const params = new Map<string, ValueType>();
+  const withParam = (name: string, type: ValueType, body: () => ValueType): ValueType => {
+    const outer = params.get(name);
+    params.set(name, type);
+    const result = body();
+    if (outer) params.set(name, outer);
+    else params.delete(name);
+    return result;
+  };
+
   /** guarded：处于 default() 的第一个参数内，允许引用不一定执行过的节点 */
   const visit = (e: Expr, guarded: boolean): ValueType => {
     switch (e.type) {
       case "literal":
         return e.value === null ? NULL : typeof e.value === "string" ? STRING : typeof e.value === "number" ? NUMBER : BOOLEAN;
       case "ident":
-        return report("unknown_identifier", e.name === "nodes" || e.name === "loops" ? `「${e.name}」后面要写明节点，如 ${e.name}.节点id` : `未知的变量「${e.name}」，只能使用 nodes 与 loops`, e.pos);
+        return params.get(e.name) ?? report("unknown_identifier", e.name === "nodes" || e.name === "loops" ? `「${e.name}」后面要写明节点，如 ${e.name}.节点id` : `未知的变量「${e.name}」，只能使用 nodes 与 loops`, e.pos);
       case "member": {
         if (e.object.type !== "ident" || (e.object.name !== "nodes" && e.object.name !== "loops")) return member(visit(e.object, guarded), e.key, e.pos);
         const ref = e.object.name === "nodes" ? scope.node(e.key) : scope.loop(e.key);
@@ -71,7 +82,7 @@ export function checkExpression(expr: Expr, scope: ExpressionScope): { type: Val
       case "index": {
         const object = visit(e.object, guarded);
         // nodes[...] 已在 visit 里报错，不再重复检查下标
-        if (e.object.type === "ident") return ANY;
+        if (e.object.type === "ident" && !params.has(e.object.name)) return ANY;
         const index = visit(e.index, guarded);
         if (!operand(object, ["array", "object"], "用 [ ] 读取的值", e.pos)) return ANY;
         operand(index, object.kind === "array" ? ["number"] : object.kind === "object" ? ["string"] : ["number", "string"], "下标", e.pos);
@@ -87,6 +98,19 @@ export function checkExpression(expr: Expr, scope: ExpressionScope): { type: Val
       case "ternary":
         operand(visit(e.test, guarded), ["boolean"], "「?」前面的条件", e.pos);
         return unify(visit(e.then, guarded), visit(e.else, guarded));
+      case "array":
+        return arrayOf(e.items.length ? e.items.map((x) => visit(x, guarded)).reduce(unify) : ANY);
+      case "object":
+        return objectOf(e.entries.map((x) => [x.key, visit(x.value, guarded)] as const));
+      case "each": {
+        const list = visit(e.list, guarded);
+        operand(list, ["array"], `${e.name}() 的第 1 个参数`, e.list.pos);
+        const item = list.kind === "array" ? list.item : ANY;
+        const body = withParam(e.param, item, () => visit(e.body, guarded));
+        if (e.name === "map") return arrayOf(body);
+        operand(body, ["boolean"], "filter() 的条件", e.body.pos);
+        return arrayOf(item);
+      }
       case "call": {
         if (e.name === "default") {
           if (e.args.length !== 2) return report("type_mismatch", "default() 需要 2 个参数", e.pos);

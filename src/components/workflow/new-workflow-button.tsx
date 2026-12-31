@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { Field, Input, Textarea } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
-import { createWorkflowAction } from "@/app/(app)/studio/workflows/actions";
+import { createWorkflowAction } from "@/app/(app)/workflows/actions";
 import { WORKFLOW_DESCRIPTION_MAX, WORKFLOW_NAME_MAX } from "@/lib/workflow/definitions-shared";
 
 const EMPTY = { name: "", description: "" };

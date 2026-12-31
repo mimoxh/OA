@@ -7,7 +7,7 @@ import "@xyflow/react/dist/style.css";
 import "./canvas.css";
 import { CloudUpload, History, Send, Users, Zap } from "lucide-react";
 import { toast } from "sonner";
-import { saveWorkflowDraftAction } from "@/app/(app)/studio/workflows/actions";
+import { saveWorkflowDraftAction } from "@/app/(app)/workflows/actions";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";
@@ -292,8 +292,8 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, options
   }, [store, commands, canEdit, save]);
 
   const context = useMemo(
-    (): EditorContextValue => ({ store, canEdit, options, catalog, labels, issues, errors, statuses, canPaste, commands }),
-    [store, canEdit, options, catalog, labels, issues, errors, statuses, canPaste, commands],
+    (): EditorContextValue => ({ workflowId, store, canEdit, options, catalog, labels, issues, errors, statuses, canPaste, commands }),
+    [workflowId, store, canEdit, options, catalog, labels, issues, errors, statuses, canPaste, commands],
   );
   const runContext: RunPanelContext = {
     workflowId,
@@ -392,11 +392,12 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, options
               {generating && (
                 <GenerateDialog
                   workflowId={workflowId}
+                  definition={definition}
                   agents={options.agents}
                   labels={labels}
                   onClose={() => setGenerating(false)}
-                  onApply={(next) => {
-                    store.commit(next, { select: [] });
+                  onApply={(next, select) => {
+                    store.commit(next, { select });
                     setGenerating(false);
                     requestAnimationFrame(() => void flow.fitView(FIT_VIEW));
                     toast.success("已填入画布，检查后再保存");

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";
 import { Dialog } from "@/components/ui/dialog";
 import { useAction } from "@/components/ui/use-action";
-import { setWorkflowArchivedAction, setWorkflowEnabledAction } from "@/app/(app)/studio/workflows/actions";
+import { setWorkflowArchivedAction, setWorkflowEnabledAction } from "@/app/(app)/workflows/actions";
 import type { WorkflowListItem } from "@/lib/workflow/definitions-shared";
 import { WorkflowMembersDrawer } from "./workflow-members-drawer";
 

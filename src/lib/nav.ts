@@ -1,6 +1,7 @@
 import { Building2, ClipboardCheck, FolderKanban, Landmark, Truck, Users, Warehouse, type LucideIcon } from "lucide-react";
 import { hasPermission, type Permission } from "@/lib/permissions";
 import { isRailWebPinKey } from "@/lib/browser/url";
+import { workflowHref } from "@/lib/workflow/href";
 
 export type NavLink = { href: string; label: string; perm?: Permission };
 export type NavModule = {
@@ -129,13 +130,13 @@ export const NAV_MODULES: NavModule[] = [
 ];
 
 /**
- * 「AI 协作」入口（左侧栏、手机工作台、命令面板共用）：有 ai:use 进协作中心；只有 workflow:view 时直接进工作流。
+ * 手机工作台「AI 协作」入口与命令面板共用（左侧栏的「工作流」是单独一项）：有 ai:use 进协作中心；只有 workflow:view 时直接进工作流。
  * 都没有时返回 null，不显示入口。
  */
 export function studioEntry(permissions: readonly string[]): { href: string; ai: boolean; workflows: boolean } | null {
   const ai = hasPermission(permissions, "ai:use");
   const workflows = hasPermission(permissions, "workflow:view");
-  return ai || workflows ? { href: ai ? "/studio" : "/studio/workflows", ai, workflows } : null;
+  return ai || workflows ? { href: ai ? "/studio" : workflowHref(), ai, workflows } : null;
 }
 
 /** 模块下的子页面（不含模块首页本身），按权限过滤 */

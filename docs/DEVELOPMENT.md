@@ -75,10 +75,10 @@ export default async function Page({ searchParams }: PageProps<"/crm/customers">
 - 涉及库存、记账、审批、跨模块单据流转时，**必须**在 `db.$transaction(async (tx) => ...)` 内调用 `src/lib/services/*` 中的函数，不要自行改库存或写凭证：
   - `inventory.ts`：`moveStock` / `reserveStock` / `releaseStock` / `transferStock` / `adjustStock`
   - `ledger.ts`：`postJournal`、`ACCOUNT` 科目常量
-  - `approval.ts`：`startApproval` / `actOnApproval` / `withdrawApproval`；审批结束回调在 `approval-hooks.ts`，在审批事务内执行，只改状态、不发网络请求。流程没有步骤时 `startApproval` 会直接通过，不允许免审的业务要自己检查（见 `src/lib/workflow/server/publish.ts`）。AI 工作流的人工审批用 `bizType = "workflow_node"`：回调只唤醒等待的节点，不触发流程原本的业务记账
+  - `approval.ts`：`startApproval` / `actOnApproval` / `withdrawApproval`；审批结束回调在 `approval-hooks.ts`，在审批事务内执行，只改状态、不发网络请求。流程没有步骤时 `startApproval` 会直接通过，不允许免审的业务要自己检查（见 `src/lib/workflow/server/publish.ts`）。工作流的人工审批用 `bizType = "workflow_node"`：回调只唤醒等待的节点，不触发流程原本的业务记账
   - `flows.ts`：采购审批通过 → 入库 → 应付；商机 → 销售订单 → 确认预占 → 出库 → 运输 → 签收 → 应收 → 收款
   - `notify.ts`：`notify(tx, {...})` 发站内通知，`audit(tx, {...})` 写操作日志
-  - `src/lib/workflow/server/events.ts`：直接写任务状态或负责人的代码，写入后在同一事务、同一语句块里调用 `emitWorkflowEvent(tx, {...})`，AI 工作流的事件触发依赖它；漏掉的由 `tests/workflow/task-write-points.test.ts` 拦住
+  - `src/lib/workflow/server/events.ts`：直接写任务状态或负责人的代码，写入后在同一事务、同一语句块里调用 `emitWorkflowEvent(tx, {...})`，工作流的事件触发依赖它；漏掉的由 `tests/workflow/task-write-points.test.ts` 拦住
   - `sequence.ts`：`nextNo(tx, "PO")` 生成单据号，`nextCode(tx, "CUS")` 生成编码
 
 ## PMS 项目客户 / 预算与 Base 视图偏好
@@ -120,23 +120,31 @@ pnpm next dev --port 3103
 
 Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开隔离实例，并把 `COLLAB_PUBLIC_URL` / `REALTIME_PUBLIC_URL` 设成同一主机。以 http 跑生产构建（`next start`）时另设 `SESSION_COOKIE_SECURE=false`，生产环境的会话 Cookie 默认带 `Secure`。用 Orca 浏览器模拟手机时用 `orca viewport --width 390 --height 844 --scale 1 --mobile`（`--scale 3` 点击会落错位置），每次 `goto` 之后重新设置。
 
-## AI 工作流
+## 工作流
 
-常驻能力（`permissions.ts` 的 `ALWAYS_ON_MODULES`），没有启停开关，应用管理里也不出现；谁能用只看 `workflow:*` 权限点，内置角色里只有超级管理员默认拥有。入口在 `/studio/workflows`，代码在 `src/lib/workflow`：
+常驻能力（`permissions.ts` 的 `ALWAYS_ON_MODULES`），没有启停开关，应用管理里也不出现；谁能用只看 `workflow:*` 权限点，内置角色里只有超级管理员默认拥有。入口在 `/workflows`，链接一律用 `workflowHref()`（`href.ts`）生成；`/studio` 下的旧地址会带着查询参数跳过来。代码在 `src/lib/workflow`：
 
 - `core/`：定义的结构、表达式与校验，编辑器和服务端共用。`validateDefinition` 的 `draft` 只拦非法内容，允许没填完；`trial` / `publish` 再查完整性。
 - `server/`：流程、发布、触发、执行器（由 `server/realtime.ts` 带起）与各类节点。每个入口都经 `access.ts` 校验。
-- `connect/`：HTTP 连接、MCP Server 与 Skill 的登记。对外请求一律走 `outbound.ts`，不要直接用 `fetch`。
+- `connect/`：HTTP 连接、MCP Server、外部数据库与 Skill 的登记。对外请求一律走 `outbound.ts`，不要直接用 `fetch`；连接外部数据库同样要经过它的地址校验，并固定到校验过的地址（`src/lib/workflow/connect/databases.ts`）。
 - `editor/`：画布的纯逻辑，不依赖 React。
 
 几条约束：
 
-- 草稿改动只在画布上，保存、发布、运行都由人触发。画布「AI 生成」（`src/lib/workflow/server/generate.ts`）只返回校验过的定义，不写库；模型给的定义不合法时只列出问题，不进画布。
+- 草稿改动只在画布上，保存、发布、运行都由人触发。画布「AI 生成」（`src/lib/workflow/server/generate.ts`）只返回校验过的定义，不保存；模型给的定义不合法时只列出问题，不进画布。
+- 用描述修改现有流程时，模型只返回补丁，由纯函数 `core/patch.ts` 的 `applyPatch` 应用：任何一步不成立就整份作废，没提到的节点逐字节不变。应用后仍要跑 `validateDefinition`。发给模型的内容超过上限时直接报错，不截断。
 - 正式版本要经审批，审批后内容固定（`contentHash`）。运行与重跑以运行身份此刻的权限执行。
-- 送审预览与提交走同一套检查（`server/publish.ts`）：逐个节点调用适配器的规则，再按连接、MCP 工具与 Skill 此刻的登记核对，回滚也一样。新增节点类型或限制时在这里接上，不能只靠前端。
+- 送审预览与提交走同一套检查（`src/lib/workflow/server/publish.ts`）：逐个节点调用适配器的规则，再按连接、MCP 工具与 Skill 此刻的登记核对，回滚也一样。新增节点类型或限制时在这里接上，不能只靠前端。
 - OA 写动作不需要 `ai:use` 或 AI 助手：待确认的操作进收件箱「审批待办」，执行回执与流程通知进「工作流通知」（`ai/actions/receipt-sink.ts`、`src/lib/inbox/workflow.ts`）。只有运行身份本人能看和操作，超级管理员也不例外；通知只写流程和动作的名称，不写业务内容。
-- 连接、MCP Server、Skill 有引用时不能删除，范围见 `server/references.ts`；历史版本不算引用。引用列表里打不开的流程只给数量，不给名称，`workflow:manage` 也一样。
-- MCP 返回的内容不能进入 AI 的系统提示词（`core/untrusted.ts`）。新增会转手外部内容的节点时，要在这里标出来。
+- 连接、MCP Server、外部数据库、Skill 有引用时不能删除，范围见 `src/lib/workflow/server/references.ts`；用到外部数据库的节点要把 id 放在 `config.databaseId`；历史版本不算引用。引用列表里打不开的流程只给数量，不给名称，`workflow:manage` 也一样。
+- MCP 工具的读写只认管理员的标注，对方自称的 `readOnlyHint` 只展示。只读的试运行会真实调用、中断后重做；其余一律按写入。发布时固定一份，与现值不一致时按写入。
+- MCP 返回的内容不能进入 AI 的系统提示词（`core/untrusted.ts`），开启了状态码分支的 HTTP 节点的响应内容同样不能。新增会转手外部内容的节点时，要在这里标出来。
+- 工作流里调用模型只走 `src/lib/workflow/server/usage.ts` 的 `callModel`：成功、失败、超时与取消都在 `WorkflowAiUsage` 记一行，不记提示词与回答，服务没返回的用量为空。各模型的输出上限与是否接受 `temperature` 集中在 `src/lib/ai/model-limits.ts`。
+- 无人值守（定时、事件等）的运行失败时通知所有者（`src/lib/workflow/server/failure-notify.ts`），同一流程同一错误类别 1 小时内合并为一条；身份失效与停用触发由 `identity.ts` 通知。通知里只写错误类别，不写节点的错误明细。
+- HTTP 节点默认把非 2xx 当作失败。配置里有 `statusBranches` 时改为走分支（`core/exits.ts` 的 `matchStatusBranch`，精确状态码优先于 `4xx`、`5xx`，其余走 `else`），运行不算失败，也就没有失败通知；写请求的 502、504 仍是 `outcome_unknown`。`simulation` 只在试运行生效。两项都可省略，省略时定义哈希与旧版相同。
+- 草稿里的 Skill 节点可以用 `pin` 固定修订（`editor/skill-pin.ts`），没有时跟随最新；试运行与送审都按它。Skill 的「一键升级」（`connect/skills.ts` 的 `upgradeSkillInDrafts`）只把本人能编辑的草稿固定到最新修订，不改已发布版本，也不代为送审。
+- 人工审批的超时从发起时算起，到期经 `withdrawApproval` 撤回审批单，同一事务里把节点的 `waitKind` 改为 `approval_timeout`，恢复时据此区分到期与本人撤回。走哪个出口统一由 `core/exits.ts` 判断。
+- 每次触发都在同一事务写一行 `WorkflowTriggerHistory`（`src/lib/workflow/server/triggers.ts`），保留 90 天，条件不成立的 7 天。运行身份看不到的任务不写，历史里也不记对象 id：能看流程的人不一定能看任务。
 - 不可信的代码与 SQL 只能经 `sandbox/child.ts` 的 `runInChild` 在子进程里执行（入口在 `server/workers`）：环境变量清空，每个进程最多同时两个，超时、超内存或输出超限就强制结束。`workflow-sql` 不判断地址与文件路径能否访问，由调用方先查。新增入口时改 `scripts/sandbox-bundle.mjs`，两个打包脚本共用它；开发时由 Node 直接运行 `.ts`，需要 Node 22.6 以上。
 - JS 节点（`server/nodes/js.ts`）在 `workflow-js` 子进程里执行 `main(input)`，脚本时间从加载脚本起算，不含启动与排队。NaN、循环引用、函数这类 JSON 会悄悄改写的返回值直接报错。
 - SQL 节点查 OA 自身库（`server/nodes/sql.ts` 的 `runOaQuery`）不连真实数据库：只把 `sql/oa-tables.ts` 写明的 10 张表、写明的列、运行身份可见的行装进子进程的内存副本。新增 Prisma 模型时要在那里归类为开放或禁止；加表或加列等于扩大开放的数据，先由人确认，再同步 `tests/workflow/sql-oa.test.ts` 里的完整清单。
@@ -145,10 +153,10 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 
 运维：
 
-- 数据库是三个纯增量迁移：`0042` 核心表、`0043` 连接 / MCP / Skill、`0044` 触发器与事件。只新建表，另给 `AiActionDraft` 加一个可空列 `workflowNodeRunId`，不改写已有数据。
+- 数据库都是纯增量迁移：`0042` 核心表、`0043` 连接 / MCP / Skill、`0044` 触发器与事件、`0045` 导航「更多」的个人设置、`0046` AI 用量、`0047` 触发历史与触发器的事件类型、条件、固定输入（可空列；`eventType` 为空的旧触发器仍按 `configJson` 匹配）、`0048` 外部数据库。另给 `AiActionDraft` 加一个可空列 `workflowNodeRunId`，不改写已有数据。
 - **先停再查**：设 `AI_WORKFLOW_RUNNER=off` 并重启实时服务，触发、运行和定时维护都停，排队的运行留在库里，恢复后继续；停机期间错过的定时触发不补跑；页面仍可查看。只想停一条流程就在列表里停用它。
 - **旧版停用过的实例**：`AppSetting` 里 `workflow` 的停用记录不再起作用，但保留不删，回退到旧版时仍是停用。执行器首次发现它时停用全部触发器，取消由触发器排下、还没结束的运行，并通知超级管理员（`pauseAfterLegacyDisable`）；处理过的记在 `workflow:legacy-disable-handled`，不会重复。手动发起、还没结束的运行会继续执行。
-- **回退版本**：先设 `AI_WORKFLOW_RUNNER=off` 停下执行器，再换回旧版本。迁移不用撤销，旧版本不读这些表和列；不要手动删表，重新升级后数据还在。升级前的自动备份在 `backups/`，只有要放弃升级后的全部数据时才用它恢复。
+- **回退版本**：先设 `AI_WORKFLOW_RUNNER=off` 停下执行器，再换回旧版本。迁移不用撤销，旧版本不读这些表和列，**设了条件的事件触发器在旧版本里会不看条件、每次都触发**，回退前先停用它们；不要手动删表，重新升级后数据还在。升级前的自动备份在 `backups/`，只有要放弃升级后的全部数据时才用它恢复。
 - 清理过期的节点输入输出：先看日志里报告的条数，再设 `AI_WORKFLOW_RETENTION=purge`，见下面的环境变量表。
 - `pnpm typecheck` 与两个打包脚本（`docker:bundle-server`、`desktop:bundle-server`）自带 4 GB 堆上限，不用手动设 `NODE_OPTIONS`；自己设了 `--max-old-space-size` 时，打包脚本以你的为准（`scripts/build-heap.mjs`）。
 
@@ -202,7 +210,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 | `ICE_SERVERS` | Google 公共 STUN | 自定义 WebRTC STUN/TURN 列表（JSON 数组） |
 | `LIVEKIT_URL` / `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | 未设置 | 配置后可通过通话令牌接口显式申请 LiveKit SFU JWT |
 | `PUSH_DRIVERS` | `realtime` | 手机推送驱动，逗号分隔；目前只实现了 `realtime`，未知名称告警并忽略 |
-| `AI_WORKFLOW_RUNNER` | 开启 | 设为 `off` 时实时服务不启动 AI 工作流执行器，触发、运行与下面的定时维护都停 |
+| `AI_WORKFLOW_RUNNER` | 开启 | 设为 `off` 时实时服务不启动工作流执行器，触发、运行与下面的定时维护都停 |
 | `AI_WORKFLOW_RETENTION` | 只统计 | 节点输入输出保留 30 天。默认只在日志里报告过期的条数；设为 `purge` 才真正清空，清空后无法恢复。运行与节点的元数据不删除（`src/lib/workflow/server/retention.ts`） |
 | `WORKFLOW_JS` | 开启 | 设为 `off` 时工作流的 JS 脚本节点不能执行，节点报「已停用」，其他节点不受影响 |
 | `WORKFLOW_SQL_OA` | 开启 | 设为 `off` 时工作流的 SQL 节点不能查询 OA 自身库，节点报「已停用」，其他节点不受影响 |

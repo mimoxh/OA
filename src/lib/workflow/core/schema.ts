@@ -7,11 +7,11 @@
  */
 import { z } from "zod";
 import { isReservedKey } from "./expression/ast";
-import { MAX_DEFINITION_BYTES, MAX_DEFINITION_DEPTH, MAX_ISSUES } from "./limits";
+import { MAX_AI_TIMEOUT_SEC, MAX_DEFINITION_BYTES, MAX_DEFINITION_DEPTH, MAX_ISSUES, MAX_STATUS_BRANCHES } from "./limits";
 import type { ValidationIssue, ValidationResult } from "./types";
 
 export const SCHEMA_VERSION = 1;
-/** 条件节点「否则」出口的 sourceHandle */
+/** 条件节点「否则」、HTTP 状态码分支「其他」出口的 sourceHandle */
 export const ELSE_HANDLE = "else";
 
 const nodeId = z
@@ -36,6 +36,8 @@ export const typeDecl: z.ZodType<TypeDecl> = z.lazy(() =>
     z.strictObject({ type: z.literal("object"), fields: z.array(z.strictObject({ key: fieldKey, type: typeDecl })) }),
   ]),
 );
+
+const branchId = nodeId.refine((s) => s !== ELSE_HANDLE, "不能使用保留名称");
 
 const args = z.array(z.strictObject({ key: fieldKey, value: expression }));
 
@@ -71,6 +73,12 @@ const nodeSchema = z.discriminatedUnion("type", [
       modelId: z.string().optional(),
       system: template.optional(),
       prompt: template,
+      /** 输出的 token 上限，含模型的思考部分；空为服务默认（Anthropic 为 4096）。模型支持的上限在运行时检查 */
+      maxTokens: z.int().positive().optional(),
+      /** 空为助手自己的温度；不接受温度的模型会忽略 */
+      temperature: z.number().min(0).max(2).optional(),
+      /** 每次调用模型的时限（秒），修正重试另计；空为 DEFAULT_AI_TIMEOUT_SEC */
+      timeoutSec: z.int().positive().max(MAX_AI_TIMEOUT_SEC).optional(),
       output: z.discriminatedUnion("mode", [
         z.strictObject({ mode: z.literal("text") }),
         z.strictObject({ mode: z.literal("fields"), fields: z.array(z.strictObject({ key: fieldKey, label: label.optional(), type: typeDecl })) }),
@@ -80,7 +88,7 @@ const nodeSchema = z.discriminatedUnion("type", [
   /** 从上到下取第一个成立的分支，都不成立走 else。输出：branch（所走分支的 id） */
   node(
     "condition",
-    z.strictObject({ branches: z.array(z.strictObject({ id: nodeId.refine((s) => s !== ELSE_HANDLE, "不能使用保留名称"), label, when: expression })) }),
+    z.strictObject({ branches: z.array(z.strictObject({ id: branchId, label, when: expression })) }),
   ),
   node("transform", z.strictObject({ fields: z.array(z.strictObject({ key: fieldKey, type: typeDecl, value: expression })) })),
   /**
@@ -109,19 +117,40 @@ const nodeSchema = z.discriminatedUnion("type", [
       url: template,
       headers: z.array(z.strictObject({ key: z.string().max(200), value: template })),
       body: template,
+      /**
+       * 有这一项（可以是空列表）就按状态码分支：2xx 走不带 sourceHandle 的「成功」，其他状态码走匹配的那条（matchStatusBranch），
+       * 都不匹配走 else。没有这一项时非 2xx 直接失败。status 是 404 这样的状态码，或 4xx、5xx；草稿可以先空着。
+       */
+      statusBranches: z.array(z.strictObject({ id: branchId, status: z.string().max(10) })).max(MAX_STATUS_BRANCHES).optional(),
+      /** 有这一项时试运行不发请求，用它当作对方的响应；正式运行不看。status 为 0 表示还没填 */
+      simulation: z.strictObject({ status: z.int(), body: z.string() }).optional(),
     }),
   ),
   // 以下节点的输出类型未定，按 any 处理
   node("mcp", z.strictObject({ serverId: z.string().max(200), toolName: z.string().max(200), args })),
-  node("skill", z.strictObject({ skillId: z.string().max(200), args })),
-  node("approval", z.strictObject({ flowKey: z.string().max(200), title: template, args })),
+  /** pin：草稿固定的 Skill 修订，skillId 与节点的不同时无效；没有时用最新修订（editor/skill-pin.ts） */
+  node("skill", z.strictObject({ skillId: z.string().max(200), args, pin: z.strictObject({ skillId: z.string().max(200), revision: z.int().positive() }).optional() })),
+  node(
+    "approval",
+    z.strictObject({
+      flowKey: z.string().max(200),
+      title: template,
+      args,
+      /** 从发起审批算起。不设则一直等；与 onTimeout 一起设 */
+      timeoutHours: z.int().positive().optional(),
+      /** 到期后审批单撤回，然后：走「超时」出口、按驳回处理，或让节点失败 */
+      onTimeout: z.enum(["timeout", "reject", "fail"]).optional(),
+      /** 试运行时模拟的结果，默认通过。正式运行不理会 */
+      trialResult: z.enum(["approved", "rejected", "timeout"]).optional(),
+    }),
+  ),
 ]);
 
 const edgeSchema = z.strictObject({
   id: z.string().min(1).max(200),
   source: nodeId,
   target: nodeId,
-  /** 条件节点的分支 id 或 else；审批、OA 写动作与 Skill「未通过」时走的连线为 rejected（exits.ts）；其余不填 */
+  /** 条件节点的分支 id 或 else；开启了状态码分支的 HTTP 节点同样是规则 id 或 else，成功不填；审批、OA 写动作与 Skill「未通过」时走的连线为 rejected，审批超时的为 timeout（exits.ts）；其余不填 */
   sourceHandle: z.string().max(200).nullish(),
 });
 

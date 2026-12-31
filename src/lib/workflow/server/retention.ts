@@ -11,6 +11,7 @@ import { REJECTED_KEY, isRejected } from "../core/exits";
 import { NODE_PAYLOAD_RETENTION_DAYS, RUN_METADATA_RETENTION_DAYS } from "../core/limits";
 import type { RootClient } from "./engine";
 import { cancelIdleStepRuns } from "./rerun";
+import { purgeTriggerHistory } from "./triggers";
 
 const DAY = 86_400_000;
 /** 未通过的节点清空后只剩标记：执行器把它也记为 SUCCEEDED，没有标记就会显示成「成功」 */
@@ -58,13 +59,19 @@ export async function purgeExpiredPayloads(client: RootClient, now: Date, { dryR
   return { dryRun, nodeRuns, metadataExpiredRuns };
 }
 
-/** 定时维护：取消闲置的单步运行，清理过期正文。一项出错不影响另一项 */
+/** 定时维护：取消闲置的单步运行，删除过期的触发历史，清理过期正文。一项出错不影响另一项 */
 export async function runWorkflowMaintenance(client: RootClient, now: Date, log: (message: string) => void): Promise<void> {
   try {
     const cancelled = await cancelIdleStepRuns(client, now);
     if (cancelled) log(`[workflow] 取消了 ${cancelled} 个闲置的单步运行`);
   } catch (e) {
     console.error("[workflow] 清理闲置的单步运行失败", e instanceof Error ? e.message : e);
+  }
+  try {
+    const deleted = await purgeTriggerHistory(client, now);
+    if (deleted) log(`[workflow] 删除了 ${deleted} 条过期的触发历史`);
+  } catch (e) {
+    console.error("[workflow] 清理触发历史失败", e instanceof Error ? e.message : e);
   }
   try {
     const { dryRun, nodeRuns } = await purgeExpiredPayloads(client, now, { dryRun: process.env.AI_WORKFLOW_RETENTION !== "purge" });

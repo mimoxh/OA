@@ -1,10 +1,11 @@
 import type { Notification, Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
+import { LEGACY_WORKFLOW_BASE, workflowHref } from "@/lib/workflow/href";
 
 /** 按类型筛选。流程的运行失败、停用触发等通知仍是 system 类型，按链接归入 workflow */
 export function notificationTypeWhere(type: string | undefined): Prisma.NotificationWhereInput {
   if (!type) return {};
-  return type === "workflow" ? { OR: [{ type }, { type: "system", link: { startsWith: "/studio/workflows" } }] } : { type };
+  return type === "workflow" ? { OR: [{ type }, ...[workflowHref(), LEGACY_WORKFLOW_BASE].map((base) => ({ type: "system", link: { startsWith: base } }))] } : { type };
 }
 
 export async function listNotifications(client: DbClient, userId: string, opts: { unreadOnly?: boolean; type?: string; limit?: number }): Promise<Notification[]> {

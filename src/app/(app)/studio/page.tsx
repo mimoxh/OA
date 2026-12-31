@@ -18,6 +18,7 @@ import { StudioPlaybooksSection } from "@/components/ai-studio/playbooks";
 import { availablePlaybooks } from "@/lib/ai/studio/playbooks";
 import { getDisabledApps } from "@/lib/apps-store";
 import { hasPermission } from "@/lib/permissions";
+import { workflowHref } from "@/lib/workflow/href";
 
 /**
  * AI 协作中心：待我拍板收件箱、多智能体与定时巡检、执行轨迹与撤销流、个人信任策略。
@@ -64,9 +65,9 @@ export default async function StudioPage({ searchParams }: PageProps<"/studio">)
           description="待拍板变更、多智能体巡检、执行轨迹撤销与个人信任治理，一站式掌控 AI 在 OA 中的每一次写操作"
           actions={
             showWorkflows && (
-              <LinkButton href="/studio/workflows">
+              <LinkButton href={workflowHref()}>
                 <Workflow className="size-3.5" />
-                AI 工作流
+                工作流
               </LinkButton>
             )
           }

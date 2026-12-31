@@ -1,5 +1,5 @@
 /**
- * 无人值守的 AI 工作流（定时 / 事件触发）自动执行 L1 的条件、频控与熔断。网关是唯一调用方。
+ * 无人值守的工作流（定时 / 事件触发）自动执行 L1 的条件、频控与熔断。网关是唯一调用方。
  *
  * - 条件：运行信息齐全且有已发布版本、不在定时巡检中、动作在目录里标了 unattendedL1；缺一项都退回待拍板。
  * - 频控：在执行的同一事务里先占位再计数，超出时整个事务回滚，由网关改发待拍板卡。
@@ -11,6 +11,7 @@
 import type { AiActionDraft, Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import { audit, notify } from "@/lib/services/notify";
+import { workflowHref } from "@/lib/workflow/href";
 import { hasWorkflowRun, type AiToolContext } from "../tools/context";
 import { aiActionMeta } from "./catalog";
 
@@ -116,8 +117,8 @@ async function suspend(tx: DbClient, key: BreakerKey, reason: string): Promise<v
   await notify(tx, {
     userIds: [workflow.ownerId],
     type: "workflow",
-    title: `AI 工作流「${workflow.name}」已暂停自动执行`,
+    title: `工作流「${workflow.name}」已暂停自动执行`,
     body: `${reason}，之后的写操作都改为待拍板。检查流程后重新启用触发或发布新版本即可恢复。`,
-    link: "/studio/workflows",
+    link: workflowHref(),
   });
 }

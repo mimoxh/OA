@@ -67,16 +67,16 @@ describe("常驻能力", () => {
 
 describe("库里有旧的停用记录", () => {
   it("页面照常打开，不跳停用页；没有权限的仍跳无权限页", async () => {
-    const { default: WorkflowsPage } = await import("@/app/(app)/studio/workflows/page");
+    const { default: WorkflowsPage } = await import("@/app/(app)/workflows/page");
     const open = () => WorkflowsPage({ params: Promise.resolve({}), searchParams: Promise.resolve({}) } as Parameters<typeof WorkflowsPage>[0]);
     await login("editor");
-    assert.match(render(await open(), "/studio/workflows"), /周报汇总/);
+    assert.match(render(await open(), "/workflows"), /周报汇总/);
     await login("plain");
     await assert.rejects(open, (e: { digest?: string }) => !!e.digest?.includes("/forbidden?p=workflow%3Aview"));
   });
 
   it("Server Action 照常执行", async () => {
-    const { createWorkflowAction } = await import("@/app/(app)/studio/workflows/actions");
+    const { createWorkflowAction } = await import("@/app/(app)/workflows/actions");
     await login("editor");
     const res = await createWorkflowAction({ name: "新流程", description: "" });
     assert.ok(res.ok, JSON.stringify(res));

@@ -13,7 +13,7 @@ import { skillNode } from "./skill";
 import { startNode } from "./start";
 import { transformNode } from "./transform";
 
-export { AI_META_KEY, completeText, listWorkflowAgents, loadAgent, parseJsonObject, pickModel, type AiNodeMeta } from "./ai";
+export { AI_META_KEY, listWorkflowAgents, loadAgent, parseJsonObject, pickModel, type AiNodeMeta } from "./ai";
 export { httpScopeProblem } from "./http";
 export { mcpArgsProblem } from "./mcp";
 export { workflowActionCatalog, workflowActionOptions } from "./oa-read";

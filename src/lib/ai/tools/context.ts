@@ -35,10 +35,10 @@ export type AiToolContext = {
   /**
    * 调用来源（写入动作草稿 / 计划的 source）：im = IM 对话中的内置助手，studio = AI Studio 侧栏中的内置助手，
    * mcp = Hermes 经 MCP 回调（本人会话态），schedule = 定时巡检（无人值守：写动作一律只生成待拍板卡片），
-   * workflow = AI 工作流的节点（见 workflowRun；定时 / 事件触发时只有标了 unattendedL1 的 L1 可以自动执行，见 ../actions/unattended）
+   * workflow = 工作流的节点（见 workflowRun；定时 / 事件触发时只有标了 unattendedL1 的 L1 可以自动执行，见 ../actions/unattended）
    */
   source?: "im" | "studio" | "schedule" | "mcp" | "workflow";
-  /** AI 工作流执行中：来源运行。试运行没有版本，versionId 为 null */
+  /** 工作流执行中：来源运行。试运行没有版本，versionId 为 null */
   workflowRun?: { runId: string; nodeRunId: string; workflowId: string; versionId: string | null; name: string; trigger: "manual" | "schedule" | "event" };
   /** 发起调用的 AI Agent（写入动作草稿，便于审计） */
   agentId?: string | null;
@@ -64,7 +64,7 @@ export function isUnattendedContext(ctx: Pick<AiToolContext, "source" | "proacti
   return ctx.source === "schedule" || !!ctx.proactiveRun || (ctx.source === "workflow" && !(hasWorkflowRun(ctx.workflowRun) && ctx.workflowRun.trigger === "manual"));
 }
 
-/** 写动作的回执与待确认卡有地方送：在聊天里，或在 AI 工作流里（送到收件箱）。通道本身见 ../actions/receipt-sink */
+/** 写动作的回执与待确认卡有地方送：在聊天里，或在工作流里（送到收件箱）。通道本身见 ../actions/receipt-sink */
 export function hasReceiptChannel(ctx: Pick<AiToolContext, "chat" | "source" | "proactiveRun">): boolean {
   return !!ctx.chat || (ctx.source === "workflow" && !ctx.proactiveRun);
 }

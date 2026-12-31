@@ -3,7 +3,7 @@ import { ExpressionError } from "./ast";
 
 export type Token = { pos: number } & ({ kind: "number"; value: number } | { kind: "string"; value: string } | { kind: "ident"; value: string } | { kind: "op"; value: string } | { kind: "eof"; value: "" });
 
-const OPERATORS = ["||", "&&", "==", "!=", "<=", ">=", "<", ">", "+", "-", "*", "/", "%", "!", "?", ":", "(", ")", "[", "]", ",", "."];
+const OPERATORS = ["||", "&&", "==", "!=", "<=", ">=", "=>", "<", ">", "+", "-", "*", "/", "%", "!", "?", ":", "(", ")", "[", "]", "{", "}", ",", "."];
 const ESCAPES: ReadonlyMap<string, string> = new Map([["n", "\n"], ["r", "\r"], ["t", "\t"], ["\\", "\\"], ['"', '"'], ["'", "'"], ["/", "/"]]);
 
 export function tokenize(src: string): Token[] {

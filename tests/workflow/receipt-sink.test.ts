@@ -16,6 +16,7 @@ import { SUPER_ADMIN_ROLE_KEY } from "@/lib/auth/access";
 import { db } from "@/lib/db";
 import { markAllNotificationsRead } from "@/lib/inbox/service";
 import { loadWorkflowReceipts } from "@/lib/inbox/workflow";
+import { workflowHref } from "@/lib/workflow/href";
 import { parseNodeError } from "@/lib/workflow/run-errors";
 import { createWorkflowRun } from "@/lib/workflow/server/engine";
 import { DRAFT_TIMEOUT_MS } from "@/lib/workflow/server/nodes/oa-write";
@@ -105,7 +106,7 @@ describe("没有 ai:use、也没有任何 AI 助手", () => {
     assert.equal(await db.user.count({ where: { isBot: true } }), 0);
     const [notice, ...rest] = await notices();
     assert.deepEqual([rest.length, notice.link], [0, "/inbox?filter=workflow"]);
-    assert.match(notice.title, /AI 工作流「周报流程」/);
+    assert.match(notice.title, /^工作流「周报流程」/);
 
     const undone = await as("editor", () => undoAiActionAction({ draftId: draft.id }));
     assert.equal(undone.ok, true, JSON.stringify(undone));
@@ -332,11 +333,12 @@ describe("收件箱", () => {
   it("旧类型的流程通知也归入工作流通知，全部已读时一并处理，不影响其他通知", async () => {
     const row = (type: string, link: string | null, title: string) => db.notification.create({ data: { userId: "editor", type, link, title } });
     await row("system", "/studio/workflows", "流程运行失败");
+    await row("system", workflowHref("w1", "r1"), "新地址的运行失败");
     await row("workflow", "/inbox?filter=workflow", "流程回执");
     await row("system", null, "别的系统通知");
     const text = (await page("editor", "workflow")).text;
-    assert.ok(text.includes("流程运行失败") && text.includes("流程回执") && !text.includes("别的系统通知"));
-    assert.equal((await markAllNotificationsRead(db, "editor", "workflow")).ids.length, 2);
+    assert.ok(text.includes("流程运行失败") && text.includes("新地址的运行失败") && text.includes("流程回执") && !text.includes("别的系统通知"));
+    assert.equal((await markAllNotificationsRead(db, "editor", "workflow")).ids.length, 3);
     assert.deepEqual((await db.notification.findMany({ where: { read: false } })).map((n) => n.title), ["别的系统通知"]);
   });
 });

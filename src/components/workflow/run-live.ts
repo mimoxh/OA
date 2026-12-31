@@ -2,7 +2,7 @@
 
 /** 打开着的运行：收到「运行已更新」就重新读取；连不上实时服务时靠轮询兜底 */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { loadWorkflowRunAction } from "@/app/(app)/studio/workflows/actions";
+import { loadWorkflowRunAction } from "@/app/(app)/workflows/actions";
 import { subscribeRealtime } from "@/components/realtime/provider";
 import { isWorkflowRunEvent } from "@/lib/realtime/events";
 import type { RunDetail } from "@/lib/workflow/definitions-shared";

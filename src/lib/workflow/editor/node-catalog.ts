@@ -1,6 +1,6 @@
 /** 节点库：分组、名称、说明与新建时的配置 */
 import { aiActionMeta } from "@/lib/ai/actions/catalog";
-import { REJECTED_HANDLE } from "../core/exits";
+import { TIMEOUT_HANDLE, otherExits } from "../core/exits";
 import { ELSE_HANDLE } from "../core/schema";
 import type { WorkflowNode, WorkflowNodeType } from "../core/types";
 import type { EditorOptions } from "../definitions-shared";
@@ -74,8 +74,9 @@ export type Outlet = { id: string | null; label: string | null };
 /** 节点的全部出口，按显示顺序 */
 export function outletsOf(node: WorkflowNode): Outlet[] {
   if (node.type === "condition") return [...node.config.branches.map((b) => ({ id: b.id, label: b.label.trim() || b.id })), { id: ELSE_HANDLE, label: "否则" }];
+  if (node.type === "http" && node.config.statusBranches) return [{ id: null, label: "成功" }, ...node.config.statusBranches.map((b) => ({ id: b.id, label: b.status || "未填状态码" })), { id: ELSE_HANDLE, label: "其他" }];
   const rejectable = node.type === "approval" || node.type === "skill" || (node.type === "action" && aiActionMeta(node.config.actionKey)?.access === "write");
-  return rejectable ? [{ id: null, label: "通过" }, { id: REJECTED_HANDLE, label: "未通过" }] : [{ id: null, label: null }];
+  return rejectable ? [{ id: null, label: "通过" }, ...otherExits(node).map((id) => ({ id, label: id === TIMEOUT_HANDLE ? "超时" : "未通过" }))] : [{ id: null, label: null }];
 }
 
 /** 配置里存的是 id，显示时换成名称 */

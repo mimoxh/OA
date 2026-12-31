@@ -5,8 +5,10 @@ import { AI_ACTION_DEFS, AI_PLAN_ACTION, aiActionMeta, isAiActionName, type AiAc
 import { runActionCall } from "@/lib/ai/actions/gateway";
 import { actionDef, actionParameters } from "@/lib/ai/actions/registry";
 import { loadToolContext, type AiToolContext } from "@/lib/ai/tools/context";
+import { APPROVAL_STATUS, CUSTOMER_STATUS, FOLLOWUP_TYPE, MILESTONE_STATUS, OPPORTUNITY_STAGE, PROJECT_STATUS, TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import type { ActionOption } from "../../definitions-shared";
-import type { ActionCatalog, ActionSpec, TypeDecl, WorkflowNode } from "../../core/types";
+import type { ActionCatalog, ActionSpec, WorkflowNode } from "../../core/types";
+import { paramFieldsOf, type ParamField, type ParamHint, type RefEntity } from "../../editor/param-fields";
 import { actionRisks } from "../../publish-shared";
 import { STEP_TRIGGER, type NodeExecution, type NodeResult } from "../engine";
 import { NodeError, done } from "./value";
@@ -17,27 +19,34 @@ export function isReadAction(name: string): name is AiActionName {
   return isAiActionName(name) && meta?.access === "read" && meta.risk === "L0" && actionDef(name)?.access === "read";
 }
 
-type JsonSchema = ReturnType<typeof actionParameters>;
+// ───────────── 参数声明 ─────────────
 
-/** 转成流程的类型；表达不了的（联合类型、含选填字段的对象）为 any，取值由动作自己的 Schema 把关 */
-function toTypeDecl(s: JsonSchema | undefined): TypeDecl {
-  switch (s?.type) {
-    case "string":
-    case "number":
-    case "boolean":
-      return { type: s.type };
-    case "integer":
-      return { type: "number" };
-    case "array":
-      return { type: "array", items: toTypeDecl(s.items) };
-    case "object": {
-      const fields = Object.entries(s.properties ?? {});
-      return fields.length && fields.every(([key]) => s.required?.includes(key)) ? { type: "object", fields: fields.map(([key, p]) => ({ key, type: toTypeDecl(p) })) } : { type: "any" };
-    }
-    default:
-      return { type: "any" };
-  }
+/** 这些参数用 resolveUser 查找，认编号。calendar_update_event 的 removeAttendees 只按姓名匹配，不能列入 */
+const PEOPLE: ReadonlySet<string> = new Set(["assignee", "owner", "collaborators", "members", "attendees", "addAttendees", "users"]);
+const LABELS: readonly Readonly<Record<string, string | { label: string }>>[] = [TASK_PRIORITY, TASK_STATUS, PROJECT_STATUS, MILESTONE_STATUS, CUSTOMER_STATUS, OPPORTUNITY_STAGE, APPROVAL_STATUS, FOLLOWUP_TYPE];
+
+function refOf(action: string, key: string): RefEntity | undefined {
+  if (PEOPLE.has(key)) return "user";
+  if (key === "project") return "project";
+  if (key === "docIds") return "document";
+  // 回收站里的文档选不到；任务动作的 parentId 是父任务
+  return action.startsWith("docs_") && action !== "docs_restore_document" && (key === "documentId" || key === "parentId") ? "document" : undefined;
 }
+
+/** 动作的参数声明只写给模型看，选择器需要的信息在这里补上 */
+const hintFor = (action: string) => (key: string, schema: Record<string, unknown>): ParamHint => {
+  const text = typeof schema.description === "string" ? schema.description : "";
+  const values = Array.isArray(schema.enum) ? schema.enum.map(String) : [];
+  const labels = values.length ? LABELS.find((map) => values.every((v) => v in map)) : undefined;
+  return {
+    ref: refOf(action, key),
+    date: /YYYY-MM-DD HH:mm|结束时间/.test(text) ? "time" : /YYYY-MM-DD/.test(text) ? "date" : undefined,
+    ...(labels ? { labels: Object.fromEntries(values.map((v) => [v, typeof labels[v] === "string" ? labels[v] : labels[v].label])) } : {}),
+  };
+};
+
+/** 动作参数的表单字段 */
+export const workflowActionFields = (name: AiActionName): ParamField[] => paramFieldsOf(actionParameters(name), hintFor(name));
 
 let cached: ActionCatalog | undefined;
 
@@ -45,8 +54,7 @@ let cached: ActionCatalog | undefined;
 export function workflowActionCatalog(): ActionCatalog {
   return (cached ??= new Map(
     AI_ACTION_DEFS.filter((d) => d.name !== AI_PLAN_ACTION).map((d): [string, ActionSpec] => {
-      const { properties = {}, required = [] } = actionParameters(d.name as AiActionName);
-      const inputs = Object.entries(properties).map(([key, s]) => ({ key, type: toTypeDecl(s), required: required.includes(key) }));
+      const inputs = workflowActionFields(d.name as AiActionName).map(({ key, type, required }) => ({ key, type, required }));
       return [d.name, { effect: isReadAction(d.name) ? "read" : "write", inputs }];
     }),
   ));
@@ -58,12 +66,8 @@ export function workflowActionOptions(): ActionOption[] {
   return AI_ACTION_DEFS.flatMap((d) => {
     const spec = catalog.get(d.name);
     if (!spec) return [];
-    const { properties = {} } = actionParameters(d.name as AiActionName);
-    const describe = (key: string) => {
-      const text = properties[key]?.description;
-      return typeof text === "string" ? text : null;
-    };
-    return [{ key: d.name, label: d.label, description: d.description, effect: spec.effect, risks: actionRisks(d.name), params: spec.inputs.map((i) => ({ ...i, description: describe(i.key) })) }];
+    const fields = workflowActionFields(d.name as AiActionName);
+    return [{ key: d.name, label: d.label, description: d.description, effect: spec.effect, risks: actionRisks(d.name), params: fields.map(({ key, type, required, description }) => ({ key, type, required, description })), fields }];
   });
 }
 

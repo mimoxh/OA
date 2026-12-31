@@ -7,7 +7,7 @@ import { Button, IconButton } from "@/components/ui/button";
 import { DrawerContent } from "@/components/ui/dialog";
 import { controlRowClass, Select } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
-import { loadWorkflowMembersAction, removeWorkflowMemberAction, setWorkflowMemberAction } from "@/app/(app)/studio/workflows/actions";
+import { loadWorkflowMembersAction, removeWorkflowMemberAction, setWorkflowMemberAction } from "@/app/(app)/workflows/actions";
 import type { ActionResult } from "@/lib/action";
 import { cn } from "@/lib/utils";
 import { WORKFLOW_MEMBER_ROLE_OPTIONS, WORKFLOW_ROLE_LABELS } from "@/lib/workflow/definitions-shared";

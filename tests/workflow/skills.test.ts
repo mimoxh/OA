@@ -307,7 +307,7 @@ describe("管理", () => {
     await assert.rejects(deleteWorkflowSkill(db, "manager", id), /停用/, "只剩旧版本引用也不能删");
     await setWorkflowSkillEnabled(db, "manager", id, false);
     const r = await run(wf.id, v.id, { definition: definitionOf(id) });
-    assert.deepEqual([r.status, seen.length], ["FAILED", 0]);
+    assert.deepEqual([r.status, hits("/v1/chat").length], ["FAILED", 0], "没有请求模型；失败通知的实时事件也发到这个假服务");
     assert.match(r.error!.message, /已停用/);
 
     const free = await create(prompt());

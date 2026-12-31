@@ -2,12 +2,15 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState, useTransition, type ReactNode } from "react";
+import { useEffect, useRef, useState, useTransition, type ComponentProps, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 import {
+  ArrowDown,
+  ArrowUp,
   BookUser,
   BotMessageSquare,
   CalendarDays,
+  Ellipsis,
   ExternalLink,
   FileText,
   GitBranch,
@@ -19,6 +22,8 @@ import {
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
+  PanelTopClose,
+  PanelTopOpen,
   PinOff,
   X,
   Search,
@@ -26,23 +31,27 @@ import {
   Sparkles,
   Table2,
   UserRound,
+  Workflow,
 } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 import { Dot } from "@/components/ui/badge";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuLabel, MenuTrigger } from "@/components/ui/menu";
 import { ContextMenuArea } from "@/components/ui/context-menu";
 import { copyWithToast } from "@/lib/clipboard";
-import { NAV_MODULES, studioEntry } from "@/lib/nav";
+import { NAV_MODULES } from "@/lib/nav";
 import { firstAdminPage, hasPermission, type Permission } from "@/lib/permissions";
+import { RAIL_MORE_ID, isRailFixed, moveRailItem, resolveRailLayout, stepRailItem, type RailLayout } from "@/lib/rail-layout";
 import { cn } from "@/lib/utils";
+import { workflowHref } from "@/lib/workflow/href";
 import { logout } from "@/app/login/actions";
 import { openCommandPalette } from "./command-palette";
+import { RailMore } from "./rail-more";
 import { useUnreadCount } from "./use-unread";
 import { resetIm, useTotalUnread } from "@/components/im/store";
 import { stopRealtime } from "@/components/realtime/provider";
 import { setDesktopUnreadBadge } from "@/lib/desktop-bridge";
 import { setMobileSessionUser } from "@/lib/mobile-bridge";
-import { setRailOrder, setRailPin } from "@/app/(app)/work/actions";
+import { saveRailLayout, setRailPin } from "@/app/(app)/work/actions";
 import { closeRecentDoc } from "@/app/(app)/docs/recent-actions";
 import { DOC_META_EVENT, type DocMetaDetail } from "@/components/docs/events";
 import type { RailProject, RailRecentDoc } from "@/lib/shell/rail";
@@ -71,6 +80,7 @@ function RailItem({
   badge,
   expanded = false,
   onClick,
+  ...button
 }: {
   href?: string;
   icon: ReactNode;
@@ -79,7 +89,7 @@ function RailItem({
   badge?: ReactNode;
   expanded?: boolean;
   onClick?: () => void;
-}) {
+} & Omit<ComponentProps<"button">, "onClick">) {
   const body = expanded ? (
     <>
       <span
@@ -130,27 +140,32 @@ function RailItem({
       {body}
     </Link>
   ) : (
-    <button onClick={onClick} className={cls}>
+    <button type="button" {...button} onClick={onClick} className={cls}>
       {body}
     </button>
   );
 }
 
-/** 固定到侧边栏的应用或项目：右键可在新标签页打开或移除 */
-function PinnedMenu({ pinKey, href, children }: { pinKey: string; href: string; children: ReactNode }) {
+/** 导航入口的右键菜单：排序、收进或移出「更多」；固定的应用与项目还可以从侧边栏移除 */
+function EntryMenu({ entry, inMore, onStep, onToggle, children }: { entry: RailEntry; inMore: boolean; onStep: (by: 1 | -1) => void; onToggle: () => void; children: ReactNode }) {
   const [pending, startTransition] = useTransition();
+  const { href, pinKey } = entry;
   const unpin = () =>
     startTransition(async () => {
-      const r = await setRailPin(pinKey, false);
+      const r = await setRailPin(pinKey!, false);
       if (!r.ok) toast.error(r.error);
     });
   return (
     <ContextMenuArea
       className={cn("w-full", pending && "opacity-50")}
       getItems={() => [
-        { key: "open-new-tab", label: "在新标签页打开", icon: <ExternalLink />, href, external: true },
+        { key: "open-new-tab", label: "在新标签页打开", icon: <ExternalLink />, href, external: true, hidden: !href },
         { kind: "separator", key: "sep" },
-        { key: "unpin", label: "从侧边栏移除", icon: <PinOff />, disabled: pending, onSelect: unpin },
+        { key: "up", label: "上移", icon: <ArrowUp />, shortcut: "Alt+↑", onSelect: () => onStep(-1) },
+        { key: "down", label: "下移", icon: <ArrowDown />, shortcut: "Alt+↓", onSelect: () => onStep(1) },
+        { key: "more", label: inMore ? "移到主栏" : "收进「更多」", icon: inMore ? <PanelTopOpen /> : <PanelTopClose />, shortcut: "Alt+M", hidden: isRailFixed(entry.id), onSelect: onToggle },
+        { kind: "separator", key: "sep-pin" },
+        { key: "unpin", label: "从侧边栏移除", icon: <PinOff />, disabled: pending, hidden: !pinKey, onSelect: unpin },
       ]}
     >
       {children}
@@ -160,22 +175,21 @@ function PinnedMenu({ pinKey, href, children }: { pinKey: string; href: string; 
 
 type RailEntry = {
   id: string;
-  href: string;
+  /** 「更多」是按钮，没有地址 */
+  href?: string;
   icon: ReactNode;
   label: string;
   title?: string;
   active: boolean;
-  badge?: ReactNode;
+  /** 角标上的数量 */
+  count?: number;
   pinKey?: string;
 };
 
-/** 按用户保存的顺序排列；未出现在顺序里的入口（新固定的、新启用的）保持默认相对顺序排在后面 */
-function applyOrder(entries: RailEntry[], order: string[]) {
-  const byId = new Map(entries.map((e) => [e.id, e]));
-  const head = order.flatMap((id) => byId.get(id) ?? []);
-  const seen = new Set(head.map((e) => e.id));
-  return [...head, ...entries.filter((e) => !seen.has(e.id))];
-}
+/** 松手后放到哪里；into 为收进「更多」 */
+type RailDrop = { id: string; at: "before" | "after" | "into" };
+/** 拖到「更多」上停这么久就打开面板，可以接着选位置 */
+const MORE_OPEN_DELAY_MS = 500;
 
 function docIcon(d: RailRecentDoc) {
   if (d.icon) return <span className="text-[17px] leading-none">{d.icon}</span>;
@@ -198,6 +212,7 @@ export function AppRail({
   enabledApps,
   railPins,
   railOrder,
+  railMore,
   projects,
   recentDocs,
   showOrca = false,
@@ -207,6 +222,7 @@ export function AppRail({
   enabledApps: string[];
   railPins: string[];
   railOrder: string[];
+  railMore: string[] | null;
   projects: RailProject[];
   recentDocs: RailRecentDoc[];
   showOrca?: boolean;
@@ -250,7 +266,6 @@ export function AppRail({
     if (browser?.activeTabId) browser.deactivate();
   };
   const canUse = (app: string, p: Permission) => enabledApps.includes(app) && hasPermission(user.permissions, p);
-  const studioLink = studioEntry(user.permissions);
   const settingsHref = firstAdminPage(user.permissions) ?? "/settings/profile";
 
   // 未读消息数同步到标签页标题与桌面托盘
@@ -261,13 +276,14 @@ export function AppRail({
   }, [imUnread, pathname]);
 
   // 服务端数据变化（固定/取消固定、刷新）时同步到本地状态；拖拽与关闭文档先在本地即时生效
-  const orderKey = railOrder.join(",");
-  const [order, setOrder] = useState(railOrder);
-  const [orderSrc, setOrderSrc] = useState(orderKey);
-  if (orderSrc !== orderKey) {
-    setOrderSrc(orderKey);
-    setOrder(railOrder);
+  const layoutKey = JSON.stringify([railOrder, railMore]);
+  const [layout, setLayout] = useState<RailLayout>({ order: railOrder, more: railMore });
+  const [layoutSrc, setLayoutSrc] = useState(layoutKey);
+  if (layoutSrc !== layoutKey) {
+    setLayoutSrc(layoutKey);
+    setLayout({ order: railOrder, more: railMore });
   }
+  const saveSeq = useRef(0);
   const docsKey = recentDocs.map((d) => `${d.id}:${d.title}:${d.icon}`).join("|");
   const [docs, setDocs] = useState(recentDocs);
   const [docsSrc, setDocsSrc] = useState(docsKey);
@@ -276,7 +292,22 @@ export function AppRail({
     setDocs(recentDocs);
   }
   const [dragId, setDragId] = useState<string | null>(null);
-  const [drop, setDrop] = useState<{ id: string; before: boolean } | null>(null);
+  const [drop, setDrop] = useState<RailDrop | null>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [announcement, setAnnouncement] = useState("");
+  // 键盘或菜单移动后焦点跟着入口走；它收进了没打开的「更多」时落在「更多」按钮上
+  const refocus = useRef<string | null>(null);
+  useEffect(() => {
+    const id = refocus.current;
+    refocus.current = null;
+    if (!id) return;
+    // 正在收起的面板还留在页面上，焦点放进去会随它一起消失
+    const find = (x: string) =>
+      [...document.querySelectorAll<HTMLElement>(`[data-rail-item="${CSS.escape(x)}"] :is(a, button)`)].find((el) => !el.closest('[data-rail-more-panel][data-state="closed"]'));
+    (find(id) ?? find(RAIL_MORE_ID))?.focus();
+  }, [layout]);
+  useEffect(() => () => clearTimeout(moreTimer.current ?? undefined), []);
 
   useEffect(() => {
     const onOpen = (e: Event) => {
@@ -309,18 +340,18 @@ export function AppRail({
   const workActive = pathname === "/work" || pathname.startsWith("/work/") || (!pinnedActive && NAV_MODULES.some((m) => inMod(m.href)));
 
   const builtins = [
-    { id: "@messages", label: "消息", href: "/messages", icon: <MessageCircle />, show: true, active: pathname.startsWith("/messages"), badge: badgeNode(imUnread) },
-    { id: "@inbox", label: "收件箱", href: "/inbox", icon: <Inbox />, show: true, active: pathname.startsWith("/inbox"), badge: badgeNode(unread) },
-    { id: "@studio", label: "AI 协作", href: studioLink?.href ?? "/studio", icon: <BotMessageSquare />, show: !!studioLink, active: pathname.startsWith("/studio"), badge: badgeNode(aiPending) },
+    { id: "@messages", label: "消息", href: "/messages", icon: <MessageCircle />, show: true, active: pathname.startsWith("/messages"), count: imUnread },
+    { id: "@inbox", label: "收件箱", href: "/inbox", icon: <Inbox />, show: true, active: pathname.startsWith("/inbox"), count: unread },
+    { id: "@studio", label: "AI 协作", href: "/studio", icon: <BotMessageSquare />, show: hasPermission(user.permissions, "ai:use"), active: pathname.startsWith("/studio"), count: aiPending },
+    { id: "@workflows", label: "工作流", href: workflowHref(), icon: <Workflow />, show: hasPermission(user.permissions, "workflow:view"), active: inMod(workflowHref()) },
     { id: "@docs", label: "云文档", href: "/docs", icon: <FileText />, show: canUse("docs", "docs:view"), active: pathname.startsWith("/docs") },
     { id: "@calendar", label: "日历", href: "/oa/calendar", icon: <CalendarDays />, show: canUse("oa", "oa:view"), active: inCalendar },
     { id: "@work", label: "工作台", href: "/work", icon: <LayoutGrid />, show: true, active: workActive },
-    { id: "@orca", label: "Orca 研发", href: "/orca", icon: <GitBranch />, show: showOrca, active: pathname.startsWith("/orca"), badge: badgeNode(orcaPending) },
+    { id: "@orca", label: "Orca 研发", href: "/orca", icon: <GitBranch />, show: showOrca, active: pathname.startsWith("/orca"), count: orcaPending },
     { id: "@contacts", label: "通讯录", href: "/contacts", icon: <BookUser />, show: true, active: pathname.startsWith("/contacts") },
   ];
-  const entries = applyOrder(
-    [
-      ...builtins.filter((b) => b.show).map((b) => ({ id: b.id, label: b.label, href: b.href, icon: b.icon, active: b.active, badge: b.badge })),
+  const items: RailEntry[] = [
+      ...builtins.filter((b) => b.show),
       ...pinnedApps.map((m) => {
         const Icon = m.icon;
         return { id: m.key, pinKey: m.key, href: m.href, icon: <Icon />, label: m.shortLabel, title: m.label, active: inMod(m.href) };
@@ -338,36 +369,166 @@ export function AppRail({
         title: `项目：${p.name}`,
         active: inProject(p.id),
       })),
-    ],
-    order,
-  );
+    { id: RAIL_MORE_ID, label: "更多", icon: <Ellipsis />, active: false },
+  ];
+  const placed = resolveRailLayout({ items, ...layout });
+  const inMore = (id: string) => placed.more.some((e) => e.id === id);
 
+  const save = (next: RailLayout) => {
+    const prev = layout;
+    const seq = ++saveSeq.current;
+    setLayout(next);
+    void saveRailLayout(next).then((r) => {
+      if (r.ok) return;
+      toast.error(r.error);
+      // 之后又改过的话，以最后一次保存的结果为准
+      if (seq === saveSeq.current) setLayout(prev);
+    });
+  };
+  const refuse = (id: string) => toast.info(`「${id === RAIL_MORE_ID ? "更多" : "消息"}」固定在主栏，不能收进「更多」`);
+  const step = (e: RailEntry, by: 1 | -1) => {
+    const next = stepRailItem({ items, ...layout }, e.id, by);
+    if (!next) return;
+    refocus.current = e.id;
+    save(next);
+    setAnnouncement(`「${e.label}」已${by < 0 ? "上移" : "下移"}`);
+  };
+  const toggleMore = (e: RailEntry) => {
+    if (isRailFixed(e.id)) return void refuse(e.id);
+    const out = inMore(e.id);
+    const next = moveRailItem({ items, ...layout }, e.id, { zone: out ? "main" : "more" });
+    if (!next) return;
+    refocus.current = e.id;
+    save(next);
+    setAnnouncement(out ? `「${e.label}」已移到主栏` : `「${e.label}」已收进「更多」`);
+  };
+  const onEntryKeyDown = (ev: KeyboardEvent, e: RailEntry) => {
+    if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+    if (ev.code === "ArrowUp" || ev.code === "ArrowDown") step(e, ev.code === "ArrowUp" ? -1 : 1);
+    else if (ev.code === "KeyM") toggleMore(e);
+    else return;
+    ev.preventDefault();
+    ev.stopPropagation();
+  };
+
+  const stopMoreTimer = () => {
+    clearTimeout(moreTimer.current ?? undefined);
+    moreTimer.current = null;
+  };
   const finishDrag = () => {
+    stopMoreTimer();
     setDragId(null);
     setDrop(null);
   };
-  const dropOn = (targetId: string, before: boolean) => {
+  const hover = (ev: DragEvent, next: RailDrop) => {
+    if (!dragId) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    ev.dataTransfer.dropEffect = "move";
+    if (next.at !== "into" || moreOpen) stopMoreTimer();
+    else moreTimer.current ??= setTimeout(() => setMoreOpen(true), MORE_OPEN_DELAY_MS);
+    if (drop?.id !== next.id || drop.at !== next.at) setDrop(next);
+  };
+  const hoverEntry = (ev: DragEvent, id: string) => {
+    const r = ev.currentTarget.getBoundingClientRect();
+    const y = (ev.clientY - r.top) / r.height;
+    // 「更多」按钮的中间是收进去，上下边缘是排在它前后
+    hover(ev, { id, at: id === RAIL_MORE_ID && y > 0.25 && y < 0.75 ? "into" : y < 0.5 ? "before" : "after" });
+  };
+  const dropOn = (ev: DragEvent, { id: target, at }: RailDrop) => {
+    ev.preventDefault();
+    ev.stopPropagation();
     const id = dragId;
     finishDrag();
-    if (!id || id === targetId) return;
-    const ids = entries.map((e) => e.id).filter((x) => x !== id);
-    const at = ids.indexOf(targetId) + (before ? 0 : 1);
-    ids.splice(at, 0, id);
-    // 当前看不到的入口（如停用的应用）保留在原顺序末尾，重新出现时位置不丢
-    const next = [...ids, ...order.filter((x) => !ids.includes(x))];
-    setOrder(next);
-    void setRailOrder(next).then((r) => {
-      if (!r.ok) toast.error(r.error);
-    });
+    if (!id || id === target) return;
+    const zone = at === "into" || inMore(target) ? "more" : "main";
+    if (zone === "more" && isRailFixed(id)) return void refuse(id);
+    const next = moveRailItem({ items, ...layout }, id, at === "into" ? { zone } : { zone, target, before: at === "before" });
+    if (next) save(next);
   };
+  const INTO_MORE: RailDrop = { id: RAIL_MORE_ID, at: "into" };
   const closeDoc = (id: string) => {
     setDocs((list) => list.filter((d) => d.id !== id));
     void closeRecentDoc(id).then((r) => {
       if (!r.ok) toast.error(r.error);
     });
   };
+  const renderEntry = (e: RailEntry, collapsed: boolean) => {
+    const wide = expanded || collapsed;
+    const item = (
+      <RailItem
+        href={e.href}
+        icon={e.icon}
+        label={e.label}
+        active={!browserActive && e.active}
+        badge={badgeNode(e.count ?? 0)}
+        expanded={wide}
+        onClick={() => {
+          setMoreOpen(false);
+          leaveBrowser();
+        }}
+      />
+    );
+    return (
+      <div
+        key={e.id}
+        title={e.title}
+        data-rail-item={e.id}
+        draggable
+        onKeyDown={(ev) => onEntryKeyDown(ev, e)}
+        onDragStart={(ev) => {
+          // 面板里的入口在组件树上属于「更多」这一项，不能冒泡上去变成拖动「更多」
+          ev.stopPropagation();
+          ev.dataTransfer.setData("text/plain", e.id);
+          ev.dataTransfer.effectAllowed = "move";
+          setDragId(e.id);
+        }}
+        onDragOver={(ev) => hoverEntry(ev, e.id)}
+        onDragLeave={stopMoreTimer}
+        onDrop={(ev) => dropOn(ev, drop?.id === e.id ? drop : { id: e.id, at: "before" })}
+        onDragEnd={finishDrag}
+        className={cn("relative w-full", dragId === e.id && "opacity-40")}
+      >
+        {drop?.id === e.id && dragId !== e.id && drop.at !== "into" && (
+          <span className={cn("absolute inset-x-2 h-0.5 rounded-full bg-ink-2", drop.at === "before" ? "-top-px" : "-bottom-px")} />
+        )}
+        <EntryMenu entry={e} inMore={collapsed} onStep={(by) => step(e, by)} onToggle={() => toggleMore(e)}>
+          {e.id === RAIL_MORE_ID ? renderMore(e) : item}
+        </EntryMenu>
+      </div>
+    );
+  };
+  const renderMore = (e: RailEntry) => {
+    const dropping = drop?.at === "into" && !!dragId;
+    return (
+      <RailMore
+        open={moreOpen}
+        onOpenChange={setMoreOpen}
+        trigger={
+          <RailItem
+            icon={e.icon}
+            label={e.label}
+            // 当前页面收在里面时，由「更多」表示所在位置
+            active={dropping || (!browserActive && placed.more.some((x) => x.active))}
+            badge={badgeNode(placed.more.reduce((n, x) => n + (x.count ?? 0), 0))}
+            expanded={expanded}
+          />
+        }
+        dragging={!!dragId}
+        dropping={dropping}
+        onDragOver={(ev) => hover(ev, INTO_MORE)}
+        onDrop={(ev) => dropOn(ev, INTO_MORE)}
+        onReset={() => save({ order: [], more: null })}
+        isDefault={!layout.order.length && layout.more === null}
+        empty={!placed.more.length}
+      >
+        {placed.more.map((x) => renderEntry(x, true))}
+      </RailMore>
+    );
+  };
   return (
     <>
+    <span className="sr-only" role="status">{announcement}</span>
     <MobileTabBar imUnread={imUnread} inboxUnread={unread} aiPending={aiPending} />
       <aside
         data-tauri-drag-region
@@ -436,49 +597,7 @@ export function AppRail({
         </div>
 
         <nav className="mt-1 flex min-h-0 w-full flex-1 flex-col items-center gap-0.5 overflow-y-auto px-1.5 [scrollbar-width:none]">
-          {entries.map((e) => {
-            const item = (
-              <RailItem
-                href={e.href}
-                icon={e.icon}
-                label={e.label}
-                active={!browserActive && e.active}
-                badge={e.badge}
-                expanded={expanded}
-                onClick={leaveBrowser}
-              />
-            );
-            const indicator = drop?.id === e.id && dragId !== e.id;
-            return (
-              <div
-                key={e.id}
-                title={e.title}
-                draggable
-                onDragStart={(ev) => {
-                  ev.dataTransfer.setData("text/plain", e.id);
-                  ev.dataTransfer.effectAllowed = "move";
-                  setDragId(e.id);
-                }}
-                onDragOver={(ev) => {
-                  if (!dragId) return;
-                  ev.preventDefault();
-                  ev.dataTransfer.dropEffect = "move";
-                  const r = ev.currentTarget.getBoundingClientRect();
-                  const before = ev.clientY < r.top + r.height / 2;
-                  if (drop?.id !== e.id || drop.before !== before) setDrop({ id: e.id, before });
-                }}
-                onDrop={(ev) => {
-                  ev.preventDefault();
-                  dropOn(e.id, drop?.id === e.id ? drop.before : true);
-                }}
-                onDragEnd={finishDrag}
-                className={cn("relative w-full", dragId === e.id && "opacity-40")}
-              >
-                {indicator && <span className={cn("absolute inset-x-2 h-0.5 rounded-full bg-ink-2", drop.before ? "-top-px" : "-bottom-px")} />}
-                {e.pinKey ? <PinnedMenu pinKey={e.pinKey} href={e.href}>{item}</PinnedMenu> : item}
-              </div>
-            );
-          })}
+          {placed.main.map((e) => renderEntry(e, false))}
           {docs.length > 0 && <div className={cn("my-1 h-px shrink-0 bg-line", expanded ? "w-full" : "w-8")} />}
           {docs.map((d) => {
             const docHref = `/docs/${d.id}`;

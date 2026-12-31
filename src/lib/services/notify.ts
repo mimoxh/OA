@@ -8,7 +8,7 @@ import { queueEvent } from "@/lib/realtime/buffer";
 export type NotifyInput = {
   userIds: (string | null | undefined)[];
   actorId?: string | null;
-  /** workflow：AI 工作流的待办、回执与状态。只写流程和动作的名称，不写业务内容 */
+  /** workflow：工作流的待办、回执与状态。只写流程和动作的名称，不写业务内容 */
   type: "mention" | "comment" | "approval" | "task" | "system" | "announcement" | "order" | "event" | "workflow";
   title: string;
   body?: string | null;

@@ -36,7 +36,7 @@ export interface RefChangedEvent {
 export const WORKFLOW_RUN_EVENT = "workflow.run";
 
 /**
- * AI 工作流的运行有变化：只提示重新读取，不带任何节点输入输出。
+ * 工作流的运行有变化：只提示重新读取，不带任何节点输入输出。
  * 收到的人不一定能读内容，读取时由服务端再次校验（src/lib/workflow/server/run-events.ts 决定发给谁）。
  */
 export interface WorkflowRunEvent {

@@ -4,15 +4,16 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { RotateCcw, StepForward } from "lucide-react";
-import { rerunWorkflowAction, resolveUnknownNodeAction } from "@/app/(app)/studio/workflows/actions";
+import { rerunWorkflowAction, resolveUnknownNodeAction } from "@/app/(app)/workflows/actions";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Checkbox, Field, Textarea } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
 import type { RerunMode, RunDetail, UnknownDecision, UnknownNode } from "@/lib/workflow/definitions-shared";
+import { workflowHref } from "@/lib/workflow/href";
 import { roundOf } from "./run-detail";
 
-const runHref = (run: RunDetail, id: string) => `/studio/workflows/${run.workflowId}/runs/${id}`;
+const runHref = (run: RunDetail, id: string) => workflowHref(run.workflowId, id);
 
 const RERUN_TEXT: Record<RerunMode, { title: string; description: string; confirm: string | null }> = {
   from_failed: { title: "断点重跑", description: "新建一次运行，从失败的节点继续。已成功的节点沿用原来的结果，不会再执行。", confirm: null },
