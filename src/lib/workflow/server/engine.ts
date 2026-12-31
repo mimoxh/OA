@@ -114,6 +114,9 @@ export async function createWorkflowRun(client: DbClient, { input, ...run }: New
 
 // ───────────── 执行 ─────────────
 
+/** 单步执行的运行用的 triggerKind：每次取走只开始一个节点，然后转为 WAITING，等人放行（见 runs.ts） */
+export const STEP_TRIGGER = "STEP";
+
 export type EngineOptions = {
   adapters: NodeAdapters;
   /** 可用的 OA 动作；不传则含动作节点的流程不能运行 */
@@ -122,6 +125,8 @@ export type EngineOptions = {
   now: () => Date;
   leaseMs: number;
   heartbeatMs: number;
+  /** 节点或运行的状态写库之后调用 */
+  onUpdate?: (runId: string) => void;
 };
 
 export type RunOutcome = { runId: string; status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "WAITING" | "LEASE_LOST" };
@@ -220,6 +225,8 @@ class RunSession {
   private readonly inflight = new Map<string, Promise<void>>();
   private readonly abort = new AbortController();
   private halt: Halt | null = null;
+  /** 这次取走后还能开始几个节点 */
+  private starts = Infinity;
 
   constructor(
     private readonly client: RootClient,
@@ -324,6 +331,11 @@ class RunSession {
     // 快照不会变，检查过一次就够；没通过检查的图不能进入调度（有环会卡住）
     if (this.run.nodeRuns.every((r) => r.status === "PENDING") && !(await this.validate(parsed.definition))) return false;
     this.layers = buildLayers(parsed.definition);
+    if (this.run.triggerKind === STEP_TRIGGER) {
+      // 因等待到期而被取走的，只恢复等待的节点
+      const now = this.opts.now();
+      this.starts = this.run.nodeRuns.some((r) => r.status === "WAITING" && (!r.resumeAt || r.resumeAt <= now)) ? 0 : 1;
+    }
     return this.recover();
   }
 
@@ -364,6 +376,7 @@ class RunSession {
     if (this.stoppedBy("lost")) return "LEASE_LOST";
     if (this.stoppedBy("cancelled")) {
       await closeCancelledRun(this.client, this.run.id, this.leaseToken, this.opts);
+      this.opts.onUpdate?.(this.run.id);
       return "CANCELLED";
     }
     const code = this.halt?.kind === "failed" ? this.halt.code : null;
@@ -381,13 +394,14 @@ class RunSession {
         { status, error: code, leaseToken: null, lockedUntil: null, ...(status === "WAITING" ? {} : { finishedAt: now }) },
       ),
     );
+    this.opts.onUpdate?.(this.run.id);
     await flush().catch((e) => console.error("[workflow] 通知下发失败", this.run.id, e));
     return status;
   }
 
   // ───────────── 推进 ─────────────
 
-  /** 一直推进到没有可执行的节点；返回是否还有节点在等待外部结果 */
+  /** 一直推进到没有可执行的节点；返回是否还没走完（有节点在等外部结果，或单步执行停在下一个节点之前） */
   private async advance(): Promise<boolean> {
     while (!this.halt) {
       const plan: Plan = { ready: [], due: [], finished: [], waiting: false };
@@ -398,12 +412,13 @@ class RunSession {
         continue;
       }
       const launch = (key: string, work: () => Promise<void>) => {
-        if (this.inflight.has(key) || this.inflight.size >= MAX_PARALLEL_NODES) return;
+        if (this.inflight.has(key) || this.inflight.size >= MAX_PARALLEL_NODES) return false;
         this.inflight.set(key, work().catch((e) => this.onError(e)).finally(() => this.inflight.delete(key)));
+        return true;
       };
       for (const { row } of plan.due) launch(keyOf(row.nodeId, row.iterationKey), () => this.resumeNode(row));
-      for (const r of plan.ready) launch(keyOf(r.node.id, r.iterationKey), () => this.startNode(r));
-      if (!this.inflight.size) return plan.waiting;
+      for (const r of plan.ready) if (this.starts > 0 && launch(keyOf(r.node.id, r.iterationKey), () => this.startNode(r))) this.starts--;
+      if (!this.inflight.size) return plan.waiting || plan.ready.length > 0;
       await Promise.race(this.inflight.values());
     }
     return false;
@@ -518,6 +533,7 @@ class RunSession {
       },
       { nodeExecCount: { increment: 1 } },
     );
+    this.opts.onUpdate?.(this.run.id);
     if (error) return this.fail(error);
     // 循环节点开始后由 walkLoop 推进循环体
     if (node.type === "loop") return;
@@ -602,6 +618,7 @@ class RunSession {
       data = { ...this.failure(error), ...spent() };
     }
     await this.transaction(false, (tx) => this.updateRow(tx, row, data, output));
+    this.opts.onUpdate?.(this.run.id);
     if (error) this.fail(error);
   }
 
@@ -632,6 +649,7 @@ class RunSession {
       failure = toNodeError(e);
     }
     await this.transaction(true, (tx) => this.updateRow(tx, row, failure ? this.failure(failure) : { status: "SUCCEEDED", outputJson, finishedAt: this.opts.now() }, output));
+    this.opts.onUpdate?.(this.run.id);
     if (failure) this.fail(failure);
   }
 

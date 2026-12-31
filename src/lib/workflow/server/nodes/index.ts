@@ -8,7 +8,8 @@ import { oaReadNode } from "./oa-read";
 import { startNode } from "./start";
 import { transformNode } from "./transform";
 
-export { AI_META_KEY, type AiNodeMeta } from "./ai";
-export { workflowActionCatalog } from "./oa-read";
+export { AI_META_KEY, listWorkflowAgents, type AiNodeMeta } from "./ai";
+export { workflowActionCatalog, workflowActionOptions } from "./oa-read";
+export { readRunInput } from "./start";
 
 export const NODE_ADAPTERS: NodeAdapters = { start: startNode, end: endNode, ai: aiNode, condition: conditionNode, transform: transformNode, action: oaReadNode };

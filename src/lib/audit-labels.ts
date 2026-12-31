@@ -65,6 +65,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   disable: "停用",
   archive: "归档",
   unarchive: "恢复",
+  trial_run: "试运行",
   cancel_run: "取消运行",
   trigger_auto_disabled: "自动停用触发",
   run_identity_stopped: "身份失效停止运行",

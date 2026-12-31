@@ -9,20 +9,20 @@ import { randomUUID } from "node:crypto";
 import type { Prisma } from "@/generated/prisma/client";
 import { getDisabledApps } from "@/lib/apps-store";
 import { db, type DbClient } from "@/lib/db";
-import { hasPermission } from "@/lib/permissions";
 import { audit } from "@/lib/services/notify";
 import { MAX_CONCURRENT_RUNS, MAX_RUNS_PER_WORKFLOW } from "../core/limits";
-import { WorkflowAccessError, assertWorkflowRunRead } from "./access";
+import { WorkflowAccessError, assertWorkflowRunRead, canCancelRun } from "./access";
 import { closeCancelledRun, executeRun, type EngineOptions, type RootClient, type RunOutcome } from "./engine";
 import { DEFAULT_HOOKS } from "./identity";
 import { NODE_ADAPTERS, workflowActionCatalog } from "./nodes";
+import { queueRunUpdated, runUpdatePublisher } from "./run-events";
 
 export const LEASE_MS = 60_000;
 const HEARTBEAT_MS = 5_000;
 const POLL_MS = 2_000;
 const CANDIDATES = 20;
 
-export type RunnerOptions = Partial<Pick<EngineOptions, "adapters" | "actions" | "hooks" | "heartbeatMs">>;
+export type RunnerOptions = Partial<Pick<EngineOptions, "adapters" | "actions" | "hooks" | "heartbeatMs" | "onUpdate">>;
 
 type Lease = { runId: string; leaseToken: string };
 
@@ -86,7 +86,7 @@ function clockFrom(now: Date): () => Date {
 }
 
 function engineOptions(now: Date, opts: RunnerOptions): EngineOptions {
-  return { adapters: opts.adapters ?? NODE_ADAPTERS, actions: opts.actions ?? workflowActionCatalog(), hooks: opts.hooks ?? DEFAULT_HOOKS, heartbeatMs: opts.heartbeatMs ?? HEARTBEAT_MS, leaseMs: LEASE_MS, now: clockFrom(now) };
+  return { adapters: opts.adapters ?? NODE_ADAPTERS, actions: opts.actions ?? workflowActionCatalog(), hooks: opts.hooks ?? DEFAULT_HOOKS, heartbeatMs: opts.heartbeatMs ?? HEARTBEAT_MS, leaseMs: LEASE_MS, now: clockFrom(now), onUpdate: opts.onUpdate };
 }
 
 /** 收尾已取消但执行器中断的运行，然后抢占；返回的每个运行都已开始执行 */
@@ -106,13 +106,14 @@ export async function runWorkflowTick(client: RootClient, now: Date, opts: Runne
 export function startWorkflowRunner(opts: RunnerOptions & { client?: RootClient; intervalMs?: number; log?: (...args: unknown[]) => void } = {}): () => void {
   if (process.env.AI_WORKFLOW_RUNNER === "off") return () => {};
   const { client = db, intervalMs = POLL_MS, log = console.log } = opts;
+  const options: RunnerOptions = { onUpdate: runUpdatePublisher(client), ...opts };
   let polling = false;
   let stopped = false;
   const poll = async () => {
     if (polling || stopped) return;
     polling = true;
     try {
-      for (const run of await startRuns(client, new Date(), opts)) {
+      for (const run of await startRuns(client, new Date(), options)) {
         run.then(
           (r) => log(`[workflow] 运行 ${r.runId}：${r.status}`),
           (e) => console.error("[workflow] 执行运行出错", e),
@@ -146,12 +147,13 @@ export async function cancelWorkflowRun(root: RootClient, userId: string, runId:
   await root.$transaction(async (tx) => {
     const { actor } = await assertWorkflowRunRead(tx, userId, runId, "meta");
     const run = await tx.workflowRun.findUniqueOrThrow({ where: { id: runId }, select: { startedById: true, runAsUserId: true, workflowId: true, workflow: { select: { name: true, ownerId: true } } } });
-    if (![run.startedById, run.runAsUserId, run.workflow.ownerId].includes(actor.id) && !hasPermission(actor.permissions, "workflow:manage")) {
+    if (!canCancelRun(actor, run)) {
       throw new WorkflowAccessError(403, "role_insufficient", "只有发起人、流程所有者或工作流管理员可以取消运行");
     }
     const { count } = await tx.workflowRun.updateMany({ where: { id: runId, status: { in: ["QUEUED", "RUNNING", "WAITING"] } }, data: { status: "CANCELLED", finishedAt: now } });
     if (!count) throw new Error("运行已结束，不能取消");
     await tx.workflowNodeRun.updateMany({ where: { runId, status: { in: ["PENDING", "WAITING"] } }, data: { status: "CANCELLED", finishedAt: now } });
     await audit(tx, { entityType: "workflow", entityId: run.workflowId, action: "cancel_run", detail: `「${run.workflow.name}」：取消运行 ${runId}`, userId: actor.id });
+    await queueRunUpdated(tx, runId);
   });
 }

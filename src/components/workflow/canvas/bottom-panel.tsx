@@ -6,13 +6,13 @@ import { IconButton } from "@/components/ui/button";
 import { SegmentedControl } from "@/components/ui/tabs";
 import type { ValidationIssue } from "@/lib/workflow/core/types";
 import { nodeTitle } from "@/lib/workflow/editor/node-catalog";
-import { RunPanel, type RunPanelContext } from "../run-panel";
+import { RunPanel } from "../run-panel";
 import { useDefinition, useEditor } from "./context";
 
 export type PanelTab = "run" | "issues";
 
-/** 底部面板：试运行（A7 对接）与问题列表 */
-export function BottomPanel({ tab, open, onTab, onOpen, blocking, pending, run }: { tab: PanelTab; open: boolean; onTab: (t: PanelTab) => void; onOpen: (open: boolean) => void; blocking: readonly ValidationIssue[]; pending: readonly ValidationIssue[]; run: RunPanelContext }) {
+/** 底部面板：试运行与问题列表 */
+export function BottomPanel({ tab, open, onTab, onOpen, blocking, pending }: { tab: PanelTab; open: boolean; onTab: (t: PanelTab) => void; onOpen: (open: boolean) => void; blocking: readonly ValidationIssue[]; pending: readonly ValidationIssue[] }) {
   return (
     <section aria-label="试运行与问题" className="flex shrink-0 flex-col border-t border-line-chrome bg-canvas" data-workflow-bottom-panel>
       <div className="flex h-11 shrink-0 items-center gap-2 px-3">
@@ -33,7 +33,7 @@ export function BottomPanel({ tab, open, onTab, onOpen, blocking, pending, run }
           {open ? <ChevronDown className="size-4" /> : <ChevronUp className="size-4" />}
         </IconButton>
       </div>
-      {open && <div className="h-52 overflow-y-auto border-t border-line">{tab === "run" ? <RunPanel context={run} /> : <Issues blocking={blocking} pending={pending} />}</div>}
+      {open && <div className="h-60 overflow-y-auto border-t border-line">{tab === "run" ? <RunPanel /> : <Issues blocking={blocking} pending={pending} />}</div>}
     </section>
   );
 }

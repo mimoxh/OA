@@ -1,5 +1,7 @@
 /** 流程列表与成员管理的常量和类型，页面与服务端共用 */
 import type { StatusMeta } from "@/lib/labels";
+import type { TypeDecl, WorkflowDefinition } from "./core/types";
+import type { RunErrorCode } from "./run-errors";
 
 /** draft：从未发布；enabled / disabled：已发布，触发开启 / 关闭 */
 export type WorkflowStatus = "draft" | "enabled" | "disabled" | "archived";
@@ -19,6 +21,17 @@ export const WORKFLOW_RUN_STATUS: Record<string, StatusMeta> = {
   FAILED: { label: "失败", color: "red" },
   CANCELLED: { label: "已取消", color: "gray" },
 };
+
+export const WORKFLOW_NODE_STATUS: Record<string, StatusMeta> = {
+  ...WORKFLOW_RUN_STATUS,
+  PENDING: { label: "未开始", color: "gray" },
+  SKIPPED: { label: "已跳过", color: "gray" },
+};
+
+/** 单步执行停在两个节点之间；运行本身的状态是 WAITING */
+export const RUN_PAUSED: StatusMeta = { label: "等待下一步", color: "yellow" };
+
+export const WORKFLOW_RUN_MODE: Record<string, string> = { TRIAL: "试运行", LIVE: "正式运行" };
 
 export const WORKFLOW_ROLE_LABELS = { OWNER: "所有者", EDITOR: "编辑者", RUNNER: "运行者", VIEWER: "查看者" } as const;
 
@@ -54,4 +67,59 @@ export type WorkflowMemberItem = Person & {
   role: keyof typeof WORKFLOW_ROLE_LABELS;
   /** 账号在用且有 workflow:view；为 false 时虽是成员也打不开 */
   canOpen: boolean;
+};
+
+// ───────────── 编辑器的可选项 ─────────────
+
+/** AI 节点可选的助手 */
+export type AgentOption = {
+  id: string;
+  name: string;
+  /** 助手自己的默认模型 */
+  model: string | null;
+  /** 可以改用的模型 */
+  models: string[];
+};
+
+/** OA 动作节点可选的动作 */
+export type ActionOption = { key: string; label: string; description: string; params: { key: string; type: TypeDecl; required: boolean; description: string | null }[] };
+
+// ───────────── 运行 ─────────────
+
+export type RunListItem = { id: string; mode: string; status: string; paused: boolean; mine: boolean; startedBy: Person | null; createdAt: Date; startedAt: Date | null; finishedAt: Date | null };
+
+export type RunNodeItem = {
+  id: string;
+  nodeId: string;
+  /** 循环中的第几轮，如 "2"、"0.1"；不在循环里为空串 */
+  iterationKey: string;
+  attempt: number;
+  status: string;
+  durationMs: number | null;
+  startedAt: Date | null;
+  error: { code: RunErrorCode; message: string } | null;
+};
+
+export type RunDetail = RunListItem & {
+  workflowId: string;
+  workflowName: string;
+  /** 只有类别；明细在节点上 */
+  error: RunErrorCode | null;
+  nodeExecCount: number;
+  aiCallCount: number;
+  can: { open: boolean; cancel: boolean; step: boolean };
+  /** 本次运行的流程快照与节点；只给发起人与运行身份本人，其他人为 null */
+  content: { definition: WorkflowDefinition | null; nodes: RunNodeItem[] } | null;
+};
+
+/** 节点的输入输出。变量是该节点能引用到的上游结果 */
+export type RunNodeDetail = {
+  id: string;
+  /** 超过保留期，正文不再提供 */
+  expired: boolean;
+  input: unknown;
+  output: unknown;
+  /** AI 节点的调用信息；usage 为 null 表示模型服务没有返回用量 */
+  ai: { agent: string; model: string; calls: number; usage: { inputTokens: number | null; outputTokens: number | null } | null } | null;
+  variables: { name: string; value: unknown }[];
 };

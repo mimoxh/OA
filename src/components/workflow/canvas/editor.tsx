@@ -14,7 +14,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { SegmentedControl } from "@/components/ui/tabs";
 import { useAction } from "@/components/ui/use-action";
 import { parseDefinitionJson } from "@/lib/workflow/core/schema";
-import type { ValidationIssue, WorkflowDefinition } from "@/lib/workflow/core/types";
+import type { ActionCatalog, ValidationIssue, WorkflowDefinition } from "@/lib/workflow/core/types";
 import { validateDefinition } from "@/lib/workflow/core/validate";
 import { WORKFLOW_STATUS } from "@/lib/workflow/definitions-shared";
 import { GRID, absoluteRect, indexNodes } from "@/lib/workflow/editor/geometry";
@@ -22,7 +22,7 @@ import { autoLayout } from "@/lib/workflow/editor/layout";
 import { addNode, addProblem, copyNodes, loopAt, outermost, pasteNodes, removeElements } from "@/lib/workflow/editor/operations";
 import { createEditorStore, isDirty } from "@/lib/workflow/editor/store";
 import { NodeList } from "../node-list";
-import { RunToolbar, type NodeStatuses, type RunPanelContext } from "../run-panel";
+import { RunProvider, RunToolbar, type NodeStatuses, type RunPanelContext } from "../run-panel";
 import type { WorkflowEditorProps } from "../workflow-editor";
 import { WorkflowMembersDrawer } from "../workflow-members-drawer";
 import { BottomPanel, type PanelTab } from "./bottom-panel";
@@ -74,7 +74,7 @@ export default function WorkflowEditorCanvas(props: WorkflowEditorProps) {
   );
 }
 
-function Editor({ workflow, definition: initial, draftRevision, canEdit, actions }: WorkflowEditorProps) {
+function Editor({ workflow, definition: initial, draftRevision, canEdit, actions, agents }: WorkflowEditorProps) {
   const { id: workflowId, name } = workflow;
   const [{ store, recovered }] = useState(() => {
     const recovered = canEdit ? readRecovery(workflowId, draftRevision) : null;
@@ -95,19 +95,19 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, actions
   const [canPaste, setCanPaste] = useState(() => !!readStored(CLIPBOARD_KEY));
 
   const actionNames = useMemo(() => new Map(actions.map((a) => [a.key, a.label])), [actions]);
+  const catalog = useMemo((): ActionCatalog => new Map(actions.map((a) => [a.key, { effect: "read" as const, inputs: a.params }])), [actions]);
   const actionLabel = useCallback((key: string) => actionNames.get(key) ?? key, [actionNames]);
 
   // 拖动时每帧都有新定义，校验让位给绘制
   const checked = useDeferredValue(definition);
-  const { issues, errors, trialIssues, pendingIssues } = useMemo(() => {
+  const { issues, errors, pendingIssues } = useMemo(() => {
     const issues = validateDefinition(checked, { mode: "draft" }).issues;
-    // 动作目录由 A5 提供；在那之前不把「动作不可用」当问题报
-    const trialIssues = validateDefinition(checked, { mode: "trial" }).issues.filter((i) => i.code !== "unknown_action");
+    const trialIssues = validateDefinition(checked, { mode: "trial", actions: catalog }).issues;
     const errors = new Map<string, number>();
     for (const id of issues.flatMap((i) => i.nodeId ?? i.edgeId ?? [])) errors.set(id, (errors.get(id) ?? 0) + 1);
     const blocking = new Set(issues.map(issueKey));
-    return { issues, errors, trialIssues, pendingIssues: trialIssues.filter((i) => !blocking.has(issueKey(i))) };
-  }, [checked]);
+    return { issues, errors, pendingIssues: trialIssues.filter((i) => !blocking.has(issueKey(i))) };
+  }, [checked, catalog]);
 
   const commands = useMemo((): EditorCommands => {
     const selected = () => store.getState().selection;
@@ -190,7 +190,7 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, actions
     };
   }, [store, flow]);
 
-  const save = useCallback(async (): Promise<boolean> => {
+  const save = useCallback(async (): Promise<number | null> => {
     const { history, revision: baseRevision } = store.getState();
     const current = history.present;
     const found = validateDefinition(current, { mode: "draft" }).issues;
@@ -198,12 +198,12 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, actions
       toast.error(`有 ${found.length} 处问题，草稿没有保存`);
       setPanel({ tab: "issues", open: true });
       commands.focusIssue(found[0]);
-      return false;
+      return null;
     }
     const r = await run(() => saveWorkflowDraftAction({ workflowId, definition: current, baseRevision }), { success: "草稿已保存", refresh: false });
     if (r.ok) store.markSaved(current, r.data.draftRevision);
     else if (r.code === "draft_conflict") setConflict(true);
-    return r.ok;
+    return r.ok ? r.data.draftRevision : null;
   }, [store, commands, run, workflowId]);
 
   useEffect(() => {
@@ -269,8 +269,8 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, actions
   }, [store, commands, canEdit, save]);
 
   const context = useMemo(
-    (): EditorContextValue => ({ store, canEdit, actions, actionLabel, issues, errors, statuses, canPaste, commands }),
-    [store, canEdit, actions, actionLabel, issues, errors, statuses, canPaste, commands],
+    (): EditorContextValue => ({ store, canEdit, actions, catalog, agents, actionLabel, issues, errors, statuses, canPaste, commands }),
+    [store, canEdit, actions, catalog, agents, actionLabel, issues, errors, statuses, canPaste, commands],
   );
   const runContext: RunPanelContext = {
     workflowId,
@@ -278,92 +278,100 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, actions
     draftRevision: revision,
     dirty,
     canEdit,
-    issues: trialIssues,
+    // pendingIssues 会比画布慢一拍，点按钮时按最新内容重新校验
+    checkTrial: () => validateDefinition(store.definition, { mode: "trial", actions: catalog }).issues,
+    selectedNodeId: selection.nodes.size === 1 ? [...selection.nodes][0] : null,
     save,
     openPanel: () => setPanel({ tab: "run", open: true }),
+    showIssue: (issue) => {
+      setPanel({ tab: "issues", open: true });
+      commands.focusIssue(issue);
+    },
     focusNode: commands.focusNode,
     setNodeStatuses,
   };
 
   return (
     <EditorContext.Provider value={context}>
-      <div ref={root} tabIndex={-1} className="flex h-full min-h-0 flex-col focus:outline-none" data-workflow-editor={workflowId}>
-        <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line-chrome px-4 py-2.5">
-          <h1 className="min-w-0 max-w-80 truncate text-[16px] font-semibold tracking-[-0.015em] text-ink" title={name}>
-            {name}
-          </h1>
-          <StatusBadge map={WORKFLOW_STATUS} value={workflow.status} />
-          <span className="whitespace-nowrap text-[13px] text-ink-3" aria-live="polite" data-save-state={dirty ? "dirty" : "saved"}>
-            草稿 <span className="font-mono">{revision}</span> · {!canEdit ? "只读" : dirty ? "有未保存的改动" : "已保存"}
-          </span>
-          <span className="flex-1" />
-          <SegmentedControl
-            ariaLabel="视图"
-            options={[
-              { value: "canvas", label: "画布" },
-              { value: "list", label: "节点列表", count: definition.nodes.length },
-            ]}
-            value={view}
-            onChange={setView}
-          />
-          <Dialog open={membersOpen} onOpenChange={setMembersOpen}>
-            <Button onClick={() => setMembersOpen(true)}>
-              <Users className="size-3.5" />
-              成员
-            </Button>
-            <WorkflowMembersDrawer workflowId={workflowId} name={name} canManage={workflow.canManageMembers} />
-          </Dialog>
-          <RunToolbar context={runContext} />
-          {canEdit && (
-            <Button variant="primary" loading={saving} disabled={!dirty} title="保存草稿（Ctrl+S）" onClick={() => void save()}>
-              {!saving && <CloudUpload className="size-3.5" />}
-              保存
-            </Button>
-          )}
-        </header>
-        {conflict && (
-          <div role="alert" className="flex shrink-0 flex-wrap items-center gap-3 border-b border-line bg-tag-yellow px-4 py-2 text-[13px] text-tag-yellow-ink">
-            <span className="min-w-0 flex-1">草稿已被其他人更新，你的改动没有保存。可以先全选并复制节点，载入最新草稿后再粘贴。</span>
-            <ConfirmButton
-              size="xs"
-              danger
-              title="载入最新草稿？"
-              description="你在这个页面上没有保存的改动会丢失，已复制的节点还在。"
-              confirmText="载入"
-              onConfirm={() => {
-                // 先当作已保存，离开页面时才不会再拦一次、也不留恢复内容
-                store.markSaved(store.definition, revision);
-                window.location.reload();
-              }}
-            >
-              载入最新草稿
-            </ConfirmButton>
-          </div>
-        )}
-        <div className="relative flex min-h-0 flex-1">
-          {canEdit && <NodeLibrary />}
-          <div className="min-w-0 flex-1">
-            {view === "canvas" ? (
-              <WorkflowCanvas />
-            ) : (
-              <div className="h-full overflow-y-auto px-4 py-2">
-                <NodeList
-                  definition={definition}
-                  actionLabel={actionLabel}
-                  editing={{
-                    selected: selection.nodes,
-                    errors,
-                    onSelect: (id) => store.select([id]),
-                    ...(canEdit ? { onDuplicate: commands.duplicate, onRemove: commands.remove } : {}),
-                  }}
-                />
-              </div>
+      <RunProvider context={runContext}>
+        <div ref={root} tabIndex={-1} className="flex h-full min-h-0 flex-col focus:outline-none" data-workflow-editor={workflowId}>
+          <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line-chrome px-4 py-2.5">
+            <h1 className="min-w-0 max-w-80 truncate text-[16px] font-semibold tracking-[-0.015em] text-ink" title={name}>
+              {name}
+            </h1>
+            <StatusBadge map={WORKFLOW_STATUS} value={workflow.status} />
+            <span className="whitespace-nowrap text-[13px] text-ink-3" aria-live="polite" data-save-state={dirty ? "dirty" : "saved"}>
+              草稿 <span className="font-mono">{revision}</span> · {!canEdit ? "只读" : dirty ? "有未保存的改动" : "已保存"}
+            </span>
+            <span className="flex-1" />
+            <SegmentedControl
+              ariaLabel="视图"
+              options={[
+                { value: "canvas", label: "画布" },
+                { value: "list", label: "节点列表", count: definition.nodes.length },
+              ]}
+              value={view}
+              onChange={setView}
+            />
+            <Dialog open={membersOpen} onOpenChange={setMembersOpen}>
+              <Button onClick={() => setMembersOpen(true)}>
+                <Users className="size-3.5" />
+                成员
+              </Button>
+              <WorkflowMembersDrawer workflowId={workflowId} name={name} canManage={workflow.canManageMembers} />
+            </Dialog>
+            <RunToolbar />
+            {canEdit && (
+              <Button variant="primary" loading={saving} disabled={!dirty} title="保存草稿（Ctrl+S）" onClick={() => void save()}>
+                {!saving && <CloudUpload className="size-3.5" />}
+                保存
+              </Button>
             )}
+          </header>
+          {conflict && (
+            <div role="alert" className="flex shrink-0 flex-wrap items-center gap-3 border-b border-line bg-tag-yellow px-4 py-2 text-[13px] text-tag-yellow-ink">
+              <span className="min-w-0 flex-1">草稿已被其他人更新，你的改动没有保存。可以先全选并复制节点，载入最新草稿后再粘贴。</span>
+              <ConfirmButton
+                size="xs"
+                danger
+                title="载入最新草稿？"
+                description="你在这个页面上没有保存的改动会丢失，已复制的节点还在。"
+                confirmText="载入"
+                onConfirm={() => {
+                  // 先当作已保存，离开页面时才不会再拦一次、也不留恢复内容
+                  store.markSaved(store.definition, revision);
+                  window.location.reload();
+                }}
+              >
+                载入最新草稿
+              </ConfirmButton>
+            </div>
+          )}
+          <div className="relative flex min-h-0 flex-1">
+            {canEdit && <NodeLibrary />}
+            <div className="min-w-0 flex-1">
+              {view === "canvas" ? (
+                <WorkflowCanvas />
+              ) : (
+                <div className="h-full overflow-y-auto px-4 py-2">
+                  <NodeList
+                    definition={definition}
+                    actionLabel={actionLabel}
+                    editing={{
+                      selected: selection.nodes,
+                      errors,
+                      onSelect: (id) => store.select([id]),
+                      ...(canEdit ? { onDuplicate: commands.duplicate, onRemove: commands.remove } : {}),
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+            <Inspector />
           </div>
-          <Inspector />
+          <BottomPanel tab={panel.tab} open={panel.open} onTab={(tab) => setPanel((p) => ({ ...p, tab }))} onOpen={(open) => setPanel((p) => ({ ...p, open }))} blocking={issues} pending={canEdit ? pendingIssues : []} />
         </div>
-        <BottomPanel tab={panel.tab} open={panel.open} onTab={(tab) => setPanel((p) => ({ ...p, tab }))} onOpen={(open) => setPanel((p) => ({ ...p, open }))} blocking={issues} pending={canEdit ? pendingIssues : []} run={runContext} />
-      </div>
+      </RunProvider>
     </EditorContext.Provider>
   );
 }

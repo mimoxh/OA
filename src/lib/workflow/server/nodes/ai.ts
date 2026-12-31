@@ -8,7 +8,9 @@
 import { streamChatCompletion, type AiChatMessage, type AiUsage } from "@/lib/ai/client";
 import { agentEndpoint, effectiveModel } from "@/lib/ai/runtime";
 import { parseStringArray } from "@/lib/ai/shared";
-import { isAgentVisibleTo, loadAiViewer } from "@/lib/ai/visibility";
+import { isAgentVisibleTo, loadAiViewer, visibleAiAgentWhere } from "@/lib/ai/visibility";
+import type { DbClient } from "@/lib/db";
+import type { AgentOption } from "../../definitions-shared";
 import { parseTemplate, renderTemplate, type ExpressionContext } from "../../core/expression";
 import type { TypeDecl } from "../../core/types";
 import type { NodeAdapters, RootClient } from "../engine";
@@ -78,6 +80,22 @@ async function loadAgent(client: RootClient, agentId: string, userId: string) {
   if (!agent.enabled || !agent.botUser.active) throw new NodeError("node_failed", `助手「${agent.botUser.name}」已停用`);
   if (!agent.provider.enabled) throw new NodeError("node_failed", `助手「${agent.botUser.name}」使用的模型服务已停用`);
   return agent;
+}
+
+/** 编辑器里可选的助手：userId 此刻能用、且 AI 节点支持的 */
+export async function listWorkflowAgents(client: DbClient, userId: string): Promise<AgentOption[]> {
+  const viewer = await loadAiViewer(client, userId);
+  if (!viewer) return [];
+  const agents = await client.aiAgent.findMany({
+    where: { AND: [visibleAiAgentWhere(viewer), { provider: { is: { kind: { not: "HERMES" } } }, botUser: { is: { active: true } } }] },
+    orderBy: [{ botUser: { name: "asc" } }, { id: "asc" }],
+    include: { botUser: { select: { name: true } }, provider: { include: { capabilityModels: { select: { model: true } } } } },
+  });
+  return agents.map((a) => {
+    // 语音、嵌入与重排序模型不能对话
+    const other = new Set(a.provider.capabilityModels.map((c) => c.model));
+    return { id: a.id, name: a.botUser.name, model: effectiveModel(a, a.provider), models: parseStringArray(a.provider.models).filter((m) => !other.has(m)) };
+  });
 }
 
 /** 与聊天中切换模型的规则一致：只能选助手的模型服务里列出的模型 */

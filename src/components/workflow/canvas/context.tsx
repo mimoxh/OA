@@ -1,14 +1,11 @@
 "use client";
 
 import { createContext, useContext, useSyncExternalStore } from "react";
-import type { ValidationIssue } from "@/lib/workflow/core/types";
-import type { WorkflowNodeType } from "@/lib/workflow/core/types";
+import type { ActionCatalog, ValidationIssue, WorkflowNodeType } from "@/lib/workflow/core/types";
 import type { Point } from "@/lib/workflow/editor/geometry";
 import type { EditorState, EditorStore } from "@/lib/workflow/editor/store";
+import type { ActionOption, AgentOption } from "@/lib/workflow/definitions-shared";
 import type { NodeStatuses } from "../run-panel";
-
-/** 可在 OA 动作节点里选择的动作 */
-export type ActionOption = { key: string; label: string; description: string };
 
 export type EditorCommands = {
   /** 从节点库新建；at 为画布坐标，省略时放在选中节点旁边 */
@@ -28,6 +25,9 @@ export type EditorContextValue = {
   store: EditorStore;
   canEdit: boolean;
   actions: readonly ActionOption[];
+  /** 由 actions 得到，供校验与变量推断 */
+  catalog: ActionCatalog;
+  agents: readonly AgentOption[];
   actionLabel: (key: string) => string;
   /** 拦截保存的问题 */
   issues: readonly ValidationIssue[];

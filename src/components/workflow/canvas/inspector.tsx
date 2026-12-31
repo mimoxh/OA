@@ -4,6 +4,7 @@ import { Copy, Trash2, X } from "lucide-react";
 import { Button, IconButton } from "@/components/ui/button";
 import { Checkbox, Label, Select } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { typeName, typeOfDecl } from "@/lib/workflow/core/expression/value-type";
 import { MAX_WHILE_ITERATIONS } from "@/lib/workflow/core/limits";
 import type { WorkflowEdge, WorkflowNode, WorkflowNodeType } from "@/lib/workflow/core/types";
 import { nodeKind, nodeTitle } from "@/lib/workflow/editor/node-catalog";
@@ -224,11 +225,40 @@ function AiConfig({ node, update }: { node: NodeOf<"ai">; update: Update }) {
   const { config } = node;
   const { output } = config;
   const set = (patch: Partial<typeof config>, field: string) => update({ ...node, config: { ...config, ...patch } }, field);
+  const { agents } = useEditor();
+  const agent = agents.find((a) => a.id === config.agentId);
+  const models = agent?.models ?? [];
+  const pickAgent = (agentId: string) => {
+    // 换了助手，原来指定的模型不一定还能用
+    const keep = config.modelId && agents.find((a) => a.id === agentId)?.models.includes(config.modelId);
+    set({ agentId: agentId || undefined, modelId: keep ? config.modelId : undefined }, "agentId");
+  };
   return (
     <>
-      <SelectField field="config.modelId" label="模型" value={config.modelId ?? ""} onChange={(modelId) => set({ modelId: modelId || undefined }, "modelId")}>
-        <option value="">系统默认模型</option>
-        {config.modelId && <option value={config.modelId}>{config.modelId}</option>}
+      <SelectField
+        field="config.agentId"
+        label="助手"
+        required
+        value={config.agentId ?? ""}
+        hint={agents.length ? "使用助手的模型服务、系统提示词和温度。运行时按运行身份判断能否使用。" : "你还没有可用的助手，可以在「AI 协作中心」创建，或请管理员共享。暂不支持 Hermes 助手。"}
+        onChange={pickAgent}
+      >
+        <option value="">选择助手</option>
+        {config.agentId && !agent && <option value={config.agentId}>你无权使用或已停用的助手</option>}
+        {agents.map((a) => (
+          <option key={a.id} value={a.id}>
+            {a.name}
+          </option>
+        ))}
+      </SelectField>
+      <SelectField field="config.modelId" label="模型" hint="留空时使用助手的默认模型。" value={config.modelId ?? ""} onChange={(modelId) => set({ modelId: modelId || undefined }, "modelId")}>
+        <option value="">{agent?.model ? `助手默认模型（${agent.model}）` : "助手默认模型"}</option>
+        {config.modelId && !models.includes(config.modelId) && <option value={config.modelId}>{config.modelId}（不在助手的模型列表中）</option>}
+        {models.map((m) => (
+          <option key={m} value={m}>
+            {m}
+          </option>
+        ))}
       </SelectField>
       <ExpressionField field="config.system" label="角色设定" template rows={3} placeholder="可不填" value={config.system ?? ""} onChange={(system) => set({ system: system || undefined }, "system")} />
       <ExpressionField field="config.prompt" label="提示词" required template rows={7} placeholder="写清楚要做什么，用 {{ 变量 }} 引用上游的结果" value={config.prompt} onChange={(prompt) => set({ prompt }, "prompt")} />
@@ -365,9 +395,22 @@ function ActionConfig({ node, update }: { node: NodeOf<"action">; update: Update
   const { actions } = useEditor();
   const { actionKey, args } = node.config;
   const chosen = actions.find((a) => a.key === actionKey);
+  const set = (config: Partial<typeof node.config>, field: string) => update({ ...node, config: { ...node.config, ...config } }, field);
+  /** 必填参数先占位，没填时能定位到输入框；换动作时保留同名参数 */
+  const pick = (key: string) => {
+    const params = actions.find((a) => a.key === key)?.params ?? [];
+    set({ actionKey: key, args: params.flatMap((p) => args.find((a) => a.key === p.key) ?? (p.required ? [{ key: p.key, value: "" }] : [])) }, "actionKey");
+  };
+  /** 选填参数清空就是不传 */
+  const setArg = (key: string, value: string, required: boolean) => {
+    const at = args.findIndex((a) => a.key === key);
+    const next = at < 0 ? [...args, { key, value }] : args.map((a, i) => (i === at ? { ...a, value } : a));
+    set({ args: value || required ? next : args.filter((a) => a.key !== key) }, `args.${key}`);
+  };
+  const unknown = args.filter((a) => !chosen?.params.some((p) => p.key === a.key));
   return (
     <>
-      <SelectField field="config.actionKey" label="动作" required value={actionKey} hint={chosen?.description} onChange={(key) => update({ ...node, config: { ...node.config, actionKey: key } }, "actionKey")}>
+      <SelectField field="config.actionKey" label="动作" required value={actionKey} hint={chosen?.description} onChange={pick}>
         <option value="">选择动作</option>
         {actionKey && !chosen && <option value={actionKey}>{actionKey}（不可用）</option>}
         {actions.map((a) => (
@@ -376,7 +419,37 @@ function ActionConfig({ node, update }: { node: NodeOf<"action">; update: Update
           </option>
         ))}
       </SelectField>
-      <PairsConfig label="参数" addLabel="添加参数" prefix="arg" field="config.args" items={args} onChange={(next) => update({ ...node, config: { ...node.config, args: next } }, "args")} />
+      {chosen?.params.map((p) => {
+        const i = args.findIndex((a) => a.key === p.key);
+        return (
+          <ExpressionField
+            key={p.key}
+            field={i < 0 ? `config.args.${p.key}` : `config.args.${i}.value`}
+            label={p.key}
+            required={p.required}
+            hint={[typeName(typeOfDecl(p.type)), p.description].filter(Boolean).join(" · ")}
+            placeholder={p.type.type === "string" ? '如 "本周"' : "表达式"}
+            value={args[i]?.value ?? ""}
+            onChange={(value) => setArg(p.key, value, p.required)}
+          />
+        );
+      })}
+      {chosen && !chosen.params.length && <p className="text-[13px] text-ink-3">这个动作不需要参数。</p>}
+      {unknown.length > 0 && (
+        <div className="space-y-1.5" data-unknown-args>
+          <Label>{chosen ? "动作没有的参数" : "参数"}</Label>
+          {unknown.map((a) => (
+            <div key={a.key} className="flex items-center gap-1 text-[13px] text-ink-2">
+              <span className="min-w-0 flex-1 break-all font-mono text-[12.5px]">
+                {a.key} = {a.value}
+              </span>
+              <IconButton title={`移除 ${a.key}`} aria-label={`移除参数 ${a.key}`} onClick={() => set({ args: args.filter((x) => x !== a) }, "args")}>
+                <X className="size-3.5" />
+              </IconButton>
+            </div>
+          ))}
+        </div>
+      )}
     </>
   );
 }

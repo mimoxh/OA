@@ -232,7 +232,8 @@ describe("试运行与送审", () => {
 
   it("必填项逐个定位", () => {
     const d = def([start(), ai("w", " "), set("x", ""), cond("c", ""), each("l", ""), until("u", ""), action("q", ""), raw("e", "end", { outputs: [{ key: "o", value: "" }] })], ["start>w", "w>x", "x>c", "c:yes>l", "c:else>l", "l>u", "u>q", "q>e"]);
-    assert.deepEqual(both(d), ["w|config.prompt|required", `x|${F}|required`, "c|config.branches.0.when|required", "l|config.items|required", "l||empty_loop", "u|config.continueWhen|required", "u||empty_loop", "q|config.actionKey|required", "e|config.outputs.0.value|required"]);
+    delete d.nodes[1].config.agentId;
+    assert.deepEqual(both(d), ["w|config.agentId|required", "w|config.prompt|required", `x|${F}|required`, "c|config.branches.0.when|required", "l|config.items|required", "l||empty_loop", "u|config.continueWhen|required", "u||empty_loop", "q|config.actionKey|required", "e|config.outputs.0.value|required"]);
   });
 
   it("阶段 A 不放行写动作与 B 阶段节点；阶段 B 放行；草稿期都可摆放", () => {

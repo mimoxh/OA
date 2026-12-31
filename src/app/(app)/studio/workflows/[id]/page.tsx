@@ -6,17 +6,15 @@ import { EmptyState, Page, TopBar } from "@/components/ui/page";
 import { MobileRunEntry } from "@/components/workflow/run-panel";
 import { WorkflowEditor } from "@/components/workflow/workflow-editor";
 import { WorkflowReadonlyList } from "@/components/workflow/workflow-readonly-list";
-import { AI_ACTION_DEFS } from "@/lib/ai/actions/catalog";
 import { can, requirePermission } from "@/lib/auth/dal";
 import { db } from "@/lib/db";
 import { WORKFLOW_STATUS } from "@/lib/workflow/definitions-shared";
 import { WorkflowAccessError } from "@/lib/workflow/server/access";
 import { getWorkflow } from "@/lib/workflow/server/definitions";
+import { listWorkflowAgents, workflowActionOptions } from "@/lib/workflow/server/nodes";
+import { listWorkflowRuns } from "@/lib/workflow/server/runs";
 
 export const metadata: Metadata = { title: "编辑流程" };
-
-/** 阶段 A 只能用只读动作；执行时按运行身份再次校验 */
-const READ_ACTIONS = AI_ACTION_DEFS.filter((a) => a.access === "read" && a.risk === "L0").map((a) => ({ key: a.name, label: a.label, description: a.description }));
 
 export default async function WorkflowPage({ params }: PageProps<"/studio/workflows/[id]">) {
   const user = await requirePermission("workflow:view");
@@ -26,6 +24,8 @@ export default async function WorkflowPage({ params }: PageProps<"/studio/workfl
     throw e;
   });
   const { name, status, draft, draftRevision, canEdit } = workflow;
+  const [agents, runs] = await Promise.all([listWorkflowAgents(db, user.id), listWorkflowRuns(db, user.id, id)]);
+  const actions = workflowActionOptions();
 
   return (
     <div className="flex flex-col md:h-full">
@@ -39,10 +39,10 @@ export default async function WorkflowPage({ params }: PageProps<"/studio/workfl
                 草稿 <span className="font-mono">{draftRevision}</span> · 只读
               </span>
             </div>
-            <WorkflowReadonlyList definition={draft} actions={READ_ACTIONS} />
-            <MobileRunEntry workflowId={id} />
+            <WorkflowReadonlyList definition={draft} actions={actions} />
+            <MobileRunEntry workflowId={id} runs={runs} />
           </Page>
-          <WorkflowEditor workflow={{ id, name, status, canManageMembers: workflow.can.members && status !== "archived" }} definition={draft} draftRevision={draftRevision} canEdit={canEdit} actions={READ_ACTIONS} />
+          <WorkflowEditor workflow={{ id, name, status, canManageMembers: workflow.can.members && status !== "archived" }} definition={draft} draftRevision={draftRevision} canEdit={canEdit} actions={actions} agents={agents} />
         </>
       ) : (
         <Page className="pt-8">

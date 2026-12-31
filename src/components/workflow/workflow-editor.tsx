@@ -5,8 +5,7 @@ import { useState, useSyncExternalStore } from "react";
 import { Loader2 } from "lucide-react";
 import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
 import type { WorkflowDefinition } from "@/lib/workflow/core/types";
-import type { WorkflowStatus } from "@/lib/workflow/definitions-shared";
-import type { ActionOption } from "./canvas/context";
+import type { ActionOption, AgentOption, WorkflowStatus } from "@/lib/workflow/definitions-shared";
 
 export type WorkflowEditorProps = {
   workflow: { id: string; name: string; status: WorkflowStatus; canManageMembers: boolean };
@@ -16,6 +15,8 @@ export type WorkflowEditorProps = {
   /** 为 false 时能看不能改；保存仍由服务端校验 */
   canEdit: boolean;
   actions: readonly ActionOption[];
+  /** 当前用户能用在 AI 节点里的助手 */
+  agents: readonly AgentOption[];
 };
 
 const Loading = () => (

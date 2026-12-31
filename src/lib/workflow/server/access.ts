@@ -141,6 +141,20 @@ export function canReadRunPayload(actor: WorkflowActor, workflow: WorkflowAclRow
   return canOnWorkflow(actor, workflow, "view") && (run.startedById === actor.id || run.runAsUserId === actor.id);
 }
 
+/** 能否取消运行：发起人、运行身份本人、流程所有者与 workflow:manage。须先能看运行的元数据 */
+export function canCancelRun(actor: WorkflowActor, run: { startedById: string | null; runAsUserId: string; workflow: { ownerId: string } }): boolean {
+  return [run.startedById, run.runAsUserId, run.workflow.ownerId].includes(actor.id) || canManage(actor);
+}
+
+/** 流程的所有者与成员里此刻可以执行 action 的人；插件停用时没有人 */
+export async function workflowAudience(client: DbClient, workflowId: string, action: WorkflowAction): Promise<string[]> {
+  if ((await getDisabledApps(client)).has("workflow")) return [];
+  const workflow = await client.workflow.findUnique({ where: { id: workflowId }, select: { ownerId: true, members: { select: { userId: true, role: true } } } });
+  if (!workflow) return [];
+  const users = await client.user.findMany({ where: { id: { in: [workflow.ownerId, ...workflow.members.map((m) => m.userId)] }, active: true, isBot: false }, include: USER_ACCESS_INCLUDE });
+  return users.filter((u) => canOnWorkflow({ id: u.id, permissions: userAccessOf(u).permissions }, workflow, action)).map((u) => u.id);
+}
+
 /** 校验操作人可对流程执行 action，否则抛 WorkflowAccessError。写操作应在事务内用事务 client 调用 */
 export async function assertWorkflowAccess(client: DbClient, userId: string, workflowId: string, action: WorkflowAction): Promise<{ actor: WorkflowActor; role: WorkflowRole | null }> {
   const actor = await loadWorkflowActor(client, userId);

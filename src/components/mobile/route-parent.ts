@@ -61,6 +61,9 @@ export function parentRoutes(href: string): string[] | null {
     return [qs ? `${path}?${qs}` : path];
   }
   for (const [re, parents] of SPECIAL) if (re.test(path)) return parents;
+  // 中间的 /runs 没有页面
+  const run = /^(\/studio\/workflows\/[^/]+)\/runs\/[^/]+$/.exec(path);
+  if (run) return [run[1], "/studio/workflows"];
   if (MODULE_ROOTS.includes(path)) return ["/work"];
   const segs = path.split("/").filter(Boolean);
   if (segs.length === 2 && MODULE_ROOTS.includes(`/${segs[0]}`)) return ["/work", `/${segs[0]}`];

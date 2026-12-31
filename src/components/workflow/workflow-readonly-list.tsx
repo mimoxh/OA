@@ -1,7 +1,7 @@
 "use client";
 
 import type { WorkflowDefinition } from "@/lib/workflow/core/types";
-import type { ActionOption } from "./canvas/context";
+import type { ActionOption } from "@/lib/workflow/definitions-shared";
 import { NodeList } from "./node-list";
 
 /** 手机上的流程内容，只读 */

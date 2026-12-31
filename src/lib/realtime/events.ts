@@ -33,6 +33,19 @@ export interface RefChangedEvent {
   at?: string;
 }
 
+export const WORKFLOW_RUN_EVENT = "workflow.run";
+
+/**
+ * AI 工作流的运行有变化：只提示重新读取，不带任何节点输入输出。
+ * 收到的人不一定能读内容，读取时由服务端再次校验（src/lib/workflow/server/run-events.ts 决定发给谁）。
+ */
+export interface WorkflowRunEvent {
+  type: typeof WORKFLOW_RUN_EVENT;
+  runId: string;
+  workflowId: string;
+  status: string;
+}
+
 type AnyEvent = { type: string } & Record<string, unknown>;
 
 export function isBaseChangedEvent(e: AnyEvent): e is AnyEvent & BaseChangedEvent {
@@ -43,6 +56,10 @@ export function isBaseChangedEvent(e: AnyEvent): e is AnyEvent & BaseChangedEven
     Array.isArray(e.rowIds) &&
     e.rowIds.every((id) => typeof id === "string")
   );
+}
+
+export function isWorkflowRunEvent(e: AnyEvent): e is AnyEvent & WorkflowRunEvent {
+  return e.type === WORKFLOW_RUN_EVENT && typeof e.runId === "string" && typeof e.workflowId === "string" && typeof e.status === "string";
 }
 
 export function isRefChangedEvent(e: AnyEvent): e is AnyEvent & RefChangedEvent {

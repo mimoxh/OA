@@ -152,11 +152,12 @@ function VariablePicker({ field, label, template, onPick }: { field: string; lab
 function VariableList({ field, template, onPick }: { field: string; template: boolean; onPick: (text: string) => void }) {
   const nodeId = useContext(FieldNode);
   const definition = useDefinition();
+  const { catalog } = useEditor();
   const [q, setQ] = useState("");
   const groups = useMemo(() => {
     const nodes = new Map(definition.nodes.map((n) => [n.id, n]));
     const out = new Map<string, { title: string; refs: ReturnType<typeof availableReferences> }>();
-    for (const ref of availableReferences(definition, nodeId, field)) {
+    for (const ref of availableReferences(definition, nodeId, field, catalog)) {
       const owner = nodes.get(ref.ownerId)!;
       const key = `${ref.kind}:${ref.ownerId}`;
       const title = ref.kind === "loop" ? `${nodeTitle(owner)} · 本轮` : owner.type === "start" ? "流程输入" : nodeTitle(owner);
@@ -164,7 +165,7 @@ function VariableList({ field, template, onPick }: { field: string; template: bo
       out.get(key)!.refs.push(ref);
     }
     return [...out.values()];
-  }, [definition, nodeId, field]);
+  }, [definition, nodeId, field, catalog]);
   const match = q.trim().toLowerCase();
   const shown = groups.map((g) => ({ ...g, refs: g.title.toLowerCase().includes(match) ? g.refs : g.refs.filter((r) => r.path.toLowerCase().includes(match)) })).filter((g) => g.refs.length);
   return (

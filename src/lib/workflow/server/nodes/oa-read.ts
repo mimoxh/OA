@@ -6,8 +6,9 @@ import { AI_ACTION_DEFS, AI_PLAN_ACTION, aiActionMeta, isAiActionName, type AiAc
 import { runActionCall } from "@/lib/ai/actions/gateway";
 import { actionDef, actionParameters } from "@/lib/ai/actions/registry";
 import { loadToolContext, type AiToolContext } from "@/lib/ai/tools/context";
+import type { ActionOption } from "../../definitions-shared";
 import type { ActionCatalog, ActionSpec, TypeDecl } from "../../core/types";
-import type { NodeAdapters, NodeExecution } from "../engine";
+import { STEP_TRIGGER, type NodeAdapters, type NodeExecution } from "../engine";
 import { NodeError, done, evaluateArgs } from "./value";
 
 /** 目录与实现都标明只读才算 */
@@ -51,6 +52,21 @@ export function workflowActionCatalog(): ActionCatalog {
   ));
 }
 
+/** 编辑器里可选的动作与参数说明：只列只读动作。能否执行仍按运行身份判断 */
+export function workflowActionOptions(): ActionOption[] {
+  const catalog = workflowActionCatalog();
+  return AI_ACTION_DEFS.flatMap((d) => {
+    const spec = catalog.get(d.name);
+    if (spec?.effect !== "read") return [];
+    const { properties = {} } = actionParameters(d.name as AiActionName);
+    const describe = (key: string) => {
+      const text = properties[key]?.description;
+      return typeof text === "string" ? text : null;
+    };
+    return [{ key: d.name, label: d.label, description: d.description, params: spec.inputs.map((i) => ({ ...i, description: describe(i.key) })) }];
+  });
+}
+
 export const oaReadNode: NodeAdapters["action"] = {
   effect: (node) => (isReadAction(node.config.actionKey) ? "read" : "write"),
   validate: (node) => (isReadAction(node.config.actionKey) ? null : "当前版本只能使用只读动作"),
@@ -68,7 +84,7 @@ export const oaReadNode: NodeAdapters["action"] = {
   },
 };
 
-const TRIGGERS: Record<string, "manual" | "schedule"> = { MANUAL: "manual", SCHEDULE: "schedule" };
+const TRIGGERS: Record<string, "manual" | "schedule"> = { MANUAL: "manual", [STEP_TRIGGER]: "manual", SCHEDULE: "schedule" };
 
 async function toolContext({ client, identity, run, nodeRunId, now }: NodeExecution): Promise<AiToolContext> {
   const ctx = await loadToolContext(client, identity.userId);

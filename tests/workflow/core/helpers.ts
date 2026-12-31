@@ -12,7 +12,7 @@ export const num = { type: "number" };
 export const start = (fields: { key: string; type: unknown; required?: boolean }[] = [{ key: "topic", type: str }, { key: "count", type: num }], id = "start") =>
   node(id, "start", { fields: fields.map((f) => ({ required: true, ...f })) });
 export const end = (value = "", id = "end") => node(id, "end", { outputs: value ? [{ key: "out", value }] : [] });
-export const ai = (id: string, prompt = "写一段话", parentId?: string) => node(id, "ai", { prompt, output: { mode: "text" } }, parentId);
+export const ai = (id: string, prompt = "写一段话", parentId?: string) => node(id, "ai", { agentId: "helper", prompt, output: { mode: "text" } }, parentId);
 /** 单字段 v 的取值节点 */
 export const set = (id: string, value = "1", type: unknown = num, parentId?: string) => node(id, "transform", { fields: [{ key: "v", type, value }] }, parentId);
 export const cond = (id: string, when = "true", parentId?: string) => node(id, "condition", { branches: [{ id: "yes", label: "是", when }] }, parentId);
