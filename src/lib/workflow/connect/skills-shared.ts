@@ -27,7 +27,7 @@ export type SkillArg = { key: string; value: string };
 /** 与对应节点的配置相同，表达式里只能引用 inputs。提示词的输出字段单独存放 */
 export type SkillConfigs = {
   prompt: { agentId: string; modelId?: string; system?: string; prompt: string };
-  http: Omit<ConfigOf<"http">, "connectionId"> & { connectionId: string };
+  http: Omit<ConfigOf<"http">, "connectionId" | "statusBranches" | "simulation"> & { connectionId: string };
   mcp: ConfigOf<"mcp">;
   oa_action: ConfigOf<"action">;
 };

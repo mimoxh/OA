@@ -3,13 +3,15 @@
  *
  * - GET 只读，遇到 429、503 或连接错误最多重试 2 次；其他方法有副作用，只发一次。
  * - 有副作用的请求发出后没得到结果，记为「结果不明」，由人核对，不自动重试。
- * - 正式运行里有副作用的请求以版本审批通过为授权，直接执行；试运行只检查，不发出。
+ * - 非 2xx 默认算失败；开启状态码分支后作为输出交给对应的出口（core/exits.ts），大小上限与脱敏照旧。
+ * - 正式运行里有副作用的请求以版本审批通过为授权，直接执行；试运行只检查，不发出。填了模拟响应的，试运行按它走，GET 也不发出。
  * - 连接的凭据只在发请求时解密。响应里若回显了凭据，存入节点输出前替换掉；报错只写状态码，不带响应内容。
  */
 import "server-only";
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseTemplate, renderTemplate, type ExpressionContext } from "../../core/expression";
+import { isSuccessStatus } from "../../core/exits";
 import { MAX_NODE_PAYLOAD_BYTES } from "../../core/limits";
 import { utf8Bytes } from "../../core/schema";
 import type { WorkflowNode } from "../../core/types";
@@ -17,6 +19,8 @@ import { WorkflowConnectionError, resolveConnectionRequest } from "../../connect
 import { WorkflowOutboundError, isControlledHeader, workflowOutboundRequest, type OutboundRequest, type OutboundResponse } from "../../connect/outbound";
 import type { NodeAdapters, NodeExecution } from "../engine";
 import { NodeError, done } from "./value";
+
+export { matchStatusBranch } from "../../core/exits";
 
 type HttpNode = Extract<WorkflowNode, { type: "http" }>;
 type Input = { connectionId: string; method: HttpNode["config"]["method"]; path: string; headers: Record<string, string>; body: string };
@@ -57,8 +61,10 @@ export const httpNode: NodeAdapters["http"] = {
   }),
   async execute(x) {
     const { request, allowPrivateNetwork, secrets } = await prepare(x);
+    const branching = !!x.node.config.statusBranches;
+    if (x.run.mode === "TRIAL" && x.node.config.simulation) return simulate(x.node.config);
     const send = (signal?: AbortSignal) => workflowOutboundRequest({ ...request, signal }, { allowPrivateNetwork });
-    if (request.method === "GET") return done(readResponse(await getWithRetry(() => send(x.signal), x.signal), secrets));
+    if (request.method === "GET") return done(readResponse(await getWithRetry(() => send(x.signal), x.signal), secrets, branching));
 
     await assertApproved(x);
     if (x.signal.aborted) throw new NodeError("node_failed", "运行已停止，请求没有发出");
@@ -67,13 +73,22 @@ export const httpNode: NodeAdapters["http"] = {
       throw e instanceof WorkflowOutboundError && !e.requestSent ? toNodeError(e) : unknownOutcome(e instanceof WorkflowOutboundError ? e.message : "请求中断");
     });
     if (UNKNOWN_STATUS.has(response.status)) throw unknownOutcome(`对方网关返回 ${response.status}`);
-    return done(readResponse(response, secrets));
+    return done(readResponse(response, secrets, branching));
   },
   async dryRun(x) {
     await prepare(x);
+    if (x.node.config.simulation) return simulate(x.node.config);
     return done({ simulated: true, status: 200, contentType: null, body: null });
   },
 };
+
+/** 用模拟的响应走一遍与正式运行相同的处理；不重试 */
+function simulate({ method, simulation, statusBranches }: HttpNode["config"]) {
+  const { status, body } = simulation!;
+  if (method !== "GET" && UNKNOWN_STATUS.has(status)) throw new NodeError("outcome_unknown", `模拟的 HTTP ${status}：写请求遇到它无法确定是否生效，正式运行会按「结果不明」停下，不进入状态码分支`);
+  const headers = new Headers(body ? { "content-type": isJson(body) ? "application/json" : "text/plain" } : {});
+  return done({ simulated: true, ...readResponse({ status, headers, body: new TextEncoder().encode(body) }, [], !!statusBranches) });
+}
 
 const unknownOutcome = (reason: string) => new NodeError("outcome_unknown", `结果不明：请求已发出，但没有得到结果（${reason}）。请到对方系统核对后再处理`);
 
@@ -154,11 +169,12 @@ async function getWithRetry(send: () => Promise<OutboundResponse>, signal: Abort
 // ───────────── 响应 ─────────────
 
 /** body：JSON 响应为解析后的值，其他文本原样；空响应与无法按文本读取的内容为 null */
-function readResponse({ status, headers, body }: OutboundResponse, secrets: readonly string[]) {
-  if (status < 200 || status > 299) throw new NodeError("node_failed", `对方返回 HTTP ${status}`);
+function readResponse({ status, headers, body }: OutboundResponse, secrets: readonly string[], branching: boolean) {
+  if (!branching && !isSuccessStatus(status)) throw new NodeError("node_failed", `对方返回 HTTP ${status}`);
   const contentType = headers.get("content-type");
-  const output = redact({ status, contentType, body: parseBody(contentType ?? "", body) }, secrets);
-  if (utf8Bytes(JSON.stringify(output)) > MAX_NODE_PAYLOAD_BYTES) throw new NodeError("payload_too_large", `请求已成功（HTTP ${status}），但响应超过 ${MAX_NODE_PAYLOAD_BYTES / 1024} KB，无法交给后续节点`);
+  const received = isSuccessStatus(status) ? `请求已成功（HTTP ${status}）` : `对方返回 HTTP ${status}`;
+  const output = redact({ status, contentType, body: parseBody(contentType ?? "", body) }, secrets, received) as { status: number; contentType: string | null; body: unknown };
+  if (utf8Bytes(JSON.stringify(output)) > MAX_NODE_PAYLOAD_BYTES) throw new NodeError("payload_too_large", `${received}，但响应超过 ${MAX_NODE_PAYLOAD_BYTES / 1024} KB，无法交给后续节点`);
   return output;
 }
 
@@ -189,10 +205,10 @@ function secretsOf(auth: Record<string, string>): string[] {
   return found.filter((s) => s.length >= 4).sort((a, b) => b.length - a.length);
 }
 
-function redact(value: unknown, secrets: readonly string[], depth = 0): unknown {
-  if (depth > MAX_JSON_DEPTH) throw new NodeError("node_failed", "请求已成功，但响应的 JSON 嵌套过深，无法处理");
+function redact(value: unknown, secrets: readonly string[], received: string, depth = 0): unknown {
+  if (depth > MAX_JSON_DEPTH) throw new NodeError("node_failed", `${received}，但响应的 JSON 嵌套过深，无法处理`);
   if (typeof value === "string") return secrets.reduce((s, secret) => s.replaceAll(secret, "***"), value);
-  if (Array.isArray(value)) return value.map((v) => redact(v, secrets, depth + 1));
+  if (Array.isArray(value)) return value.map((v) => redact(v, secrets, received, depth + 1));
   if (typeof value !== "object" || value === null) return value;
-  return Object.fromEntries(Object.entries(value).map(([k, v]) => [redact(k, secrets) as string, redact(v, secrets, depth + 1)]));
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [redact(k, secrets, received) as string, redact(v, secrets, received, depth + 1)]));
 }

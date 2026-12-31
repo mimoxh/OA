@@ -9,6 +9,8 @@ export const MAX_NODE_PAYLOAD_BYTES = 64 * 1024;
 /** 遍历循环最多处理的项数 */
 export const MAX_FOREACH_ITEMS = 100;
 export const MAX_WHILE_ITERATIONS = 20;
+/** 一个 HTTP 节点的状态码分支数，不含「成功」与「其他」 */
+export const MAX_STATUS_BRANCHES = 20;
 /** 循环套循环的层数 */
 export const MAX_LOOP_DEPTH = 2;
 /** 单次运行的节点执行次数，循环内每轮分别计数 */

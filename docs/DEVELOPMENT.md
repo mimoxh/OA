@@ -133,9 +133,10 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 
 - 草稿改动只在画布上，保存、发布、运行都由人触发。画布「AI 生成」（`src/lib/workflow/server/generate.ts`）只返回校验过的定义，不保存；模型给的定义不合法时只列出问题，不进画布。
 - 正式版本要经审批，审批后内容固定（`contentHash`）。运行与重跑以运行身份此刻的权限执行。
-- MCP 返回的内容不能进入 AI 的系统提示词（`core/untrusted.ts`）。新增会转手外部内容的节点时，要在这里标出来。
+- MCP 返回的内容不能进入 AI 的系统提示词（`core/untrusted.ts`），开启了状态码分支的 HTTP 节点的响应内容同样不能。新增会转手外部内容的节点时，要在这里标出来。
 - 工作流里调用模型只走 `server/usage.ts` 的 `callModel`：成功、失败、超时与取消都在 `WorkflowAiUsage` 记一行，不记提示词与回答，服务没返回的用量为空。各模型的输出上限与是否接受 `temperature` 集中在 `src/lib/ai/model-limits.ts`。
 - 无人值守（定时、事件等）的运行失败时通知所有者（`server/failure-notify.ts`），同一流程同一错误类别 1 小时内合并为一条；身份失效与停用触发由 `identity.ts` 通知。通知里只写错误类别，不写节点的错误明细。
+- HTTP 节点默认把非 2xx 当作失败。配置里有 `statusBranches` 时改为走分支（`core/exits.ts` 的 `matchStatusBranch`，精确状态码优先于 `4xx`、`5xx`，其余走 `else`），运行不算失败，也就没有失败通知；写请求的 502、504 仍是 `outcome_unknown`。`simulation` 只在试运行生效。两项都可省略，省略时定义哈希与旧版相同。
 - 未通过的节点在库里也是 `SUCCEEDED`，靠输出里的 `$rejected` 区分，清理过期输出时会留下这个标记。
 
 运维：
