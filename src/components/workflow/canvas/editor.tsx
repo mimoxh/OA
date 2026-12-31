@@ -392,11 +392,12 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, options
               {generating && (
                 <GenerateDialog
                   workflowId={workflowId}
+                  definition={definition}
                   agents={options.agents}
                   labels={labels}
                   onClose={() => setGenerating(false)}
-                  onApply={(next) => {
-                    store.commit(next, { select: [] });
+                  onApply={(next, select) => {
+                    store.commit(next, { select });
                     setGenerating(false);
                     requestAnimationFrame(() => void flow.fitView(FIT_VIEW));
                     toast.success("已填入画布，检查后再保存");

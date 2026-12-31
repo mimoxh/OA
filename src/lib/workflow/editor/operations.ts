@@ -129,6 +129,39 @@ export function addNode(def: Def, type: WorkflowNodeType, where: { at: Point; pa
   return { def: settle({ ...def, nodes: [...def.nodes, node] }), id };
 }
 
+/**
+ * 给批量新增的节点安排位置，供 core/patch.ts 使用。unplaced 中的节点依次放在上游节点右边的空处，没有上游则放在最右边。
+ * 已有节点不动；只有直接放入新节点的循环会在放不下时撑大，它外面的循环不动，所以不用 settle()。
+ */
+export function placeNew(def: Def, added: ReadonlySet<string>, unplaced: ReadonlySet<string>): Def {
+  const nodes = indexNodes(def);
+  const changed = new Map<string, WorkflowNode>();
+  const layerDepth = (id: string | null) => (id ? depthOf(nodes, id) + 1 : 0);
+  // 先内后外：外层要按内层撑大之后的尺寸算
+  const layers = [...new Set(def.nodes.filter((n) => added.has(n.id)).map((n) => n.parentId ?? null))].sort((a, b) => layerDepth(b) - layerDepth(a));
+  for (const parentId of layers) {
+    const layer = def.nodes.filter((n) => (n.parentId ?? null) === parentId).map((n) => changed.get(n.id) ?? n);
+    const placed = layer.filter((n) => !unplaced.has(n.id));
+    const waiting = layer.filter((n) => unplaced.has(n.id));
+    while (waiting.length) {
+      const sourceOf = (n: WorkflowNode) => placed.find((p) => def.edges.some((e) => e.source === p.id && e.target === n.id));
+      const next = waiting.find(sourceOf) ?? waiting[0];
+      waiting.splice(waiting.indexOf(next), 1);
+      const beside = sourceOf(next) ?? placed.reduce<WorkflowNode | null>((a, b) => (a && a.position.x + nodeSize(a).width >= b.position.x + nodeSize(b).width ? a : b), null);
+      const wanted = beside ? { x: beside.position.x + nodeSize(beside).width + NODE_GAP.width, y: beside.position.y } : parentId ? LOOP_ORIGIN : { x: 0, y: 0 };
+      const position = freeSpot({ ...def, nodes: placed }, parentId, { x: snap(wanted.x), y: snap(wanted.y) }, nodeSize(next));
+      const node = { ...next, position };
+      changed.set(node.id, node);
+      placed.push(node);
+    }
+    const loop = parentId ? nodes.get(parentId) : undefined;
+    if (!loop) continue;
+    const [need, now] = [contentSize(placed), nodeSize(loop)];
+    if (need.width > now.width || need.height > now.height) changed.set(loop.id, { ...loop, size: { width: Math.max(need.width, now.width), height: Math.max(need.height, now.height) } } as WorkflowNode);
+  }
+  return replaceNodes(def, changed);
+}
+
 /** 删除节点（连同循环体）、指定的连线，以及因此悬空的连线 */
 export function removeElements(def: Def, nodeIds: Iterable<string>, edgeIds: Iterable<string> = []): Def {
   const gone = withDescendants(def, nodeIds);
