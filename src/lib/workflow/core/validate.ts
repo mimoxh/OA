@@ -128,6 +128,7 @@ function analyzeLayer(id: string | null, { nodes, edges }: { nodes: WorkflowNode
     edges,
     entries: nodes.filter((n) => (id === null ? n.type === "start" : !targets.has(n.id))).map((n) => n.id),
     handlesOf: (nodeId) => handlesOf(byId.get(nodeId)!),
+    continuesOnFailure: (nodeId) => byId.get(nodeId)!.onBranchFailure === "continue",
   });
 }
 
@@ -229,6 +230,8 @@ function outputType(model: Model, node: WorkflowNode): ValueType {
       const output = model.actions?.get(node.config.actionKey)?.output;
       return output ? typeOfDecl(output) : ANY;
     }
+    case "http":
+      return objectOf([["status", NUMBER], ["contentType", nullable(STRING)], ["body", ANY]]);
     case "end":
       return objectOf([]);
     default:
@@ -435,7 +438,8 @@ function checkNodeComplete(model: Model, node: WorkflowNode, stage: "A" | "B", r
       return;
     }
     case "http":
-      return required("config.url", node.config.url, "请求地址");
+      if (!node.config.connectionId?.trim()) report("required", "请选择 HTTP 连接", at("config.connectionId"));
+      return required("config.url", node.config.url, "请求路径");
     case "mcp":
       required("config.serverId", node.config.serverId, "MCP Server");
       required("config.toolName", node.config.toolName, "工具");

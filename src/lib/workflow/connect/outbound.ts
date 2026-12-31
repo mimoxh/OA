@@ -43,6 +43,9 @@ export type OutboundErrorCode =
   | "timeout";
 
 export class WorkflowOutboundError extends Error {
+  /** 连接已建立，请求可能已被对方收到。为 false 时一定没有发出 */
+  requestSent = false;
+
   constructor(
     readonly code: OutboundErrorCode,
     message: string,
@@ -178,6 +181,7 @@ export async function workflowSafeFetch(input: string | URL | Request, init: Req
     let outgoing: http.ClientRequest | null = null;
     let stream: ReadableStreamDefaultController<Uint8Array> | null = null;
     let settled = false;
+    let connected = false;
 
     // 所有结束路径都经过 settle，只有第一次生效；之后到达的事件一律忽略
     const settle = (): boolean => {
@@ -189,6 +193,7 @@ export async function workflowSafeFetch(input: string | URL | Request, init: Req
     };
     const fail = (error: unknown) => {
       if (!settle()) return;
+      if (error instanceof WorkflowOutboundError) error.requestSent = connected;
       if (stream) stream.error(error);
       else reject(error);
       outgoing?.destroy();
@@ -261,6 +266,7 @@ export async function workflowSafeFetch(input: string | URL | Request, init: Req
             ? // SNI 不允许填 IP；此时证书按 host 校验
               https.request({ ...common, servername: isIP(host) ? "" : host, rejectUnauthorized: true, ca: options.ca })
             : http.request(common);
+        outgoing.on("socket", (socket) => socket.once(url.protocol === "https:" ? "secureConnect" : "connect", () => (connected = true)));
         outgoing.on("response", onResponse);
         outgoing.on("error", (e) => fail(connectionError(e, target)));
         outgoing.on("close", () => {

@@ -241,7 +241,7 @@ describe("试运行与送审", () => {
     assert.deepEqual(brief(write), []);
     assert.deepEqual(both(write), ["q|config.actionKey|write_not_allowed"]);
     assert.deepEqual(both(write, { stage: "B" }), []);
-    const http = def([start(), raw("h", "http", { method: "GET", url: "https://x.test/{{ nodes.start.topic }}", headers: [], body: "" }), end()], ["start>h", "h>end"]);
+    const http = def([start(), raw("h", "http", { connectionId: "c1", method: "GET", url: "/x/{{ nodes.start.topic }}", headers: [], body: "" }), end()], ["start>h", "h>end"]);
     assert.deepEqual(brief(http), []);
     assert.deepEqual(both(http), ["h|type|node_not_available"]);
     assert.deepEqual(both(http, { stage: "B" }), []);

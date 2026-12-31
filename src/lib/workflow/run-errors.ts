@@ -16,7 +16,7 @@ export const RUN_ERROR_LABELS = {
   node_not_available: "当前版本不能运行这类节点",
   expression_error: "表达式计算失败",
   payload_too_large: "节点输入或输出超过上限",
-  loop_limit: "遍历的项数超过上限",
+  loop_limit: "遍历的项数或循环次数超过上限",
   node_execution_limit: "节点执行次数超过上限",
   active_time_limit: "运行时间超过上限",
   ai_call_limit: "AI 调用次数超过上限",

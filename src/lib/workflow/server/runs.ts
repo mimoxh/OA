@@ -14,7 +14,7 @@ import type { RunDetail, RunListItem, RunNodeDetail } from "../definitions-share
 import { RUN_ERROR_LABELS, parseNodeError, type RunErrorCode } from "../run-errors";
 import { WorkflowAccessError, assertWorkflowAccess, assertWorkflowRunRead, canCancelRun, canOnWorkflow, canReadRunPayload } from "./access";
 import { WorkflowDefinitionError } from "./definitions";
-import { STEP_TRIGGER, createWorkflowRun, type RootClient } from "./engine";
+import { STEP_TRIGGER, createWorkflowRun, type LoopInput, type RootClient } from "./engine";
 import { AI_META_KEY, readRunInput, workflowActionCatalog, type AiNodeMeta } from "./nodes";
 import { queueRunUpdated } from "./run-events";
 
@@ -198,8 +198,11 @@ async function variablesAt(client: DbClient, runId: string, definition: Workflow
   const [loopRows, nodeRows] = await Promise.all([load(loops.map((l) => ({ nodeId: l.id, iterationKey: l.iterationKey })), { inputJson: true }), load(upstream, { outputJson: true })]);
   return [
     ...loops.map(({ id, index }) => {
-      const input = JSON.parse(loopRows.findLast((r) => r.nodeId === id)?.inputJson ?? "{}") as { items?: unknown[] };
-      return { name: `loops.${id}`, value: { index, ...(input.items ? { item: input.items[index] ?? null } : {}) } };
+      const { items, results } = JSON.parse(loopRows.findLast((r) => r.nodeId === id)?.inputJson ?? "{}") as LoopInput;
+      const node = nodes.get(id);
+      // 旧的运行没有保存每轮结果，只有第一轮能确定
+      const previous = node?.type === "loop" && node.config.mode === "while" && (index === 0 || results) ? { previous: results?.[index - 1] ?? null } : {};
+      return { name: `loops.${id}`, value: { index, ...(items ? { item: items[index] ?? null } : {}), ...previous } };
     }),
     ...nodeRows.map((r) => ({ name: `nodes.${r.nodeId}`, value: splitMeta(r.outputJson ?? null).output })),
   ];

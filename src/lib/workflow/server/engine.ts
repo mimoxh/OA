@@ -7,6 +7,7 @@
  * - 每个事务的第一条语句都是带 leaseToken 条件的更新：先拿到 SQLite 写锁，后面的读取才不会过期。
  * - 执行器中途消失时，只读节点重做；有副作用的节点标「结果不明」并停下，不自动重试。
  * - 任一节点失败，不再开始新节点，等正在执行的节点收尾后整个运行失败。
+ *   例外是失败的分支汇入了 onBranchFailure 为 continue 的节点：分支余下的节点跳过，其他分支照常走完。
  */
 import "server-only";
 import type { Prisma, WorkflowNodeRun } from "@/generated/prisma/client";
@@ -15,11 +16,11 @@ import type { Permission } from "@/lib/permissions";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { ExpressionError, evaluateExpression, parseExpression, type ExpressionContext } from "../core/expression";
 import { analyzeGraph } from "../core/graph";
-import { MAX_ACTIVE_MS, MAX_AI_CALLS, MAX_FOREACH_ITEMS, MAX_NODE_ATTEMPTS, MAX_NODE_EXECUTIONS, MAX_NODE_PAYLOAD_BYTES, MAX_PARALLEL_NODES } from "../core/limits";
+import { MAX_ACTIVE_MS, MAX_AI_CALLS, MAX_FOREACH_ITEMS, MAX_NODE_ATTEMPTS, MAX_NODE_EXECUTIONS, MAX_NODE_PAYLOAD_BYTES, MAX_PARALLEL_NODES, MAX_WHILE_ITERATIONS } from "../core/limits";
 import { parseDefinitionJson, utf8Bytes } from "../core/schema";
 import type { ActionCatalog, WorkflowDefinition, WorkflowEdge, WorkflowNode, WorkflowNodeType } from "../core/types";
 import { validateDefinition } from "../core/validate";
-import { RUN_ERROR_LABELS, formatNodeError, type RunErrorCode } from "../run-errors";
+import { RUN_ERROR_LABELS, formatNodeError, parseNodeError, type RunErrorCode } from "../run-errors";
 import { checkRunIdentity, handleAccessFailure, type RunIdentity, type RunMode, type WorkflowHooks } from "./identity";
 
 export type RootClient = typeof db;
@@ -132,10 +133,12 @@ export type EngineOptions = {
 export type RunOutcome = { runId: string; status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "WAITING" | "LEASE_LOST" };
 
 type LoopNode = Extract<WorkflowNode, { type: "loop" }>;
-type Row = Pick<WorkflowNodeRun, "id" | "nodeId" | "iterationKey" | "attempt" | "status" | "inputJson" | "waitKind" | "waitRefId" | "resumeAt" | "durationMs"> & { output?: unknown };
+type Row = Pick<WorkflowNodeRun, "id" | "nodeId" | "iterationKey" | "attempt" | "status" | "inputJson" | "waitKind" | "waitRefId" | "resumeAt" | "durationMs" | "error"> & { output?: unknown };
 type RunRow = Prisma.WorkflowRunGetPayload<{ include: { workflow: { select: { name: true } }; nodeRuns: true } }>;
 type LayerNode = { node: WorkflowNode; incoming: WorkflowEdge[] };
-type LoopProgress = { items: unknown[] | null; index: number; results: unknown[]; last: unknown };
+/** 循环节点保存的输入：遍历存 items；条件循环存每轮的结果，第 n 轮的 previous 是 results[n - 1]，写入时不受 64 KB 限制 */
+export type LoopInput = { items?: unknown[]; results?: unknown[] };
+type LoopProgress = { items: unknown[] | null; index: number; results: unknown[] };
 
 /** 停下的原因；第一个生效 */
 type Halt = { kind: "failed"; code: RunErrorCode } | { kind: "cancelled" } | { kind: "lost" };
@@ -152,6 +155,8 @@ class Aborted extends Error {}
 
 /** 有副作用的节点在中止后还有这么久给出结果，否则记为「结果不明」 */
 const WRITE_ABORT_GRACE_MS = 10_000;
+/** 只有这些失败可以由汇聚节点忽略；结果不明、身份与权限问题须停下来由人处理 */
+const TOLERABLE: ReadonlySet<RunErrorCode> = new Set(["node_failed", "expression_error", "payload_too_large", "loop_limit", "ai_call_limit", "interrupted"]);
 /** 恢复后仍在等待时，至少隔这么久再查 */
 const MIN_WAIT_MS = 1_000;
 
@@ -217,9 +222,13 @@ class RunSession {
   private nodes = new Map<string, WorkflowNode>();
   /** 循环 id（顶层为 null）→ 该层节点，按拓扑序 */
   private layers = new Map<string | null, LayerNode[]>();
+  /** 失败后运行仍可继续的节点，见 GraphAnalysis.mayFail */
+  private mayFail: ReadonlySet<string> = new Set();
   /** 每个节点每一轮的最近一次执行 */
   private readonly rows = new Map<string, Row>();
   private readonly loops = new Map<string, LoopProgress>();
+  /** 又走完一轮、还没写库的条件循环 */
+  private rounds = new Map<string, { row: Row; results: unknown[] }>();
   /** 已判定跳过、还没写库的节点 */
   private skipped: { nodeId: string; iterationKey: string }[] = [];
   private readonly inflight = new Map<string, Promise<void>>();
@@ -330,7 +339,7 @@ class RunSession {
     }
     // 快照不会变，检查过一次就够；没通过检查的图不能进入调度（有环会卡住）
     if (this.run.nodeRuns.every((r) => r.status === "PENDING") && !(await this.validate(parsed.definition))) return false;
-    this.layers = buildLayers(parsed.definition);
+    ({ layers: this.layers, mayFail: this.mayFail } = buildLayers(parsed.definition));
     if (this.run.triggerKind === STEP_TRIGGER) {
       // 因等待到期而被取走的，只恢复等待的节点
       const now = this.opts.now();
@@ -345,29 +354,36 @@ class RunSession {
       this.stop({ kind: "failed", code });
       return false;
     };
-    const { issues } = validateDefinition(definition, { mode: "trial", actions: this.opts.actions });
+    // 哪些节点能运行由适配器决定，不看阶段
+    const { issues } = validateDefinition(definition, { mode: "trial", stage: "B", actions: this.opts.actions });
     if (issues.length) return reject("invalid_definition", issues[0].nodeId, issues[0].message);
     for (const node of definition.nodes) {
       if (node.type === "loop") continue;
       const adapter = adapterOf(this.opts.adapters, node);
-      if (!adapter || (this.mode === "TRIAL" && adapter.effect(node) === "write" && !adapter.dryRun)) return reject("node_not_available", node.id, RUN_ERROR_LABELS.node_not_available);
-      const problem = adapter.validate(node);
+      const problem = adapter?.validate(node);
       if (problem) return reject("invalid_definition", node.id, problem);
+      if (!adapter || (this.mode === "TRIAL" && adapter.effect(node) === "write" && !adapter.dryRun)) return reject("node_not_available", node.id, RUN_ERROR_LABELS.node_not_available);
     }
     return true;
   }
 
   private async recover(): Promise<boolean> {
     const broken = [...this.rows.values()].filter((r) => r.status === "RUNNING" && this.nodes.get(r.nodeId)?.type !== "loop");
-    if (!broken.length) return true;
-    let code: RunErrorCode | null = null;
-    await this.transaction(true, async (tx) => {
-      for (const row of broken) {
-        const error = effectOf(this.opts.adapters, this.nodes.get(row.nodeId), this.mode) === "write" ? "outcome_unknown" : row.attempt >= MAX_NODE_ATTEMPTS ? "interrupted" : null;
-        if (error && code !== "outcome_unknown") code = error;
-        await this.updateRow(tx, row, error ? this.failure(new NodeError(error)) : { status: "CANCELLED", finishedAt: this.opts.now() });
-      }
+    // 已记为失败、但执行器没来得及结束运行的节点，不能重做
+    const codes = [...this.rows.values()].flatMap((r) => {
+      const code = r.status === "FAILED" ? (parseNodeError(r.error)?.code ?? "node_failed") : null;
+      return code && !this.tolerates(r.nodeId, code) ? [code] : [];
     });
+    if (broken.length) {
+      await this.transaction(true, async (tx) => {
+        for (const row of broken) {
+          const error = effectOf(this.opts.adapters, this.nodes.get(row.nodeId), this.mode) === "write" ? "outcome_unknown" : row.attempt >= MAX_NODE_ATTEMPTS ? "interrupted" : null;
+          if (error && !this.tolerates(row.nodeId, error)) codes.push(error);
+          await this.updateRow(tx, row, error ? this.failure(new NodeError(error)) : { status: "CANCELLED", finishedAt: this.opts.now() });
+        }
+      });
+    }
+    const code = codes.includes("outcome_unknown") ? "outcome_unknown" : codes[0];
     if (code) this.stop({ kind: "failed", code });
     return !code;
   }
@@ -387,7 +403,7 @@ class RunSession {
         true,
         async (tx) => {
           await this.saveSkipped(tx);
-          if (status === "WAITING") return;
+          if (status === "WAITING") return this.cancelAbandoned(tx);
           await settleLeftovers(tx, this.run, this.opts.adapters, now);
           if (code) await handleAccessFailure(tx, this.run, code, this.opts.hooks);
         },
@@ -399,13 +415,30 @@ class RunSession {
     return status;
   }
 
+  /** 所在循环已失败、但其他分支还在继续时，循环体里等待的节点不会再恢复；留着会在到期后反复唤醒运行 */
+  private async cancelAbandoned(tx: Tx): Promise<void> {
+    const abandoned = ({ nodeId, iterationKey }: Row): boolean => {
+      const parentId = this.nodes.get(nodeId)?.parentId;
+      const loop = parentId === undefined ? undefined : this.rows.get(keyOf(parentId, iterationKey.split(".").slice(0, -1).join(".")));
+      return !!loop && (loop.status === "FAILED" || abandoned(loop));
+    };
+    for (const row of this.rows.values()) if (row.status === "WAITING" && abandoned(row)) await this.updateRow(tx, row, { status: "CANCELLED", finishedAt: this.opts.now() });
+  }
+
   // ───────────── 推进 ─────────────
 
   /** 一直推进到没有可执行的节点；返回是否还没走完（有节点在等外部结果，或单步执行停在下一个节点之前） */
   private async advance(): Promise<boolean> {
     while (!this.halt) {
       const plan: Plan = { ready: [], due: [], finished: [], waiting: false };
-      this.walk(null, "", { nodes: {}, loops: {} }, plan);
+      try {
+        this.walk(null, "", { nodes: {}, loops: {} }, plan);
+      } catch (e) {
+        if (!(e instanceof NodeError)) throw e;
+        this.halt ??= { kind: "failed", code: e.code };
+        break;
+      }
+      if (this.rounds.size) await this.saveRounds();
       if (this.skipped.length > 200) await this.transaction(true, (tx) => this.saveSkipped(tx));
       if (plan.finished.length) {
         for (const f of plan.finished) await this.finishLoop(f);
@@ -426,13 +459,13 @@ class RunSession {
 
   /**
    * 走一层节点，把可以做的事放进 plan。节点等全部入边有结果；至少一条走通就执行，否则跳过。
-   * 返回 null 表示这一层还没走完，走完则返回可供循环求值的变量。
+   * 返回 null 表示这一层还没走完，走完则返回可供循环求值的变量。这一层因节点失败而走不下去时抛出那个失败。
    */
   private walk(layer: string | null, iterationKey: string, outer: ExpressionContext, plan: Plan): ExpressionContext | null {
     const nodes: Record<string, unknown> = { ...outer.nodes };
     const scope: ExpressionContext = { nodes, loops: outer.loops };
-    /** 已有结果的节点：true 执行过，false 跳过 */
-    const settled = new Map<string, boolean>();
+    /** 已有结果的节点：true 执行成功，false 跳过，NodeError 为失败，或因上游失败而跳过 */
+    const settled = new Map<string, boolean | NodeError>();
     let complete = true;
     for (const { node, incoming } of this.layers.get(layer)!) {
       const row = this.rows.get(keyOf(node.id, iterationKey));
@@ -442,8 +475,16 @@ class RunSession {
         settled.set(node.id, true);
         continue;
       }
+      const failure = incoming.map((e) => settled.get(e.source)).find((s) => s instanceof NodeError);
       if (status === "SKIPPED") {
-        settled.set(node.id, false);
+        settled.set(node.id, failure ?? false);
+        continue;
+      }
+      if (status === "FAILED") {
+        const error = parseNodeError(row!.error);
+        const failed = new NodeError(error?.code ?? "node_failed", error?.message);
+        if (!this.mayFail.has(node.id)) throw failed;
+        settled.set(node.id, failed);
         continue;
       }
       if (row && (status === "RUNNING" || status === "WAITING")) {
@@ -459,11 +500,13 @@ class RunSession {
         complete = false;
         continue;
       }
-      const taken = incoming.some((e) => settled.get(e.source) && (!e.sourceHandle || (nodes[e.source] as { branch?: unknown }).branch === e.sourceHandle));
-      if (incoming.length && !taken) {
-        this.rows.set(keyOf(node.id, iterationKey), { id: "", nodeId: node.id, iterationKey, attempt: 1, status: "SKIPPED", inputJson: null, waitKind: null, waitRefId: null, resumeAt: null, durationMs: null });
+      const taken = incoming.some((e) => settled.get(e.source) === true && (!e.sourceHandle || (nodes[e.source] as { branch?: unknown }).branch === e.sourceHandle));
+      const tolerant = node.onBranchFailure === "continue";
+      if (failure && tolerant && !taken) throw failure;
+      if (incoming.length && (!taken || (failure && !tolerant))) {
+        this.rows.set(keyOf(node.id, iterationKey), { id: "", nodeId: node.id, iterationKey, attempt: 1, status: "SKIPPED", inputJson: null, waitKind: null, waitRefId: null, resumeAt: null, durationMs: null, error: null });
         this.skipped.push({ nodeId: node.id, iterationKey });
-        settled.set(node.id, false);
+        settled.set(node.id, failure ?? false);
         continue;
       }
       complete = false;
@@ -475,26 +518,31 @@ class RunSession {
   private walkLoop(node: LoopNode, row: Row, outer: ExpressionContext, plan: Plan): void {
     const { config } = node;
     const key = keyOf(node.id, row.iterationKey);
-    const progress = this.loops.get(key) ?? { items: config.mode === "forEach" ? (JSON.parse(row.inputJson!) as { items: unknown[] }).items : null, index: 0, results: [], last: null };
+    const progress = this.loops.get(key) ?? loadProgress(row);
     this.loops.set(key, progress);
     try {
       for (;;) {
         const { index, items } = progress;
         if (items && index >= items.length) return void plan.finished.push({ row, output: { count: index, results: progress.results } });
-        const variables = items ? { index, item: items[index] } : { index, previous: progress.last };
+        const variables = items ? { index, item: items[index] } : { index, previous: progress.results.at(-1) ?? null };
         const iterationKey = row.iterationKey ? `${row.iterationKey}.${index}` : `${index}`;
         const scope = this.walk(node.id, iterationKey, { nodes: outer.nodes, loops: { ...outer.loops, [node.id]: variables } }, plan);
         if (!scope) return;
         const evaluate = (source: string) => evaluateExpression(parseExpression(source), scope);
-        const again = config.mode === "forEach" || (evaluate(config.continueWhen) === true && index + 1 < config.maxIterations);
+        const more = config.mode === "forEach" || evaluate(config.continueWhen) === true;
         const result = config.result.trim() ? evaluate(config.result) : null;
-        progress.index++;
-        if (items) progress.results.push(result);
-        progress.last = result;
-        if (!again) return void plan.finished.push({ row, output: { count: progress.index, last: result } });
+        const count = index + 1;
+        // 用完流程自己设的次数是正常结束；到了系统上限仍要继续则失败，不当作已经循环完
+        if (config.mode === "while") {
+          if (more && count >= MAX_WHILE_ITERATIONS) throw new NodeError("loop_limit", `已循环 ${count} 次，继续的条件仍然成立，最多 ${MAX_WHILE_ITERATIONS} 次`);
+          if (!more || count >= config.maxIterations) return void plan.finished.push({ row, output: { count, last: result } });
+        }
+        progress.index = count;
+        progress.results.push(result);
+        if (!items) this.rounds.set(row.id, { row, results: progress.results });
       }
     } catch (e) {
-      if (!(e instanceof ExpressionError)) throw e;
+      if (!(e instanceof ExpressionError || e instanceof NodeError)) throw e;
       plan.finished.push({ row, error: toNodeError(e) });
     }
   }
@@ -534,7 +582,7 @@ class RunSession {
       { nodeExecCount: { increment: 1 } },
     );
     this.opts.onUpdate?.(this.run.id);
-    if (error) return this.fail(error);
+    if (error) return this.fail(error, node.id);
     // 循环节点开始后由 walkLoop 推进循环体
     if (node.type === "loop") return;
 
@@ -553,7 +601,7 @@ class RunSession {
       if (checked instanceof NodeError) await this.updateRow(tx, row, this.failure(checked));
       return checked;
     });
-    if (identity instanceof NodeError) return this.fail(identity);
+    if (identity instanceof NodeError) return this.fail(identity, row.nodeId);
     await this.settleNode(row, "read", async () => {
       if (!adapter?.resume) throw new NodeError("internal_error", "节点不支持恢复");
       return adapter.resume({ ...this.execution(node, row, identity), wait: { kind: row.waitKind ?? "", refId: row.waitRefId } });
@@ -619,7 +667,7 @@ class RunSession {
     }
     await this.transaction(false, (tx) => this.updateRow(tx, row, data, output));
     this.opts.onUpdate?.(this.run.id);
-    if (error) this.fail(error);
+    if (error) this.fail(error, row.nodeId);
   }
 
   /** 中止后不等只读节点；有副作用的节点再给一段时间，免得把已完成的写入记成「结果不明」 */
@@ -650,12 +698,28 @@ class RunSession {
     }
     await this.transaction(true, (tx) => this.updateRow(tx, row, failure ? this.failure(failure) : { status: "SUCCEEDED", outputJson, finishedAt: this.opts.now() }, output));
     this.opts.onUpdate?.(this.run.id);
-    if (failure) this.fail(failure);
+    if (failure) this.fail(failure, row.nodeId);
   }
 
-  /** 节点失败：不再开始新节点，但不打断正在执行的 */
-  private fail(error: NodeError): void {
-    this.halt ??= { kind: "failed", code: error.code };
+  /** 条件循环每走完一轮就保存结果，之后的 previous 才能查到，换执行器接手也不必重算 */
+  private async saveRounds(): Promise<void> {
+    const batch = [...this.rounds.values()];
+    this.rounds.clear();
+    await this.transaction(true, async (tx) => {
+      for (const { row, results } of batch) await this.updateRow(tx, row, { inputJson: JSON.stringify({ results } satisfies LoopInput) });
+    });
+  }
+
+  /** 节点失败：除非汇聚节点允许这条分支失败，否则不再开始新节点，但不打断正在执行的 */
+  private fail(error: NodeError, nodeId: string): void {
+    if (!this.tolerates(nodeId, error.code)) this.halt ??= { kind: "failed", code: error.code };
+  }
+
+  /** 节点自己或包着它的某个循环处在允许失败的分支上 */
+  private tolerates(nodeId: string, code: RunErrorCode): boolean {
+    if (!TOLERABLE.has(code)) return false;
+    for (let id: string | undefined = nodeId; id !== undefined; id = this.nodes.get(id)?.parentId) if (this.mayFail.has(id)) return true;
+    return false;
   }
 
   // ───────────── 节点记录 ─────────────
@@ -700,14 +764,21 @@ type Plan = {
   waiting: boolean;
 };
 
-function buildLayers(definition: WorkflowDefinition): Map<string | null, LayerNode[]> {
+function loadProgress(row: Row): LoopProgress {
+  const { items = null, results = [] } = JSON.parse(row.inputJson ?? "{}") as LoopInput;
+  return { items, index: results.length, results };
+}
+
+function buildLayers(definition: WorkflowDefinition): { layers: Map<string | null, LayerNode[]>; mayFail: Set<string> } {
   const layers = new Map<string | null, LayerNode[]>();
+  const mayFail = new Set<string>();
   for (const id of [null, ...definition.nodes.filter((n) => n.type === "loop").map((n) => n.id)]) {
     const nodes = new Map(definition.nodes.filter((n) => (n.parentId ?? null) === id).map((n) => [n.id, n]));
     const edges = definition.edges.filter((e) => nodes.has(e.source));
-    const { order } = analyzeGraph({ nodeIds: [...nodes.keys()], edges: edges.map((e) => ({ source: e.source, target: e.target, handle: e.sourceHandle ?? null })), entries: [], handlesOf: () => null });
+    const { order, mayFail: canFail } = analyzeGraph({ nodeIds: [...nodes.keys()], edges: edges.map((e) => ({ source: e.source, target: e.target, handle: e.sourceHandle ?? null })), entries: [], handlesOf: () => null, continuesOnFailure: (n) => nodes.get(n)!.onBranchFailure === "continue" });
     if (!order) throw new RunStop("invalid_definition");
     layers.set(id, order.map((nodeId) => ({ node: nodes.get(nodeId)!, incoming: edges.filter((e) => e.target === nodeId) })));
+    for (const nodeId of order) if (canFail(nodeId)) mayFail.add(nodeId);
   }
-  return layers;
+  return { layers, mayFail };
 }
