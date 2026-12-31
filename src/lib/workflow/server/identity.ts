@@ -60,16 +60,20 @@ export type WorkflowHooks = {
   disableTriggers: (tx: Tx, input: { workflowId: string; reason: RunErrorCode }) => Promise<void>;
 };
 
-/** 目前触发只有流程上的总开关；定时与事件触发的停用在加入触发表时补到这里 */
+/** 总开关与每个触发器都停用，恢复时要由人逐个启用 */
 export const DEFAULT_HOOKS: WorkflowHooks = {
-  disableTriggers: async (tx, { workflowId }) => void (await tx.workflow.updateMany({ where: { id: workflowId, enabled: true }, data: { enabled: false } })),
+  disableTriggers: async (tx, { workflowId }) => {
+    await tx.workflow.updateMany({ where: { id: workflowId, enabled: true }, data: { enabled: false } });
+    await tx.workflowTrigger.updateMany({ where: { workflowId, enabled: true }, data: { enabled: false } });
+  },
 };
 
-type EndedRun = { id: string; workflowId: string; versionId: string | null; mode: string; triggerKind: string; runAsUserId: string };
+/** id 为 null：触发前重验身份就没通过，没有建立运行 */
+type EndedRun = { id: string | null; workflowId: string; versionId: string | null; mode: string; triggerKind: string; runAsUserId: string };
 
 const isUnattended = (run: { mode: string; triggerKind: string }) => run.mode === "LIVE" && run.triggerKind !== "MANUAL";
 
-/** 运行因 code 失败后的处理，与写入失败状态在同一事务。与身份、权限无关的错误不处理 */
+/** 运行因 code 失败（或因此没能触发）后的处理，与写入失败状态在同一事务。与身份、权限无关的错误不处理 */
 export async function handleAccessFailure(tx: Tx, run: EndedRun, code: RunErrorCode, hooks: WorkflowHooks): Promise<void> {
   const identityLost = IDENTITY_CODES.has(code);
   if (!identityLost && !NODE_ACCESS_CODES.has(code)) return;
@@ -82,7 +86,7 @@ export async function handleAccessFailure(tx: Tx, run: EndedRun, code: RunErrorC
       entityType: "workflow",
       entityId: run.workflowId,
       action: disable ? "trigger_auto_disabled" : "run_identity_stopped",
-      detail: `「${workflow.name}」：${RUN_ERROR_LABELS[code]}（运行 ${run.id}）`,
+      detail: `「${workflow.name}」：${RUN_ERROR_LABELS[code]}（${run.id ? `运行 ${run.id}` : "触发前检查"}）`,
       userId: run.runAsUserId,
     });
   }

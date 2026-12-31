@@ -28,6 +28,7 @@ import { assertAutoRunAllowed, autoRunOf, AutoRunHeld, draftOfNodeRun, recordAut
 import { applyUndo, isExternalUndo } from "./undo";
 import { isReadShortcut, RISK_MODE, type ActionContext, type ActionMode, type ActionPlan, type ActionResult, type ConfirmOptions, type ExecuteOutput, type UndoSpec, type WriteActionDef } from "./types";
 import { withPmsDenialAudit } from "@/lib/pms/service";
+import { withWorkflowOrigin } from "@/lib/workflow/server/events";
 
 /** 确认 / 撤销时的业务错误：原因直接展示给用户 */
 export class ActionGatewayError extends Error {}
@@ -248,7 +249,7 @@ async function executeDirect(ctx: ActionContext, chat: AiToolChat, def: WriteAct
     const reserved = trust || data.workflowNodeRunId ? await client.$transaction((tx) => claim(tx)) : null;
     let exec: { result: ExecuteOutput; flush: () => Promise<void> };
     try {
-      exec = await withRealtimeBuffer(() => def.execute(ctx, plan.payload, { draftId: reserved?.id ?? "" }));
+      exec = await withRealtimeBuffer(() => withWorkflowOrigin(data.workflowNodeRunId, () => def.execute(ctx, plan.payload, { draftId: reserved?.id ?? "" })));
     } catch (e) {
       if (reserved) await client.aiActionDraft.delete({ where: { id: reserved.id } }).catch(() => undefined);
       throw e;
@@ -268,7 +269,7 @@ async function executeDirect(ctx: ActionContext, chat: AiToolChat, def: WriteAct
         client.$transaction(async (tx) => {
           await requireMember(tx, chat.conversationId, chat.botUserId);
           const created = await claim(tx);
-          const out = await def.execute({ ...ctx, client: tx }, plan.payload, { draftId: created.id });
+          const out = await withWorkflowOrigin(data.workflowNodeRunId, () => def.execute({ ...ctx, client: tx }, plan.payload, { draftId: created.id }));
           return postCard(tx, chat, await record(tx, created.id, out), ctx.user.name);
         }),
       ),
@@ -364,7 +365,7 @@ export async function confirmActionDraft(dbClient: DbClient, draft: AiActionDraf
       const claimed = await client.aiActionDraft.updateMany({ where, data: claim });
       if (!claimed.count) throw new AlreadyHandled("该卡片已处理");
       try {
-        const { result, flush } = await withRealtimeBuffer(() => def.execute(ctx, payload, execOpts));
+        const { result, flush } = await withRealtimeBuffer(() => withWorkflowOrigin(draft.workflowNodeRunId, () => def.execute(ctx, payload, execOpts)));
         await flush();
         next = await done(client, result);
       } catch (e) {
@@ -378,7 +379,7 @@ export async function confirmActionDraft(dbClient: DbClient, draft: AiActionDraf
             // 先占位再执行：并发重复确认只有一个能成功
             const claimed = await tx.aiActionDraft.updateMany({ where, data: claim });
             if (!claimed.count) throw new AlreadyHandled("该卡片已处理");
-            return done(tx, await def.execute({ ...ctx, client: tx }, payload, execOpts));
+            return done(tx, await withWorkflowOrigin(draft.workflowNodeRunId, () => def.execute({ ...ctx, client: tx }, payload, execOpts)));
           }),
         ),
       );
@@ -443,7 +444,8 @@ export async function undoActionDraft(dbClient: DbClient, draftId: string, actor
           client.$transaction(async (tx) => {
             const claimed = await tx.aiActionDraft.updateMany({ where, data: { status: "UNDONE", undoneAt: now } });
             if (!claimed.count) throw new ActionGatewayError("该操作已撤销");
-            const m = await applyUndo({ ...ctx, client: tx }, spec);
+            // 撤销也算这次运行造成的，否则会再次触发同一流程
+            const m = await withWorkflowOrigin(draft.workflowNodeRunId, () => applyUndo({ ...ctx, client: tx }, spec));
             await audit(tx, { entityType: "ai_draft", entityId: draft.id, action: "undone", detail: `${label(draft.actionName!)}：${m}`, userId: actorId });
             await recordAutoRunUndo(tx, draft, now);
             return m;

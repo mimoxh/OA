@@ -25,6 +25,7 @@ import {
   type WorkflowMemberRole,
   type WorkflowRole,
 } from "./access";
+import { rescheduleTriggers } from "./trigger-config";
 
 type RootClient = typeof db;
 
@@ -220,6 +221,7 @@ export async function setWorkflowEnabled(root: RootClient, userId: string, workf
     if (workflow.enabled === enabled) return;
     if (enabled && !workflow.publishedVersionId) throw new WorkflowDefinitionError("not_published", "流程还没有发布，不能启用");
     await tx.workflow.update({ where: { id: workflowId }, data: { enabled } });
+    if (enabled) await rescheduleTriggers(tx, workflowId, new Date());
     await log(tx, actor, workflowId, enabled ? "enable" : "disable", workflow.name);
   });
 }

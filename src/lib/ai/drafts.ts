@@ -25,6 +25,7 @@ import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { appendMessage, requireMember } from "@/lib/im/service";
 import { conversationUserIds, toMessageDTO, userLiteSelect } from "@/lib/im/queries";
 import type { Card } from "@/lib/im/types";
+import { emitWorkflowEvent } from "@/lib/workflow/server/events";
 import { loadToolContext, ToolDenied, type AiToolContext } from "./tools/context";
 import { AI_DRAFT_KIND_LABELS, AI_DRAFT_STATUS_META, isDraftActionable, markdownPreview, type AiDraftKind, type AiDraftStatus } from "./shared";
 import {
@@ -558,6 +559,7 @@ const EXECUTORS: Record<AiDraftKind, (ctx: AiToolContext, draft: AiActionDraft) 
         sortOrder,
       },
     });
+    await emitWorkflowEvent(client, { type: "task.created", entityId: task.id, actorId: user.id });
     await audit(client, { entityType: "task", entityId: task.id, action: "created", detail: "通过 AI 草稿创建了任务", userId: user.id });
     return { title: task.title, href: getTaskHref(task) };
   },

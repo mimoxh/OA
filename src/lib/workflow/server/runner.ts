@@ -1,5 +1,5 @@
 /**
- * 执行器的抢占与轮询，在实时服务里启动（不依赖 next/*）。
+ * 执行器的抢占与轮询，在实时服务里启动（不依赖 next/*）。每次轮询先处理到期的计划与业务事件（triggers.ts），再取运行。
  *
  * 可以有多个执行器同时轮询，互斥与并发上限都由数据库保证：抢占在一个事务里先写租约（拿到写锁）再计数，
  * 超过上限就回滚。租约到期没续的运行由任意执行器接手，恢复规则见 engine.ts。
@@ -16,6 +16,7 @@ import { closeCancelledRun, executeRun, type EngineOptions, type RootClient, typ
 import { DEFAULT_HOOKS } from "./identity";
 import { NODE_ADAPTERS, workflowActionCatalog } from "./nodes";
 import { queueRunUpdated, runUpdatePublisher } from "./run-events";
+import { runTriggerTick } from "./triggers";
 
 export const LEASE_MS = 60_000;
 const HEARTBEAT_MS = 5_000;
@@ -113,6 +114,8 @@ export function startWorkflowRunner(opts: RunnerOptions & { client?: RootClient;
     if (polling || stopped) return;
     polling = true;
     try {
+      // 触发出错不影响已经排队的运行
+      await runTriggerTick(client, new Date(), options.hooks).catch((e) => console.error("[workflow] 处理触发失败", e instanceof Error ? e.message : e));
       for (const run of await startRuns(client, new Date(), options)) {
         run.then(
           (r) => log(`[workflow] 运行 ${r.runId}：${r.status}`),

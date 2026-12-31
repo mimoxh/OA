@@ -28,6 +28,7 @@ import { resolveOrcaScope } from "@/lib/orca/ownership";
 import { noteTaskBotRemoval, noteTaskBotTransition } from "@/lib/orca/task-takeover-scope";
 import { TASK_ASSIGNEE_AUDIT, loadHiddenOrcaVirtualUsers, taskAssigneeAuditDetail } from "@/lib/orca/bot-identity";
 import { loadHiddenOrcaUserProjections } from "@/lib/orca/introducer";
+import { emitWorkflowEvent } from "@/lib/workflow/server/events";
 
 export { nextTaskNo } from "@/lib/pms/task-no";
 
@@ -362,6 +363,7 @@ export async function createTask(client: DbClient, user: ServiceActor, projectId
       collaborators: collaboratorIds.length ? { create: collaboratorIds.map((userId) => ({ userId })) } : undefined,
     },
   });
+  await emitWorkflowEvent(client, { type: "task.created", entityId: t.id, actorId: user.id });
   await audit(client, { entityType: "task", entityId: t.id, action: "created", detail: `创建了任务${viaSuffix(opts)}`, userId: user.id });
   let assignmentVersion: string | null = null;
   if (t.assigneeId) {
@@ -487,6 +489,8 @@ export async function updateTask(client: DbClient, user: ServiceActor, taskId: s
   }
 
   const after = await client.task.update({ where: { id: taskId }, data: { ...patch, ...extra } });
+  await emitWorkflowEvent(client, { type: "task.status_changed", entityId: taskId, from: before.status, to: after.status, actorId: user.id });
+  await emitWorkflowEvent(client, { type: "task.assignee_changed", entityId: taskId, from: before.assigneeId, to: after.assigneeId, actorId: user.id });
 
   let collaboratorsChanged = false;
   if (collabWrite) {
@@ -839,16 +843,16 @@ async function moveTaskToProjectLocked(client: OrcaWriteTx, user: ServiceActor, 
     }
   }
 
-  const ids = [before.id, ...before.subtasks.map((s) => s.id)];
+  const nodes = [before, ...before.subtasks];
   // Minor 14：清理旧项目上的非活跃 TaskOrcaRun（含 MERGED/DRAFT/FAILED/CANCELED），彻底杜绝 projectId 漂移
   const staleRunIds = [before.orcaRun?.id, ...before.subtasks.map((s) => s.orcaRun?.id)].filter((x): x is string => !!x);
   if (staleRunIds.length > 0) {
     await orcaRunWrites(client).deleteMany({ where: { id: { in: staleRunIds } } });
   }
 
-  for (const id of ids) {
+  for (const { id, assigneeId } of nodes) {
     const no = await nextTaskNo(client, targetProjectId);
-    await client.task.update({
+    const moved = await client.task.update({
       where: { id },
       data: {
         projectId: targetProjectId,
@@ -858,6 +862,7 @@ async function moveTaskToProjectLocked(client: OrcaWriteTx, user: ServiceActor, 
         ...(clearAssigneeTaskIds.has(id) ? { assigneeId: null } : {}),
       },
     });
+    await emitWorkflowEvent(client, { type: "task.assignee_changed", entityId: id, from: assigneeId, to: moved.assigneeId, actorId: user.id });
   }
   const sourceName = before.project?.name ?? null;
   const detail = target

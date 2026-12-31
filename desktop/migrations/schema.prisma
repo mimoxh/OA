@@ -3232,6 +3232,7 @@ model Workflow {
   members            WorkflowMember[]
   versions           WorkflowVersion[]
   runs               WorkflowRun[]
+  triggers           WorkflowTrigger[]
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
 
@@ -3350,6 +3351,52 @@ model WorkflowNodeRun {
   @@index([status, resumeAt])
   @@index([waitKind, waitRefId])
   @@index([payloadExpiresAt])
+}
+
+// 定时与事件触发器。只有流程已启用、有已发布版本且插件启用时才触发
+model WorkflowTrigger {
+  id          String    @id @default(cuid())
+  workflowId  String
+  workflow    Workflow  @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  // SCHEDULE | EVENT
+  kind        String
+  // 定时：schedule（ONCE | DAILY | WEEKLY | INTERVAL）与时间、时区；事件：event（事件类型）
+  configJson  String    @default("{}")
+  enabled     Boolean   @default(true)
+  // 仅定时触发器：下一次计划时间，为空不再触发
+  nextRunAt   DateTime?
+  // 抢占与失败后暂缓重试
+  lockedUntil DateTime?
+  // fired | missed（停机错过，不补跑）| failed
+  lastStatus  String?
+  lastError   String?
+  createdById String
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([workflowId])
+  @@index([kind, enabled, nextRunAt])
+}
+
+// 业务事件 Outbox：与业务写入同一事务写入，由实时服务消费
+model WorkflowEvent {
+  id          String    @id @default(cuid())
+  // 如 task.status_changed
+  type        String
+  // 业务对象 id；内容由运行身份按自己的权限读取，不写进事件
+  entityId    String
+  // 变更字段的前后值，只含状态值或用户 id
+  changeJson  String    @default("{}")
+  actorId     String?
+  // 流程触发流程的层数，人为操作为 0
+  chainDepth  Int       @default(0)
+  // 由哪次 WorkflowRun 造成，人为操作为空
+  originRunId String?
+  processedAt DateTime?
+  attempts    Int       @default(0)
+  createdAt   DateTime  @default(now())
+
+  @@index([processedAt, createdAt])
 }
 
 // 管理员登记的外部 HTTP 接口，HTTP 节点只能选用这里的连接

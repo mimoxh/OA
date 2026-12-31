@@ -35,6 +35,7 @@ import { recalledAttachmentIds, resolveTaskUploadPath } from "@/lib/pms/task-att
 import { taskCode } from "@/lib/pms/task-project";
 import { audit, notify } from "@/lib/services/notify";
 import { getStorage } from "@/lib/storage";
+import { emitWorkflowEvent } from "@/lib/workflow/server/events";
 import {
   enqueueOrcaCommand,
   resolveCommandTarget,
@@ -1146,6 +1147,7 @@ export async function dispatchTaskToOrca(
         where: { id: task.id },
         data: { assigneeId: virtualUser.userId },
       });
+      await emitWorkflowEvent(tx, { type: "task.assignee_changed", entityId: task.id, from: freshTask.assigneeId, to: virtualUser.userId, actorId: user.id });
     }
 
     await tx.taskOrcaEvent.create({
@@ -1739,6 +1741,7 @@ export async function approvePlanAndDevelop(
       if (claimed.count !== 1) throw runRoundConflictError();
       if (freshTask.status === "TODO" && takeoverTaskStatusTarget(run.takeoverRole, "IN_PROGRESS")) {
         await tx.task.update({ where: { id: task.id }, data: { status: "IN_PROGRESS" } });
+        await emitWorkflowEvent(tx, { type: "task.status_changed", entityId: task.id, from: freshTask.status, to: "IN_PROGRESS", actorId: user.id });
       }
       await tx.taskOrcaEvent.create({
         data: {
@@ -2173,6 +2176,7 @@ export async function requestChangesOnPr(
 
     if ((fresh.task.status === "REVIEW" || fresh.task.status === "DONE") && takeoverTaskStatusTarget(run.takeoverRole, "IN_PROGRESS")) {
       await tx.task.update({ where: { id: task.id }, data: { status: "IN_PROGRESS", completedAt: null } });
+      await emitWorkflowEvent(tx, { type: "task.status_changed", entityId: task.id, from: fresh.task.status, to: "IN_PROGRESS", actorId: user.id });
     }
 
     await tx.taskOrcaEvent.create({
@@ -3624,6 +3628,7 @@ async function applyTaskCommandComplete(
     // 任务状态自动推进至 REVIEW（待验收）；协作人 Bot 不改任务状态
     if (task.status !== "REVIEW" && task.status !== "DONE" && takeoverTaskStatusTarget(run.takeoverRole, "REVIEW")) {
       await client.task.update({ where: { id: task.id }, data: { status: "REVIEW" } });
+      await emitWorkflowEvent(client, { type: "task.status_changed", entityId: task.id, from: task.status, to: "REVIEW", actorId: cmd.requestedById });
     }
 
     // 在任务评论区自动插入格式清晰的 PR 交付评论卡片
@@ -3732,8 +3737,10 @@ async function applyTaskCommandComplete(
     const mergedStatus = takeoverTaskStatusTarget(run.takeoverRole, "DONE");
     if (mergedStatus === "DONE") {
       await client.task.update({ where: { id: task.id }, data: { status: "DONE", completedAt: now } });
+      await emitWorkflowEvent(client, { type: "task.status_changed", entityId: task.id, from: task.status, to: "DONE", actorId: cmd.requestedById });
     } else if (mergedStatus === "REVIEW" && task.status !== "REVIEW" && task.status !== "DONE") {
       await client.task.update({ where: { id: task.id }, data: { status: "REVIEW", completedAt: null } });
+      await emitWorkflowEvent(client, { type: "task.status_changed", entityId: task.id, from: task.status, to: "REVIEW", actorId: cmd.requestedById });
     }
 
     const mergeMd = [

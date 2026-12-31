@@ -7,6 +7,7 @@
 import type { DbClient } from "@/lib/db";
 import { audit, notify } from "@/lib/services/notify";
 import { queueEvent } from "@/lib/realtime/buffer";
+import { emitWorkflowEvent } from "@/lib/workflow/server/events";
 import { orcaBotAudienceIds } from "./ownership";
 import { ORCA_PROJECT_BOTS_EVENT } from "./project-bot-members-shared";
 import { stopTaskBotRun } from "./task-loop";
@@ -39,6 +40,7 @@ export async function cascadeBotLeavesProject(
     const collaborating = vu ? await tx.taskCollaborator.findMany({ where: { userId: vu.userId, task: { projectId: input.projectId } }, select: { id: true, taskId: true } }) : [];
     for (const t of assigned) {
       await tx.task.update({ where: { id: t.id }, data: { assigneeId: null } });
+      await emitWorkflowEvent(tx, { type: "task.assignee_changed", entityId: t.id, from: vu!.userId, to: null, actorId: input.actorId });
       await audit(tx, { entityType: "task", entityId: t.id, action: "updated", detail: `负责人改回未分配：${reasonText}，AI 助手已退出项目`, userId: input.actorId });
     }
     for (const c of collaborating) {
