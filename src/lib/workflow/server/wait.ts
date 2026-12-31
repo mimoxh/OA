@@ -11,6 +11,8 @@ export const APPROVAL_TIMEOUT_WAIT = "approval_timeout";
 export const DRAFT_WAIT = "ai_draft";
 /** 等子流程结束的 waitKind，waitRefId 为子运行的 WorkflowRun.id */
 export const SUBFLOW_WAIT = "subflow";
+/** 等到某个时刻的 waitKind，waitRefId 为目标时刻（ISO 文本）。没有外部结果，到期由轮询唤醒 */
+export const DELAY_WAIT = "delay";
 /** 人工审批节点发起的审批单；bizId 为 WorkflowNodeRun.id */
 export const APPROVAL_BIZ_TYPE = "workflow_node";
 

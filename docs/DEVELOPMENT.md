@@ -144,6 +144,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 - HTTP 节点默认把非 2xx 当作失败。配置里有 `statusBranches` 时改为走分支（`core/exits.ts` 的 `matchStatusBranch`，精确状态码优先于 `4xx`、`5xx`，其余走 `else`），运行不算失败，也就没有失败通知；写请求的 502、504 仍是 `outcome_unknown`。`simulation` 只在试运行生效。两项都可省略，省略时定义哈希与旧版相同。
 - 草稿里的 Skill 节点可以用 `pin` 固定修订（`editor/skill-pin.ts`），没有时跟随最新；试运行与送审都按它。Skill 的「一键升级」（`connect/skills.ts` 的 `upgradeSkillInDrafts`）只把本人能编辑的草稿固定到最新修订，不改已发布版本，也不代为送审。
 - 人工审批的超时从发起时算起，到期经 `withdrawApproval` 撤回审批单，同一事务里把节点的 `waitKind` 改为 `approval_timeout`，恢复时据此区分到期与本人撤回。走哪个出口统一由 `core/exits.ts` 判断。
+- 等待节点（`server/nodes/delay.ts`）的目标时刻开始时算定，存在 `waitRefId`，恢复时以它为准，不重新计时；最长 30 天，已过去的时刻按失败处理。时刻按 `Asia/Shanghai` 理解。
 - 每次触发都在同一事务写一行 `WorkflowTriggerHistory`（`src/lib/workflow/server/triggers.ts`），保留 90 天，条件不成立的 7 天。运行身份看不到的任务不写，历史里也不记对象 id：能看流程的人不一定能看任务。
 - 不可信的代码与 SQL 只能经 `sandbox/child.ts` 的 `runInChild` 在子进程里执行（入口在 `server/workers`）：环境变量清空，每个进程最多同时两个，超时、超内存或输出超限就强制结束。`workflow-sql` 不判断地址与文件路径能否访问，由调用方先查。新增入口时改 `scripts/sandbox-bundle.mjs`，两个打包脚本共用它；开发时由 Node 直接运行 `.ts`，需要 Node 22.6 以上。
 - JS 节点（`server/nodes/js.ts`）在 `workflow-js` 子进程里执行 `main(input)`，脚本时间从加载脚本起算，不含启动与排队。NaN、循环引用、函数这类 JSON 会悄悄改写的返回值直接报错。
