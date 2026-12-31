@@ -46,7 +46,7 @@ export type WorkflowSkillView = {
   revision: number;
   /** 内容无法识别时为 null */
   content: SkillContent | null;
-  /** 草稿或任一版本用到它的流程数；大于 0 时不能删除 */
+  /** 草稿、待审或生效版本、未结束的运行用到它的流程数；大于 0 时不能删除 */
   usedBy: number;
   /** 当前生效版本还锁定在旧修订的流程数 */
   outdated: number;
@@ -60,7 +60,8 @@ export type SkillUsage = {
 };
 
 export type SkillRevisionItem = { revision: number; createdAt: Date; createdBy: string | null; content: SkillContent | null };
-export type SkillHistory = { latest: number; revisions: SkillRevisionItem[]; usage: SkillUsage[] };
+/** hiddenUsage：使用它、但查看人无权查看的流程数 */
+export type SkillHistory = { latest: number; revisions: SkillRevisionItem[]; usage: SkillUsage[]; hiddenUsage: number };
 
 /** 表单的可选项，只含已启用的 */
 export type SkillOptions = {

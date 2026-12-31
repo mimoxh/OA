@@ -398,11 +398,11 @@ describe("有副作用的操作逐项列明", () => {
 
   it("审批单里写明每一项、运行身份与无人值守规则，标题带数量", async () => {
     const put = http("h", "PUT", "/orders");
-    const nodes = [start([{ key: "people", type: { type: "array", items: str } }]), { ...put, config: { ...put.config, connectionId: "c1" } }, action("o", "im_create_group", [{ key: "name", value: '"群"' }, { key: "members", value: "nodes.start.people" }]), end()];
+    const nodes = [start([{ key: "people", type: { type: "array", items: str } }]), { ...put, config: { ...put.config, connectionId: "c1", headers: [] } }, action("o", "im_create_group", [{ key: "name", value: '"群"' }, { key: "members", value: "nodes.start.people" }]), end()];
     await db.workflow.update({ where: { id: WF }, data: { draftJson: JSON.stringify(def(nodes, ["start>h", "h>o", "o>end"])) } });
     const preview = () => previewWorkflowPublish(db, "editor", WF, { baseRevision: 1 }, { stage: "B" });
     assert.equal(await code(preview), "invalid_definition", "HTTP 连接没有登记");
-    await db.workflowConnection.create({ data: { id: "c1", name: "订单系统", baseUrl: "https://api.test/v1", enabled: false, createdById: "owner" } });
+    await db.workflowConnection.create({ data: { id: "c1", name: "订单系统", baseUrl: "https://api.test/v1", allowedMethodsJson: '["PUT"]', allowedPathPrefixesJson: '["/orders"]', enabled: false, createdById: "owner" } });
     assert.equal(await code(preview), "invalid_definition", "HTTP 连接已停用");
     await db.workflowConnection.update({ where: { id: "c1" }, data: { enabled: true } });
     const p = await preview();

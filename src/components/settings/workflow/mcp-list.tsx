@@ -13,6 +13,7 @@ import { CONNECTION_AUTH_LABELS } from "@/lib/workflow/connect/connections-share
 import { MCP_SERVER_STATUS, type WorkflowMcpServerView } from "@/lib/workflow/connect/mcp-shared";
 import { EditMcpServerButton } from "./mcp-form";
 import { McpToolsButton, TestMcpServerButton } from "./mcp-tools";
+import { DELETE_BLOCKED, ReferencesButton, UsedBy, isReferenced } from "./references";
 
 function RowActions({ server: s }: { server: WorkflowMcpServerView }) {
   const { run, pending } = useAction();
@@ -21,6 +22,7 @@ function RowActions({ server: s }: { server: WorkflowMcpServerView }) {
     <div className="flex flex-wrap items-center justify-end gap-0.5">
       <TestMcpServerButton server={s} />
       <McpToolsButton server={s} />
+      {isReferenced(s.usedBy) && <ReferencesButton kind="mcp_server" id={s.id} name={s.name} />}
       <EditMcpServerButton server={s} />
       {s.enabled ? (
         <ConfirmButton variant="ghost" size="xs" danger title={`停用「${s.name}」？`} description="停用后，使用它的流程步骤会失败，可以随时重新启用。" confirmText="停用" onConfirm={() => setEnabled(false)}>
@@ -33,18 +35,17 @@ function RowActions({ server: s }: { server: WorkflowMcpServerView }) {
           启用
         </Button>
       )}
-      <ConfirmButton
-        variant="ghost"
-        size="xs"
-        danger
-        title={`删除「${s.name}」？`}
-        description="凭据与工具设置会一并删除，无法恢复。使用它的流程步骤会失败。"
-        confirmText="删除"
-        onConfirm={() => run(() => deleteWorkflowMcpServerAction(s.id), { success: "MCP Server 已删除" })}
-      >
-        <Trash2 className="size-3.5" />
-        删除
-      </ConfirmButton>
+      {isReferenced(s.usedBy) ? (
+        <Button variant="ghost" size="xs" disabled title={DELETE_BLOCKED}>
+          <Trash2 className="size-3.5" />
+          删除
+        </Button>
+      ) : (
+        <ConfirmButton variant="ghost" size="xs" danger title={`删除「${s.name}」？`} description="凭据与工具设置会一并删除，无法恢复。" confirmText="删除" onConfirm={() => run(() => deleteWorkflowMcpServerAction(s.id), { success: "MCP Server 已删除" })}>
+          <Trash2 className="size-3.5" />
+          删除
+        </ConfirmButton>
+      )}
     </div>
   );
 }
@@ -86,6 +87,9 @@ export function McpServerList({ servers }: { servers: WorkflowMcpServerView[] })
                   <span className="font-mono">{toolCount(s)}</span>
                 </MobileField>
                 <MobileField label="内网">{s.allowPrivateNetwork ? "允许" : "拦截"}</MobileField>
+                <MobileField label="使用的流程">
+                  <UsedBy usedBy={s.usedBy} />
+                </MobileField>
               </>
             }
           >
@@ -105,6 +109,7 @@ export function McpServerList({ servers }: { servers: WorkflowMcpServerView[] })
             <TH>协议版本</TH>
             <TH>已启用工具</TH>
             <TH>内网</TH>
+            <TH>使用的流程</TH>
             <TH className="text-right">操作</TH>
           </TR>
         </THead>
@@ -129,7 +134,10 @@ export function McpServerList({ servers }: { servers: WorkflowMcpServerView[] })
               <TD className="whitespace-nowrap font-mono text-[12.5px]">{s.protocolVersion ?? "—"}</TD>
               <TD className="whitespace-nowrap font-mono text-[12.5px]">{toolCount(s)}</TD>
               <TD className="whitespace-nowrap">{s.allowPrivateNetwork ? "允许" : "拦截"}</TD>
-              <TD className="min-w-52">
+              <TD className="whitespace-nowrap">
+                <UsedBy usedBy={s.usedBy} />
+              </TD>
+              <TD className="min-w-60">
                 <RowActions server={s} />
               </TD>
             </TR>

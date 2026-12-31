@@ -13,9 +13,9 @@ import { parseTemplate, renderTemplate, type ExpressionContext } from "../../cor
 import { MAX_NODE_PAYLOAD_BYTES } from "../../core/limits";
 import { utf8Bytes } from "../../core/schema";
 import type { WorkflowNode } from "../../core/types";
-import { WorkflowConnectionError, resolveConnectionRequest } from "../../connect/connections";
+import { PATH_VARIABLE, WorkflowConnectionError, assertConnectionScope, resolveConnectionRequest } from "../../connect/connections";
 import { WorkflowOutboundError, isControlledHeader, workflowOutboundRequest, type OutboundRequest, type OutboundResponse } from "../../connect/outbound";
-import type { NodeAdapters, NodeExecution } from "../engine";
+import type { NodeAdapters, NodeExecution, NodeProblem } from "../engine";
 import { NodeError, done } from "./value";
 
 type HttpNode = Extract<WorkflowNode, { type: "http" }>;
@@ -32,22 +32,41 @@ const UNKNOWN_STATUS: ReadonlySet<number> = new Set([502, 504]);
 const CREDENTIAL_HEADER = /^(authorization|cookie)$|api-?key|secret|password|(access|auth)-?token/i;
 const MAX_JSON_DEPTH = 64;
 
+/** 不查数据库就能发现的问题 */
+export function httpConfigProblem({ config }: HttpNode): NodeProblem | null {
+  if (!config.connectionId) return { field: "config.connectionId", message: "请选择 HTTP 连接" };
+  if (config.method === "GET" && config.body.trim()) return { field: "config.body", message: "GET 请求不能带请求体" };
+  const seen = new Set<string>();
+  for (const [i, { key }] of config.headers.entries()) {
+    const at = (message: string): NodeProblem => ({ field: `config.headers.${i}.key`, message });
+    const name = key.toLowerCase();
+    if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(key)) return at(`请求头名称「${key}」不正确`);
+    if (isControlledHeader(name) || name === IDEMPOTENCY_HEADER) return at(`请求头 ${key} 由系统设置，不能填写`);
+    if (CREDENTIAL_HEADER.test(name)) return at(`请求头 ${key} 用于传递凭据，请由管理员配置在 HTTP 连接里`);
+    if (seen.has(name)) return at(`请求头 ${key} 重复`);
+    seen.add(name);
+  }
+  return null;
+}
+
+/** 连接此刻的方法与路径范围是否放行这个节点。路径里的变量运行时才有值，只拒绝写死的部分就能判断的 */
+export function httpScopeProblem({ config }: HttpNode, connection: Parameters<typeof assertConnectionScope>[0]): NodeProblem | null {
+  const path = parseTemplate(config.url)
+    .map((part) => (part.type === "text" ? part.text : PATH_VARIABLE))
+    .join("")
+    .trim();
+  try {
+    assertConnectionScope(connection, { method: config.method, path }, true);
+    return null;
+  } catch (e) {
+    if (!(e instanceof WorkflowConnectionError)) throw e;
+    return { field: e.code === "method_not_allowed" ? "config.method" : "config.url", message: e.message };
+  }
+}
+
 export const httpNode: NodeAdapters["http"] = {
   effect: (node) => (node.config.method === "GET" ? "read" : "write"),
-  validate({ config }) {
-    if (!config.connectionId) return "请选择 HTTP 连接";
-    if (config.method === "GET" && config.body.trim()) return "GET 请求不能带请求体";
-    const seen = new Set<string>();
-    for (const { key } of config.headers) {
-      const name = key.toLowerCase();
-      if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(key)) return `请求头名称「${key}」不正确`;
-      if (isControlledHeader(name) || name === IDEMPOTENCY_HEADER) return `请求头 ${key} 由系统设置，不能填写`;
-      if (CREDENTIAL_HEADER.test(name)) return `请求头 ${key} 用于传递凭据，请由管理员配置在 HTTP 连接里`;
-      if (seen.has(name)) return `请求头 ${key} 重复`;
-      seen.add(name);
-    }
-    return null;
-  },
+  validate: (node) => httpConfigProblem(node)?.message ?? null,
   resolveInput: ({ config }, scope): Input => ({
     connectionId: config.connectionId!,
     method: config.method,

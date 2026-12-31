@@ -11,9 +11,11 @@ import { createWorkflowMcpServer, deleteWorkflowMcpServer, setWorkflowMcpServerE
 import type { McpEffect, WorkflowMcpServerInput } from "@/lib/workflow/connect/mcp-shared";
 import { createWorkflowSkill, deleteWorkflowSkill, getWorkflowSkillHistory, setWorkflowSkillEnabled, updateWorkflowSkill } from "@/lib/workflow/connect/skills";
 import type { WorkflowSkillInput } from "@/lib/workflow/connect/skills-shared";
+import { findReferences } from "@/lib/workflow/server/references";
 
 /** 表单内容由 connections.ts、mcp-servers.ts 与 skills.ts 校验，那里也会按数据库现值再查一次 workflow:manage */
 const id = z.string().min(1).max(100);
+const referenceKind = z.enum(["connection", "mcp_server"]);
 const revalidate = () => revalidatePath("/settings/workflow");
 
 export async function createWorkflowConnectionAction(input: WorkflowConnectionInput) {
@@ -42,6 +44,11 @@ export async function deleteWorkflowConnectionAction(connectionId: string) {
     await deleteWorkflowConnection(db, user.id, parseInput(id, connectionId));
     revalidate();
   });
+}
+
+/** 谁在使用这个连接或 MCP Server；看不到的流程只给数量 */
+export async function getWorkflowReferencesAction(kind: z.infer<typeof referenceKind>, targetId: string) {
+  return runAction("workflow:manage", (user) => findReferences(db, user.id, parseInput(referenceKind, kind), parseInput(id, targetId)));
 }
 
 export async function createWorkflowMcpServerAction(input: WorkflowMcpServerInput) {

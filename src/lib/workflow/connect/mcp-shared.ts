@@ -1,6 +1,7 @@
 // MCP Server 的表单与展示类型，页面与服务端共用（只能放客户端可引用的内容）
 import type { StatusMeta } from "@/lib/labels";
 import type { ConnectionAuthKind } from "./connections-shared";
+import type { ReferenceCounts } from "./references-shared";
 
 export type McpTransportKind = "http" | "sse";
 export const MCP_TRANSPORT_LABELS: Record<McpTransportKind, string> = { http: "Streamable HTTP", sse: "SSE（旧版）" };
@@ -52,6 +53,7 @@ export type WorkflowMcpServerView = Omit<WorkflowMcpServerInput, "secret"> & {
   protocolVersion: string | null;
   lastError: string | null;
   tools: WorkflowMcpToolView[];
+  usedBy: ReferenceCounts;
 };
 
 export type McpTestResult =

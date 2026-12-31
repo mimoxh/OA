@@ -36,8 +36,8 @@ import {
 } from "../publish-shared";
 import { assertWorkflowAccess, canOnWorkflow } from "./access";
 import { WorkflowDefinitionError, openForChange } from "./definitions";
-import type { RootClient } from "./engine";
-import { listWorkflowAgents, workflowActionCatalog } from "./nodes";
+import type { NodeProblem, RootClient } from "./engine";
+import { httpScopeProblem, listWorkflowAgents, mcpArgsProblem, nodeProblem, workflowActionCatalog } from "./nodes";
 import { findApprovalFlow } from "./nodes/approval";
 import { findCardAgent } from "./nodes/oa-write";
 import { auditVersion, definitionHash } from "./publish-approval";
@@ -114,8 +114,8 @@ export function summarizeVersionSideEffects(definition: WorkflowDefinition, depe
 // ───────────── 准备版本 ─────────────
 
 /**
- * 固定版本引用的能力。助手按提交人（即运行身份）此刻能否使用检查；HTTP 连接须已登记且启用；
- * MCP 工具固定此刻登记的定义；回滚时定义与来源版本不一致就拒绝，来源版本的参数是按旧定义写的。
+ * 逐个检查节点配置，并固定版本引用的能力。助手按提交人（即运行身份）此刻能否使用检查；HTTP 连接须已登记且启用，
+ * 方法与路径在放行范围内；MCP 工具固定此刻登记的定义，参数名要对得上；回滚时定义与来源版本不一致就拒绝，来源版本的参数是按旧定义写的。
  * 审批流程只查此刻能否发起，运行时按当时的流程；OA 写动作须有能发回执与待拍板卡的助手。
  * Skill 固定此刻最新的修订，回滚时沿用来源版本的修订；它封装的助手、连接与工具按同样的规则一并固定。
  */
@@ -127,6 +127,9 @@ async function resolveDependencies(client: DbClient, userId: string, definition:
   const skills = new Map<string, SkillContent>();
   /** 固定一个节点引用的能力，返回不能使用的原因 */
   const resolve = async (node: WorkflowNode): Promise<{ field: string; problem: string } | null> => {
+    const misconfigured = (p: NodeProblem) => ({ field: p.field, problem: `的配置不正确：${p.message}` });
+    const own = nodeProblem(node);
+    if (own) return misconfigured(own);
     switch (node.type) {
       case "ai": {
         const agent = (await (agents ??= listWorkflowAgents(client, userId))).find((a) => a.id === node.config.agentId);
@@ -136,9 +139,12 @@ async function resolveDependencies(client: DbClient, userId: string, definition:
         return null;
       }
       case "http": {
-        const connection = await client.workflowConnection.findFirst({ where: { id: node.config.connectionId ?? "", enabled: true }, select: { id: true, name: true, baseUrl: true } });
+        const connection = await client.workflowConnection.findFirst({ where: { id: node.config.connectionId ?? "", enabled: true } });
         if (!connection) return { field: "config.connectionId", problem: "使用的 HTTP 连接不存在或已停用" };
-        found.set(`http:${connection.id}`, { kind: "http", ...connection });
+        const outside = httpScopeProblem(node, connection);
+        if (outside) return misconfigured(outside);
+        const { id, name, baseUrl } = connection;
+        found.set(`http:${id}`, { kind: "http", id, name, baseUrl });
         return null;
       }
       case "mcp": {
@@ -146,6 +152,8 @@ async function resolveDependencies(client: DbClient, userId: string, definition:
         const from = pinned.find((d) => d.kind === "mcp" && d.serverId === serverId && d.toolName === toolName);
         const usable = await usableMcpTool(client, serverId, toolName, from?.kind === "mcp" ? from : undefined);
         if ("problem" in usable) return { field: "config.toolName", problem: `不能使用：${usable.problem}` };
+        const mismatch = mcpArgsProblem(node, usable.tool);
+        if (mismatch) return misconfigured({ ...mismatch, message: `MCP 工具「${toolName}」${mismatch.message}` });
         found.set(`mcp:${serverId}:${toolName}`, usable.dependency);
         return null;
       }

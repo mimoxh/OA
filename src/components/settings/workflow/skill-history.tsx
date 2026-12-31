@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogTrigger, DrawerContent } from "@/components/ui/dialog";
 import { aiActionMeta } from "@/lib/ai/actions/catalog";
 import { formatDateTime } from "@/lib/format";
+import { HiddenWorkflows } from "./references";
 import type { SkillContent, SkillOptions, SkillUsage, WorkflowSkillView } from "@/lib/workflow/connect/skills-shared";
 
 type Loaded = Awaited<ReturnType<typeof getWorkflowSkillHistoryAction>>;
@@ -30,13 +31,13 @@ function linesOf(c: SkillContent, options: SkillOptions): string[] {
   }
 }
 
-function Usage({ usage, latest }: { usage: SkillUsage[]; latest: number }) {
+function Usage({ usage, hidden, latest }: { usage: SkillUsage[]; hidden: number; latest: number }) {
   return (
     <section>
       <h3 className="text-[13px] font-medium text-ink-2">
-        使用它的流程 <span className="font-mono">{usage.length}</span>
+        使用它的流程 <span className="font-mono">{usage.length + hidden}</span>
       </h3>
-      {usage.length ? (
+      {usage.length + hidden ? (
         <ul className="mt-1 divide-y divide-line">
           {usage.map((u) => (
             <li key={u.workflowId} className="flex items-baseline justify-between gap-3 py-2 text-[13.5px]">
@@ -58,6 +59,7 @@ function Usage({ usage, latest }: { usage: SkillUsage[]; latest: number }) {
               </span>
             </li>
           ))}
+          {hidden > 0 && <HiddenWorkflows count={hidden} />}
         </ul>
       ) : (
         <p className="mt-1 text-[13px] text-ink-3">还没有流程使用</p>
@@ -89,10 +91,10 @@ function Revisions({ skillId, options }: { skillId: string; options: SkillOption
         </Button>
       </div>
     );
-  const { latest, revisions, usage } = loaded.data;
+  const { latest, revisions, usage, hiddenUsage } = loaded.data;
   return (
     <div className="space-y-5">
-      <Usage usage={usage} latest={latest} />
+      <Usage usage={usage} hidden={hiddenUsage} latest={latest} />
       <section>
         <h3 className="text-[13px] font-medium text-ink-2">修订</h3>
         <ul className="mt-1 divide-y divide-line" data-workflow-skill-revisions>

@@ -11,12 +11,14 @@ import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/table";
 import { useAction } from "@/components/ui/use-action";
 import { CONNECTION_AUTH_LABELS, CONNECTION_STATUS, type WorkflowConnectionView } from "@/lib/workflow/connect/connections-shared";
 import { EditConnectionButton } from "./connection-form";
+import { DELETE_BLOCKED, ReferencesButton, UsedBy, isReferenced } from "./references";
 
 function RowActions({ connection: c }: { connection: WorkflowConnectionView }) {
   const { run, pending } = useAction();
   const setEnabled = (enabled: boolean) => run(() => setWorkflowConnectionEnabledAction(c.id, enabled), { success: enabled ? "连接已启用" : "连接已停用" });
   return (
-    <div className="flex items-center gap-0.5">
+    <div className="flex flex-wrap items-center justify-end gap-0.5 md:flex-nowrap">
+      {isReferenced(c.usedBy) && <ReferencesButton kind="connection" id={c.id} name={c.name} />}
       <EditConnectionButton connection={c} />
       {c.enabled ? (
         <ConfirmButton variant="ghost" size="xs" danger title={`停用「${c.name}」？`} description="停用后，使用它的流程步骤会失败，可以随时重新启用。" confirmText="停用" onConfirm={() => setEnabled(false)}>
@@ -29,18 +31,17 @@ function RowActions({ connection: c }: { connection: WorkflowConnectionView }) {
           启用
         </Button>
       )}
-      <ConfirmButton
-        variant="ghost"
-        size="xs"
-        danger
-        title={`删除「${c.name}」？`}
-        description="凭据会一并删除，无法恢复。使用它的流程步骤会失败。"
-        confirmText="删除"
-        onConfirm={() => run(() => deleteWorkflowConnectionAction(c.id), { success: "连接已删除" })}
-      >
-        <Trash2 className="size-3.5" />
-        删除
-      </ConfirmButton>
+      {isReferenced(c.usedBy) ? (
+        <Button variant="ghost" size="xs" disabled title={DELETE_BLOCKED}>
+          <Trash2 className="size-3.5" />
+          删除
+        </Button>
+      ) : (
+        <ConfirmButton variant="ghost" size="xs" danger title={`删除「${c.name}」？`} description="凭据会一并删除，无法恢复。" confirmText="删除" onConfirm={() => run(() => deleteWorkflowConnectionAction(c.id), { success: "连接已删除" })}>
+          <Trash2 className="size-3.5" />
+          删除
+        </ConfirmButton>
+      )}
     </div>
   );
 }
@@ -85,6 +86,9 @@ export function ConnectionList({ connections }: { connections: WorkflowConnectio
                   <Auth connection={c} />
                 </MobileField>
                 <MobileField label="内网">{c.allowPrivateNetwork ? "允许" : "拦截"}</MobileField>
+                <MobileField label="使用的流程">
+                  <UsedBy usedBy={c.usedBy} />
+                </MobileField>
               </>
             }
           >
@@ -105,6 +109,7 @@ export function ConnectionList({ connections }: { connections: WorkflowConnectio
             <TH>认证</TH>
             <TH>允许的方法与路径</TH>
             <TH>内网</TH>
+            <TH>使用的流程</TH>
             <TH className="text-right">操作</TH>
           </TR>
         </THead>
@@ -129,6 +134,9 @@ export function ConnectionList({ connections }: { connections: WorkflowConnectio
                 <Scope connection={c} />
               </TD>
               <TD className="whitespace-nowrap">{c.allowPrivateNetwork ? "允许" : "拦截"}</TD>
+              <TD className="whitespace-nowrap">
+                <UsedBy usedBy={c.usedBy} />
+              </TD>
               <TD>
                 <div className="flex justify-end">
                   <RowActions connection={c} />

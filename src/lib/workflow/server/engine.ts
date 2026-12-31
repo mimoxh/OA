@@ -53,6 +53,9 @@ export type NodeExecution<N extends WorkflowNode = WorkflowNode> = {
   countAiCall: () => Promise<void>;
 };
 
+/** 节点配置的问题。field 是出错的字段，如 config.url */
+export type NodeProblem = { field: string; message: string };
+
 /** 节点适配器。循环由执行器处理，没有适配器 */
 export type NodeAdapter<N extends WorkflowNode = WorkflowNode> = {
   effect(node: N): NodeEffect;

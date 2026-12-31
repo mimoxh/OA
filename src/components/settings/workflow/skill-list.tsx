@@ -35,7 +35,7 @@ function RowActions({ skill: s, options }: Props) {
         </Button>
       )}
       {s.usedBy > 0 ? (
-        <Button variant="ghost" size="xs" disabled title="有流程的草稿或版本在使用，只能停用">
+        <Button variant="ghost" size="xs" disabled title="有流程在使用，只能停用">
           <Trash2 className="size-3.5" />
           删除
         </Button>
