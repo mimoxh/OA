@@ -207,7 +207,7 @@ describe("多智能体与巡检、概览", () => {
       assert.ok(t.prompt.length > 20 && t.name && t.emoji);
       assert.ok(normalizeSchedule({ scheduleKind: t.scheduleKind, runAt: null, delayMinutes: null, timeOfDay: t.timeOfDay, weekdays: t.weekdays, intervalMinutes: null, timezone: "Asia/Shanghai" }, new Date()).nextRunAt);
     }
-    assert.deepEqual(STUDIO_MODULES.map((m) => m.key), ["docs", "pms", "crm", "oa", "im"]);
+    assert.deepEqual(STUDIO_MODULES.map((m) => m.key), ["docs", "pms", "crm", "oa", "im", "workflow"]);
     assert.equal(moduleOfDomain(domainOfAction("calendar_update_event")), "oa");
     assert.equal(moduleOfDomain(domainOfAction("inbox_triage_notifications")), "im");
     assert.equal(moduleOfDomain(domainOfAction("create_doc")), "docs", "旧版草稿 kind");

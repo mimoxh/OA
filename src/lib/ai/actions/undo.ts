@@ -18,6 +18,7 @@ import type { db as Db } from "@/lib/db";
 import { actorOf, ToolDenied } from "./domains/common";
 import { rowMatches } from "./domains/database";
 import { taskMatches } from "./domains/pms";
+import { restoreWorkflowDraft } from "./domains/workflow";
 import type { ActionContext, UndoSpec } from "./types";
 
 export function isExternalUndo(spec: UndoSpec): boolean {
@@ -94,6 +95,9 @@ export async function applyUndo(ctx: ActionContext, spec: UndoSpec): Promise<str
       await queueTaskChanged(client, [spec.taskId]);
       return `已移除本次添加的 ${left.length} 个附件`;
     }
+    case "workflow_draft":
+      await restoreWorkflowDraft(ctx, spec.workflowId, spec.restore);
+      return "流程草稿已恢复为修改前的内容";
     case "timelog_delete": {
       if (!(await client.timeLog.findUnique({ where: { id: spec.timeLogId }, select: { id: true } }))) throw new ToolDenied("工时记录已被删除");
       await pms.deleteTimeLog(client, actorOf(ctx), spec.timeLogId);

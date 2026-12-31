@@ -17,7 +17,7 @@ import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { audit } from "@/lib/services/notify";
 import { isUnattendedContext, loadToolContext, ToolDenied } from "../tools/context";
 import { undoDeadline } from "./card";
-import { AI_ACTION_DOMAINS, AI_PLAN_ACTION, aiActionMeta, type AiActionName } from "./catalog";
+import { AI_ACTION_DOMAINS, AI_PLAN_STEP_ACTIONS, aiActionMeta, type AiActionName } from "./catalog";
 import { publishAiChanged, publishAiPending } from "./changed";
 import { isBusinessError } from "./domains/common";
 import { checkStepRefs, describeStepRefs, PLAN_STATUS_META, planArgLabel, planArgValue, resolveStepRefs, StepRefError, type PlanStatus, type PlanStepStatus } from "./plan-shared";
@@ -115,7 +115,7 @@ export async function proposeActionPlan(ctx: ActionContext, input: PlanInput): P
   for (const [i, s] of input.steps.entries()) {
     const at = where(i, s.action);
     const def = actionDef(s.action);
-    if (!def || def.access !== "write" || s.action === AI_PLAN_ACTION) throw new ToolDenied(`${at}：计划只能编排写操作`);
+    if (!def || def.access !== "write" || !AI_PLAN_STEP_ACTIONS.includes(def.name)) throw new ToolDenied(`${at}：计划只能编排写操作，且不能操作工作流`);
     if (ctx.enabledTools && !enabledFor(s.action, ctx.enabledTools)) throw new ToolDenied(`${at}：该助手没有启用这个动作`);
     let args = s.args ?? {};
     let deps: number[] = [];
@@ -337,7 +337,7 @@ type StepRun = { draft: AiActionDraft; result: ActionResult; risk: WriteRisk; pr
 /** 执行单个步骤：解析引用 → 以批准人当前身份 guard + prepare（重新判级）→ 事务内执行、落执行记录与审计 */
 async function executeStep(client: typeof Db, ctx: ActionContext, plan: AiActionPlan, s: PlanStep, outputs: Map<number, Record<string, string | null>>, opts: PlanRunOptions): Promise<StepRun> {
   const def = actionDef(s.action);
-  if (!def || def.access !== "write") throw new PlanError("该动作已不可用");
+  if (!def || def.access !== "write" || !AI_PLAN_STEP_ACTIONS.includes(def.name)) throw new PlanError("该动作已不可用");
   let args: Record<string, unknown>;
   try {
     args = resolveStepRefs(s.args, (ref) => {

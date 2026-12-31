@@ -6,7 +6,7 @@
  * - 一次节点执行（nodeRunId）最多产生一条草稿：重复调用拿到原来的结果，人工确认重试时是新的节点执行。
  */
 import type { AiActionDraft } from "@/generated/prisma/client";
-import { isAiActionName } from "@/lib/ai/actions/catalog";
+import { isAiActionName, isWorkflowToolAction } from "@/lib/ai/actions/catalog";
 import { runActionCall } from "@/lib/ai/actions/gateway";
 import { actionDef, parseActionInput } from "@/lib/ai/actions/registry";
 import type { ActionResult } from "@/lib/ai/actions/types";
@@ -27,7 +27,7 @@ const DRAFT_STUCK_MS = 10 * 60_000;
 
 function writeAction(x: ActionExecution) {
   const { actionKey: name } = x.node.config;
-  const def = isAiActionName(name) ? actionDef(name) : undefined;
+  const def = isAiActionName(name) && !isWorkflowToolAction(name) ? actionDef(name) : undefined;
   if (!def) throw new NodeError("node_not_available", `动作「${name}」不存在或不可用`);
   return def;
 }

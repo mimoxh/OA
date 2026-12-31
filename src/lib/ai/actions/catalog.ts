@@ -12,6 +12,7 @@ export const AI_ACTION_DOMAINS = [
   { key: "pms", label: "项目与任务", emoji: "📁" },
   { key: "crm", label: "CRM 客户", emoji: "👥" },
   { key: "org", label: "通讯录与收件箱", emoji: "🏢" },
+  { key: "workflow", label: "工作流", emoji: "🔀" },
   { key: "plan", label: "多步复合计划", emoji: "🧭" },
 ] as const;
 
@@ -33,7 +34,7 @@ export type AiActionMeta = {
   riskRange?: readonly Exclude<AiRiskLevel, "L0">[];
   /**
    * 判为 L1 时，定时 / 事件触发的工作流可以不经确认自动执行（会通知他人的也算；判为 L2 / L3 的调用不受影响）。
-   * execute 必须返回 undo，并在 tests/workflow/gateway-unattended.test.ts 补用例。定时巡检不看这个标记
+   * execute 必须返回 undo，并在 tests/workflow/gateway-unattended.test.ts 补用例。定时巡检不看这个标记。工作流域的动作不能标
    */
   unattendedL1?: boolean;
   description: string;
@@ -285,6 +286,17 @@ export const AI_ACTION_DEFS = [
     description: "查询我的收件箱通知，按单条或条件标记已读",
     legacyAliases: [],
   },
+  // ── 工作流（不能进动作节点、复合计划与无人值守自动执行，见 WORKFLOW_TOOL_ACTIONS） ──
+  { name: "workflow_list", domain: "workflow", label: "列出工作流", emoji: "🔀", access: "read", risk: "L0", description: "列出或搜索我能看到的流程：状态、所有者、版本与最近一次运行", legacyAliases: [] },
+  { name: "workflow_get_summary", domain: "workflow", label: "查看流程概况", emoji: "🗺️", access: "read", risk: "L0", description: "流程的版本、草稿修订号、节点清单与连线；不含提示词、代码等配置内容", legacyAliases: [] },
+  { name: "workflow_get_node", domain: "workflow", label: "读取流程节点", emoji: "🔎", access: "read", risk: "L0", description: "草稿里一个节点的完整配置与两侧连线，凭据会遮住", legacyAliases: [] },
+  { name: "workflow_validate_draft", domain: "workflow", label: "校验流程草稿", emoji: "✅", access: "read", risk: "L0", description: "检查草稿离可以送审还差什么，逐条定位到节点与字段", legacyAliases: [] },
+  { name: "workflow_list_runs", domain: "workflow", label: "列出流程运行", emoji: "📜", access: "read", risk: "L0", description: "流程的运行记录：状态、触发方式、发起人与时间", legacyAliases: [] },
+  { name: "workflow_get_run", domain: "workflow", label: "查看流程运行", emoji: "🧾", access: "read", risk: "L0", description: "一次运行的状态与各节点结果；节点输入输出只有发起人与运行身份本人能看", legacyAliases: [] },
+  { name: "workflow_create_draft", domain: "workflow", label: "新建流程草稿", emoji: "🆕", access: "write", risk: "L2", description: "新建一个只有开始与结束节点的流程草稿，之后用 workflow_patch_draft 修改", legacyAliases: [] },
+  { name: "workflow_patch_draft", domain: "workflow", label: "修改流程草稿", emoji: "🛠️", access: "write", risk: "dynamic", riskHint: "本人独占的草稿 L1 直接执行，10 分钟内可撤销；有其他成员的 L2 确认后执行", riskRange: ["L1", "L2"], description: "按一组增删改操作修改流程草稿，全部成立才写入；不影响已发布的版本", legacyAliases: [] },
+  { name: "workflow_submit_version", domain: "workflow", label: "提交流程发布", emoji: "🚀", access: "write", risk: "L3", description: "把当前草稿提交发布审批，审批通过后生效（之后会以提交人的身份自动运行，永久强确认）", legacyAliases: [] },
+  { name: "workflow_start_run", domain: "workflow", label: "正式运行流程", emoji: "▶️", access: "write", risk: "L3", description: "以本人身份手动运行已发布的版本，会真实写入数据、调用外部接口（永久强确认）", legacyAliases: [] },
   // ── 多步复合计划 ──
   {
     name: "propose_action_plan",
@@ -350,8 +362,18 @@ export const AI_ACTION_OUTPUTS: Partial<Record<AiActionName, readonly string[]>>
   crm_record_payment: ["id", "paymentId", "no", "invoiceId", "title", "href"],
 };
 
-/** 可作为复合计划步骤的写动作（不含计划元动作本身） */
-export const AI_PLAN_STEP_ACTIONS = AI_ACTION_DEFS.filter((d) => d.access === "write" && d.name !== AI_PLAN_ACTION).map((d) => d.name) as AiActionName[];
+/**
+ * 操作工作流自身的动作，读写都算。只能由人在对话里发起：流程的动作节点、复合计划与无人值守自动执行都不含它们，
+ * 以工作流的身份调用时网关直接拒绝，免得流程改自己、发布自己或无限地运行自己。
+ */
+export const WORKFLOW_TOOL_ACTIONS: readonly AiActionName[] = AI_ACTION_DEFS.filter((d) => d.domain === "workflow").map((d) => d.name);
+
+export function isWorkflowToolAction(name: string): boolean {
+  return (WORKFLOW_TOOL_ACTIONS as readonly string[]).includes(name);
+}
+
+/** 可作为复合计划步骤的写动作（不含计划元动作本身与操作工作流的动作） */
+export const AI_PLAN_STEP_ACTIONS = AI_ACTION_DEFS.filter((d) => d.access === "write" && d.name !== AI_PLAN_ACTION && !isWorkflowToolAction(d.name)).map((d) => d.name) as AiActionName[];
 
 /** L1 执行回执卡的撤销时限 */
 export const AI_ACTION_UNDO_WINDOW_MS = 10 * 60_000;

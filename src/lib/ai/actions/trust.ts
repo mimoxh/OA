@@ -78,7 +78,7 @@ export type TrustSettingsView = {
   defaultMaxPerMinute: number;
 };
 
-/** 本人有权使用的全部 AI 写动作（按 7 大业务模块分组）及本人的信任策略 */
+/** 本人有权使用的全部 AI 写动作（按业务模块分组）及本人的信任策略 */
 export async function loadTrustSettings(client: DbClient, userId: string, now = new Date()): Promise<TrustSettingsView> {
   const ctx = await loadToolContext(client, userId);
   if (!ctx) throw new TrustPolicyError("当前账号不可用");

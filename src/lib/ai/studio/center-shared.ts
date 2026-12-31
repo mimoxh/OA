@@ -2,6 +2,7 @@
  * AI 协作中心（/studio）的共享常量与纯函数（客户端 / 服务端共用，不依赖数据库与 next/*）：
  * 四个面板、待拍板收件箱的来源 / 业务模块筛选、执行轨迹状态与一键套用的巡检模板。
  */
+import { workflowHref } from "@/lib/workflow/href";
 import { AI_ACTION_DOMAINS, AI_ACTION_SOURCES, aiActionMeta, isAiActionSource, type AiActionDomain, type AiActionSource } from "../actions/catalog";
 
 export const STUDIO_TABS = [
@@ -23,6 +24,7 @@ export const STUDIO_MODULES = [
   { key: "crm", label: "客户商机", emoji: "👥", domains: ["crm"] },
   { key: "oa", label: "审批日程", emoji: "📝", domains: ["oa", "calendar"] },
   { key: "im", label: "IM 沟通", emoji: "💬", domains: ["im", "org"] },
+  { key: "workflow", label: "工作流", emoji: "🔀", domains: ["workflow"] },
 ] as const satisfies readonly { key: string; label: string; emoji: string; domains: readonly AiActionDomain[] }[];
 export type StudioModule = (typeof STUDIO_MODULES)[number]["key"];
 
@@ -170,6 +172,8 @@ export function entityHref(entityType: string | null | undefined, entityId: stri
       return entityId ? `/messages/${entityId}` : "/messages";
     case "event":
       return "/oa/calendar";
+    case "workflow":
+      return workflowHref(entityId ?? undefined);
     case "inbox":
       return "/inbox";
     default:

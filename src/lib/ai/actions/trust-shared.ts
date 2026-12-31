@@ -21,7 +21,7 @@ export const TRUST_TIER_META: Record<TrustTier, { label: string; hint: string; c
   L3: { label: "L3 高危强门禁", hint: "永久强确认：必须本人在卡片上二次勾选确认，不能开启免确认", color: "red" },
 };
 
-/** 信任策略页的 7 大业务模块（不含复合计划元动作域） */
+/** 信任策略页的业务模块（不含复合计划元动作域） */
 export const TRUST_DOMAINS = AI_ACTION_DOMAINS.filter((d) => d.key !== "plan");
 
 /** 写动作的默认风险分组：只要可能判为 L3 就按 L3 锁定；可能判为 L2 的归入 L2；其余为 L1 */

@@ -105,10 +105,10 @@ describe("Phase 4 动作目录与风险分级", () => {
 });
 
 describe("治理中心归类", () => {
-  it("信任策略页按 7 大业务模块收录全部新增写动作（不新增业务域）", () => {
+  it("信任策略页按业务模块收录全部新增写动作（工作流单独成域）", () => {
     const listed = trustCatalog().flatMap((g) => g.actions.map((a) => a.name));
     for (const n of NEW_ACTIONS.filter((x) => aiActionMeta(x)!.access === "write")) assert.ok(listed.includes(n), n);
-    assert.equal(trustCatalog().length, 7);
+    assert.equal(trustCatalog().length, 8);
   });
 
   it("待拍板收件箱的业务模块筛选：新增动作归入对应模块（公告 / 撤回 → 审批日程，建群 → IM 沟通，转单 / 回款 → 客户商机）", () => {

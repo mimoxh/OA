@@ -44,7 +44,7 @@ const LEGACY_ALIASES: Record<string, string> = {
 };
 
 describe("Unified Action Gateway：目录与注册表", () => {
-  it("目录与实现一一对应：≥ 27 个动作覆盖 7 大业务域，名称唯一", () => {
+  it("目录与实现一一对应：≥ 27 个动作覆盖 8 大业务域，名称唯一", () => {
     assert.ok(AI_ACTION_NAMES.length >= 27, `动作数 ${AI_ACTION_NAMES.length}`);
     assert.equal(new Set(AI_ACTION_NAMES).size, AI_ACTION_NAMES.length);
     assert.equal(allActionDefs().length, AI_ACTION_NAMES.length);
@@ -55,7 +55,7 @@ describe("Unified Action Gateway：目录与注册表", () => {
       assert.ok(!AI_TOOL_NAMES.includes(n as never), `${n} 不与旧工具重名`);
     }
     // Phase 2 起多了「多步复合计划」元动作域（只有 propose_action_plan 一个动作）
-    assert.deepEqual(AI_ACTION_DOMAINS.map((d) => d.key), ["im", "docs", "calendar", "oa", "pms", "crm", "org", "plan"]);
+    assert.deepEqual(AI_ACTION_DOMAINS.map((d) => d.key), ["im", "docs", "calendar", "oa", "pms", "crm", "org", "workflow", "plan"]);
     for (const d of AI_ACTION_DOMAINS) if (d.key !== "plan") assert.ok(actionsOfDomain(d.key).length >= 2, `${d.label} 至少 2 个动作`);
     assert.ok(AI_ACTION_DEFS.filter((d) => d.access === "write").length >= 15, "写动作 ≥ 15");
   });

@@ -4,6 +4,7 @@
  */
 import type { z } from "zod";
 import type { CardField } from "@/lib/im/types";
+import type { DraftPatchResult } from "@/lib/workflow/server/tools";
 import type { AiToolContext } from "../tools/context";
 import type { AiActionName, AiRiskLevel } from "./catalog";
 
@@ -98,6 +99,8 @@ export type UndoSpec =
     }
   | { type: "conversation_pref"; conversationId: string; before: { pinned?: boolean; muted?: boolean }; after: { pinned?: boolean; muted?: boolean } }
   | { type: "timelog_delete"; timeLogId: string }
+  /** 流程草稿的撤销：restore 含完整的原草稿（提示词，可能还有写死的凭据），只能留在服务端 */
+  | { type: "workflow_draft"; workflowId: string; restore: DraftPatchResult["restore"] }
   | {
       type: "opportunity_stage";
       opportunityId: string;
