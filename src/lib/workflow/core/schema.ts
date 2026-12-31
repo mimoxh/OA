@@ -7,7 +7,7 @@
  */
 import { z } from "zod";
 import { isReservedKey } from "./expression/ast";
-import { MAX_DEFINITION_BYTES, MAX_DEFINITION_DEPTH, MAX_ISSUES } from "./limits";
+import { MAX_AI_TIMEOUT_SEC, MAX_DEFINITION_BYTES, MAX_DEFINITION_DEPTH, MAX_ISSUES } from "./limits";
 import type { ValidationIssue, ValidationResult } from "./types";
 
 export const SCHEMA_VERSION = 1;
@@ -71,6 +71,12 @@ const nodeSchema = z.discriminatedUnion("type", [
       modelId: z.string().optional(),
       system: template.optional(),
       prompt: template,
+      /** 输出的 token 上限，含模型的思考部分；空为服务默认（Anthropic 为 4096）。模型支持的上限在运行时检查 */
+      maxTokens: z.int().positive().optional(),
+      /** 空为助手自己的温度；不接受温度的模型会忽略 */
+      temperature: z.number().min(0).max(2).optional(),
+      /** 每次调用模型的时限（秒），修正重试另计；空为 DEFAULT_AI_TIMEOUT_SEC */
+      timeoutSec: z.int().positive().max(MAX_AI_TIMEOUT_SEC).optional(),
       output: z.discriminatedUnion("mode", [
         z.strictObject({ mode: z.literal("text") }),
         z.strictObject({ mode: z.literal("fields"), fields: z.array(z.strictObject({ key: fieldKey, label: label.optional(), type: typeDecl })) }),
