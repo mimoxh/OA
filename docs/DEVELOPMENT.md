@@ -135,6 +135,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 - 正式版本要经审批，审批后内容固定（`contentHash`）。运行与重跑以运行身份此刻的权限执行。
 - MCP 返回的内容不能进入 AI 的系统提示词（`core/untrusted.ts`）。新增会转手外部内容的节点时，要在这里标出来。
 - 工作流里调用模型只走 `server/usage.ts` 的 `callModel`：成功、失败、超时与取消都在 `WorkflowAiUsage` 记一行，不记提示词与回答，服务没返回的用量为空。各模型的输出上限与是否接受 `temperature` 集中在 `src/lib/ai/model-limits.ts`。
+- 无人值守（定时、事件等）的运行失败时通知所有者（`server/failure-notify.ts`），同一流程同一错误类别 1 小时内合并为一条；身份失效与停用触发由 `identity.ts` 通知。通知里只写错误类别，不写节点的错误明细。
 - 未通过的节点在库里也是 `SUCCEEDED`，靠输出里的 `$rejected` 区分，清理过期输出时会留下这个标记。
 
 运维：

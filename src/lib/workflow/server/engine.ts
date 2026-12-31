@@ -24,6 +24,7 @@ import { parseDefinitionJson, utf8Bytes } from "../core/schema";
 import type { ActionCatalog, WorkflowDefinition, WorkflowEdge, WorkflowNode, WorkflowNodeType } from "../core/types";
 import { validateDefinition } from "../core/validate";
 import { RUN_ERROR_LABELS, formatNodeError, parseNodeError, type RunErrorCode } from "../run-errors";
+import { handleRunFailed } from "./failure-notify";
 import { checkRunIdentity, handleAccessFailure, type RunIdentity, type RunMode, type WorkflowHooks } from "./identity";
 
 export type RootClient = typeof db;
@@ -415,7 +416,7 @@ class RunSession {
           await this.saveSkipped(tx);
           if (status === "WAITING") return this.cancelAbandoned(tx);
           await settleLeftovers(tx, this.run, this.opts.adapters, now);
-          if (code) await handleAccessFailure(tx, this.run, code, this.opts.hooks);
+          if (code && !(await handleAccessFailure(tx, this.run, code, this.opts.hooks))) await handleRunFailed(tx, this.run, code);
         },
         { status, error: code, leaseToken: null, lockedUntil: null, ...(status === "WAITING" ? {} : { finishedAt: now }) },
       ),
