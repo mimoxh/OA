@@ -1,7 +1,7 @@
 /**
  * 沙箱子进程：执行一条只读查询，最多取 maxRows 行。
  *
- * - memory：把传入的表放进内存 SQLite 再查。
+ * - memory：把传入的表放进内存 SQLite 再查。查询 OA 自身库走这里，传入前已按白名单与数据范围过滤（src/lib/workflow/server/nodes/sql.ts）。
  * - sqlite / postgres / mysql：连接外部数据库，只读打开或在只读事务里执行。
  *   文件路径、地址是否允许访问由调用方先检查，这里不判断；数据库账号本身也应只有读权限。
  */
@@ -9,11 +9,16 @@ import type SqliteDatabase from "better-sqlite3";
 import { TaskError, serve } from "./io.mjs";
 
 type Query = { sql: string; params: unknown[]; maxRows: number };
+/** SQLite 也可以按名称绑定 :参数 */
+type SqliteQuery = Omit<Query, "params"> & { params: unknown[] | Record<string, unknown> };
 type Table = { name: string; columns: string[]; rows: unknown[][] };
 type Connection = { host: string; port: number; user: string; password: string; database: string; ssl: boolean };
-type Task = Query & ({ kind: "memory"; tables: Table[] } | { kind: "sqlite"; file: string } | { kind: "postgres" | "mysql"; connection: Connection });
+type Task = (SqliteQuery & ({ kind: "memory"; tables: Table[] } | { kind: "sqlite"; file: string })) | (Query & { kind: "postgres" | "mysql"; connection: Connection });
 type Limits = { timeoutMs: number; memoryMb: number };
 type Rows = { columns: string[]; rows: Record<string, unknown>[]; truncated: boolean };
+
+/** 内存表的行数上限。超出就报错：截断后算出的合计是错的 */
+const MAX_TABLE_ROWS = 100_000;
 
 const page = (columns: string[], rows: Record<string, unknown>[], maxRows: number): Rows => ({
   columns,
@@ -42,6 +47,9 @@ function readOnlySql(sql: string): string {
 const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 
 async function querySqlite(task: Extract<Task, { kind: "memory" | "sqlite" }>): Promise<Rows> {
+  for (const t of task.kind === "memory" ? task.tables : []) {
+    if (t.rows.length > MAX_TABLE_ROWS) throw new TaskError(`表 ${t.name} 超过 ${MAX_TABLE_ROWS.toLocaleString("en-US")} 行，无法查询`);
+  }
   const { default: Database } = await import("better-sqlite3");
   let db: SqliteDatabase.Database | undefined;
   try {
@@ -54,12 +62,17 @@ async function querySqlite(task: Extract<Task, { kind: "memory" | "sqlite" }>): 
     db.pragma("query_only = ON");
     const statement = db.prepare(readOnlySql(task.sql));
     if (!statement.reader || !statement.readonly) throw new TaskError("只能执行 SELECT 查询");
+    const columns = statement.columns().map((c) => c.name);
+    // 每行按列名存放，重名的列会互相覆盖
+    const repeated = columns.find((c, i) => columns.indexOf(c) !== i);
+    if (repeated !== undefined) throw new TaskError(`结果里有重名的列「${repeated}」，请用 AS 改名`);
+    const params = Array.isArray(task.params) ? task.params.map(toSqlite) : [Object.fromEntries(Object.entries(task.params).map(([k, v]) => [k, toSqlite(v)]))];
     const rows: Record<string, unknown>[] = [];
-    for (const row of statement.iterate(...task.params.map(toSqlite))) {
+    for (const row of statement.iterate(...params)) {
       rows.push(row as Record<string, unknown>);
       if (rows.length > task.maxRows) break;
     }
-    return page(statement.columns().map((c) => c.name), rows, task.maxRows);
+    return page(columns, rows, task.maxRows);
   } finally {
     db?.close();
   }
@@ -105,8 +118,7 @@ await serve(async (task: Task, limits: Limits) => {
   if (!Number.isSafeInteger(task.maxRows) || task.maxRows < 1) throw new TaskError("行数上限不正确");
   try {
     if (task.kind === "memory" || task.kind === "sqlite") return await querySqlite(task);
-    const external = task as Query & { connection: Connection };
-    return await (task.kind === "postgres" ? queryPostgres(external, limits) : queryMysql(external, limits));
+    return await (task.kind === "postgres" ? queryPostgres(task, limits) : queryMysql(task, limits));
   } catch (e) {
     if (e instanceof TaskError) throw e;
     const { code, message } = e as { code?: string; message?: string };
