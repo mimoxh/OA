@@ -2,6 +2,8 @@
 
 import { useState, type DragEvent } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   Copy,
   ExternalLink,
   FolderInput,
@@ -24,16 +26,21 @@ import {
   type PropertyValue,
   type TargetDatabaseSummary,
 } from "@/lib/docs/database/types";
-import type { FieldDefinition, GroupPage, RowDTO, TableRef, ViewDefinition } from "@/lib/base/core/types";
+import type { FieldDefinition, GroupPage, RowDTO, RowPosition, TableRef, ViewDefinition } from "@/lib/base/core/types";
 import { BaseCell } from "../cells/base-cell";
 import { buildDatabaseRowMenuItems } from "@/components/docs/database/db-menu-helpers";
 import { fieldCellValue, fieldColumns, groupMoveValueFor, groupRowsBy, isGroupableField } from "../lib/engine-bridge";
+import { isInPlace, reorderBlocker, stepPosition } from "../lib/row-ops";
+import { useDragClickGuard } from "../lib/use-drag-click-guard";
+import { useDragEndFallback } from "../lib/use-drag-end-fallback";
 
 const CARD_MENU_ICONS = {
   openDrawer: <PanelRightOpen />,
   openTab: <ExternalLink />,
   copyLink: <Link2 />,
   moveGroup: <FolderInput />,
+  moveUp: <ArrowUp />,
+  moveDown: <ArrowDown />,
   duplicate: <Copy />,
   createBelow: <Plus />,
   delete: <Trash2 />,
@@ -59,6 +66,7 @@ export function BoardView({
   onDuplicateRows,
   onDeleteRows,
   onUpdateProperty,
+  onMoveRow,
   onUpdateRelation,
   onRowChanged,
 }: {
@@ -79,11 +87,19 @@ export function BoardView({
   onDuplicateRows?: (rowIds: string[]) => void;
   onDeleteRows: (rowIds: string[]) => void;
   onUpdateProperty: (rowId: string, propertyId: string, value: PropertyValue | null) => void;
+  /** 排到某张卡片前 / 后，跨列时同时改分组字段；不给就只能跨列改分组。不能排序时由上层提示，并照常改分组 */
+  onMoveRow?: (rowId: string, position: RowPosition, properties?: Record<string, PropertyValue | null>) => void;
   onUpdateRelation: (rowId: string, propertyId: string, add: string[], remove: string[]) => void;
   onRowChanged?: (rowId: string) => void;
 }) {
   const [dragInfo, setDragInfo] = useState<{ rowId: string; fromKey: string | null } | null>(null);
-  const [overKey, setOverKey] = useState<string | null | "__none">("__none");
+  const [over, setOver] = useState<{ key: string | null; at: RowPosition | null } | null>(null);
+  const endDrag = () => {
+    setDragInfo(null);
+    setOver(null);
+  };
+  useDragEndFallback(dragInfo !== null, endDrag);
+  const clickGuard = useDragClickGuard();
   const [sheetState, setSheetState] = useState<{ row: RowDTO; groupKey: string | null } | null>(null);
 
   const groupDef =
@@ -117,16 +133,40 @@ export function BoardView({
     onUpdateProperty(row.id, groupDef.id, nextVal);
   };
 
-  const handleDrop = (e: DragEvent, toKey: string | null) => {
-    e.preventDefault();
-    setOverKey("__none");
-    if (!dragInfo || !canWrite) return;
-    const { rowId, fromKey } = dragInfo;
-    setDragInfo(null);
-    if (fromKey === toKey) return;
-    const row = rows.find((r) => r.id === rowId);
+  /** 列内的落点：指针上方最后一张卡片之后，或第一张卡片之前；空列（或只剩被拖的卡片）为 null */
+  const dropPosition = (e: DragEvent<HTMLElement>, dragId: string): RowPosition | null => {
+    let anchorId: string | null = null;
+    for (const card of e.currentTarget.querySelectorAll<HTMLElement>("[data-board-card]")) {
+      const id = card.dataset.boardCard!;
+      if (id === dragId) continue;
+      const rect = card.getBoundingClientRect();
+      if (e.clientY < rect.top + rect.height / 2) return { anchorId: id, place: "before" };
+      anchorId = id;
+    }
+    return anchorId ? { anchorId, place: "after" } : null;
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLElement>, key: string | null, groupRows: RowDTO[]) => {
+    const row = dragInfo && rows.find((r) => r.id === dragInfo.rowId);
     if (!row) return;
-    moveRowToGroup(row, fromKey, toKey);
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    const at = onMoveRow && view.sorts.length === 0 ? dropPosition(e, row.id) : null;
+    const anchor = at && groupRows.find((r) => r.id === at.anchorId);
+    const line = at && anchor && !reorderBlocker(row, anchor) && !isInPlace(groupRows, row.id, at) ? at : null;
+    if (over?.key !== key || over.at?.anchorId !== line?.anchorId || over.at?.place !== line?.place) setOver({ key, at: line });
+  };
+
+  const handleDrop = (e: DragEvent<HTMLElement>, toKey: string | null, groupRows: RowDTO[]) => {
+    e.preventDefault();
+    const row = dragInfo && rows.find((r) => r.id === dragInfo.rowId);
+    const fromKey = dragInfo?.fromKey ?? null;
+    endDrag();
+    if (!row || !rowCanWrite(row)) return;
+    const at = onMoveRow ? dropPosition(e, row.id) : null;
+    if (!at) return moveRowToGroup(row, fromKey, toKey);
+    if (fromKey !== toKey) onMoveRow!(row.id, at, { [groupDef.id]: groupMoveValueFor(groupDef, fieldCellValue(row, groupDef), fromKey, toKey) });
+    else if (!isInPlace(groupRows, row.id, at)) onMoveRow!(row.id, at);
   };
 
   const initialPropsForGroup = (key: string | null): Record<string, PropertyValue | null> => {
@@ -138,6 +178,8 @@ export function BoardView({
 
   const getCardMenuItems = (row: RowDTO, groupKey: string | null) => {
     const href = rowHref?.(row) ?? null;
+    const siblings = groups.find((g) => g.key === groupKey)?.rows ?? [];
+    const step = (direction: -1 | 1) => stepPosition(siblings, row.id, direction);
     const items = buildDatabaseRowMenuItems(
       {
         row,
@@ -146,6 +188,7 @@ export function BoardView({
           currentKey: groupKey,
           options: groupOptions,
         },
+        reorder: onMoveRow && view.sorts.length === 0 ? { up: !!step(-1), down: !!step(1) } : null,
       },
       {
         onOpenDrawer: () => onOpenRow(row.id),
@@ -154,6 +197,10 @@ export function BoardView({
           if (href) void copyWithToast(`${location.origin}${href}`, "记录链接已复制");
         },
         onMoveToGroup: (toKey) => moveRowToGroup(row, groupKey, toKey),
+        onMoveBy: (direction) => {
+          const at = step(direction);
+          if (at) onMoveRow?.(row.id, at);
+        },
         onDuplicateRows: onDuplicateRows && rowCanWrite(row) ? onDuplicateRows : undefined,
         onCreateBelow: rowCanWrite(row) && onCreateRowWithProps ? () => onCreateRowWithProps(initialPropsForGroup(groupKey)) : undefined,
         onDeleteRows: row.perms?.canDelete ?? true ? onDeleteRows : undefined,
@@ -180,19 +227,17 @@ export function BoardView({
     <div className="grid auto-cols-[minmax(288px,1fr)] grid-flow-col items-start gap-4 overflow-x-auto pb-4">
       {groups.map((g) => {
         const colKey = g.key ?? "__null";
-        const isOver = overKey === (g.key ?? null);
+        const isOver = over !== null && over.key === g.key;
         const dotColor = g.color ? (BOARD_DOT[g.color] ?? OPTION_COLOR_STYLE[g.color as OptionColor]?.dot ?? "bg-[var(--dot-gray)]") : "bg-[var(--dot-gray)]";
         return (
           <div
             key={colKey}
             data-board-col={colKey}
-            onDragOver={(e) => {
-              if (!dragInfo || !canWrite) return;
-              e.preventDefault();
-              setOverKey(g.key);
+            onDragOver={(e) => handleDragOver(e, g.key, g.rows)}
+            onDragLeave={(e) => {
+              if (isOver && !e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(null);
             }}
-            onDragLeave={() => isOver && setOverKey("__none")}
-            onDrop={(e) => handleDrop(e, g.key)}
+            onDrop={(e) => handleDrop(e, g.key, g.rows)}
             className={cn(
               "flex flex-col rounded-[10px] p-1.5 transition-colors duration-fast",
               isOver ? "bg-accent-soft/70 ring-1 ring-ink/20" : "bg-panel-soft/75",
@@ -228,15 +273,26 @@ export function BoardView({
                 >
                   <div
                     data-board-card={row.id}
-                    draggable={canWrite}
+                    data-board-drop={isOver && over.at?.anchorId === row.id ? over.at.place : undefined}
+                    draggable={rowCanWrite(row)}
                     onPointerMove={updateSpotlightCoords}
-                    onDragStart={() => setDragInfo({ rowId: row.id, fromKey: g.key })}
-                    onDragEnd={() => {
-                      setDragInfo(null);
-                      setOverKey("__none");
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData("text/plain", row.title || row.id);
+                      e.dataTransfer.effectAllowed = "move";
+                      setDragInfo({ rowId: row.id, fromKey: g.key });
                     }}
-                    onClick={() => onOpenRow(row.id)}
-                    className="oa-spotlight cursor-pointer rounded-[9px] border border-line bg-canvas p-3"
+                    onDragEnd={() => {
+                      clickGuard.dragged();
+                      endDrag();
+                    }}
+                    onClick={() => !clickGuard.blocked() && onOpenRow(row.id)}
+                    className={cn(
+                      "oa-spotlight cursor-pointer rounded-[9px] border border-line bg-canvas p-3",
+                      dragInfo?.rowId === row.id && "opacity-45",
+                      isOver &&
+                        over.at?.anchorId === row.id &&
+                        (over.at.place === "before" ? "shadow-[inset_0_2px_0_0_var(--color-ink)]" : "shadow-[inset_0_-2px_0_0_var(--color-ink)]"),
+                    )}
                   >
                     <div className="flex items-center gap-1.5 text-[14px] font-medium leading-snug text-ink">
                       {row.icon && <span>{row.icon}</span>}

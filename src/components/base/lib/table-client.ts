@@ -22,6 +22,7 @@ import {
   type RowInput,
   type RowPage,
   type RowPatch,
+  type RowPosition,
   type RowWriteDTO,
   type TableClient,
   type TablePayload,
@@ -91,7 +92,10 @@ export interface WorkspaceClient extends TableClient {
   saveView(view: ViewDefinition, scope?: ViewScope, opts?: { afterViewId?: string }): Promise<WorkspaceView>;
   saveFields(fields: FieldDefinition[], views?: ViewDefinition[]): Promise<SchemaSaveResult>;
   duplicateRows?(rowIds: string[]): Promise<string[]>;
+  /** 提交整张表的完整顺序（云文档）；漏掉的行会被服务端排到最后，不能只传筛选后的行 */
   reorderRows?(orderedRowIds: string[]): Promise<void>;
+  /** 把一行排到另一行紧前 / 紧后，可同时改字段（任务表） */
+  moveRow?(rowId: string, position: RowPosition, patch?: RowPatch): Promise<RowWriteDTO>;
   updateRelation?(rowId: string, fieldId: string, add: string[], remove: string[]): Promise<void>;
   createRelation?(targetTableId: string, name: string, pairedName: string): Promise<void>;
   listRelationTargets?(): Promise<{ id: string; title: string; icon: string | null; spaceName: string }[]>;
@@ -343,6 +347,7 @@ export function createDocTableClient(
 //   removeRows         POST   /api/base/:app/:table/rows/bulk        { action: "delete", rowIds } → { deleted }
 //   createRow          POST   /api/base/:app/:table/rows             RowInput + scope → { row }
 //   updateRow          PATCH  /api/base/:app/:table/rows/:rowId      RowPatch → { row }
+//   moveRow            PATCH  /api/base/:app/:table/rows/:rowId      RowPatch + position → { row }（仅任务表）
 //   saveView（新建）    POST   /api/base/:app/:table/views            视图配置 + scope → { view }（id 由服务端分配）
 //   saveView（修改）    PUT    /api/base/:app/:table/views            视图配置 + scope + id → { view }
 //   removeView         DELETE /api/base/:app/:table/views?id=        → { ok }
@@ -500,6 +505,14 @@ export function createBaseTableClient(
     async updateRow(rowId, patch): Promise<RowWriteDTO> {
       return rowWrite(await send("PATCH", urls.row(rowId), patch, "更新记录失败"));
     },
+
+    ...(appKey === "pms" && tableKey === "task"
+      ? {
+          async moveRow(rowId: string, position: RowPosition, patch: RowPatch = {}): Promise<RowWriteDTO> {
+            return rowWrite(await send("PATCH", urls.row(rowId), { ...patch, position }, "调整顺序失败"));
+          },
+        }
+      : {}),
 
     async removeRows(rowIds) {
       const json = await send("POST", urls.rowsBulk, { action: "delete", rowIds }, "删除失败");

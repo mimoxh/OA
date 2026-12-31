@@ -14,13 +14,14 @@ import {
   type GroupPage,
   type RowDTO,
   type RowPatch,
+  type RowPosition,
   type RowWriteDTO,
   type ViewDefinition,
 } from "@/lib/base/core/types";
-import { evaluateRows, isCalendarField } from "./lib/engine-bridge";
+import { evaluateRows, isCalendarField, isGroupableField } from "./lib/engine-bridge";
 import { serializeViewQuery } from "./lib/field-rules";
-import { insertRowAfter as insertRowAfterRows } from "./lib/row-ops";
-import { RowWriteQueue } from "./lib/row-writes";
+import { compareManualOrder, insertRowAfter as insertRowAfterRows, moveRowTo, placeByManualOrder, settleMove } from "./lib/row-ops";
+import { RowWriteQueue, type ShowStage } from "./lib/row-writes";
 import type { SchemaSaveResult, WorkspaceClient, WorkspacePayload } from "./lib/table-client";
 
 export interface TableData {
@@ -47,8 +48,10 @@ export interface TableData {
   setCalendarRange: (startDay: string, endDay: string) => void;
   applyCreatedRow: (row: RowDTO) => void;
   applyUpdatedRow: (row: RowDTO) => void;
-  /** 写一行并显示结果；多值字段先显示后确认，失败时退回并抛出 */
-  writeRow: (rowId: string, patch: RowPatch) => Promise<RowWriteDTO>;
+  /** 写一行并显示结果；多值字段（optimistic 时为全部字段）先显示后确认，失败时退回并抛出 */
+  writeRow: (rowId: string, patch: RowPatch, opts?: { optimistic?: boolean }) => Promise<RowWriteDTO>;
+  /** 把一行排到另一行紧前 / 紧后（可同时改字段）：先显示后确认，失败时退回原位并抛出 */
+  moveRow: (rowId: string, position: RowPosition, patch?: RowPatch) => Promise<RowWriteDTO>;
   applyRemovedRows: (rowIds: readonly string[]) => void;
   applyReorderedRows: (orderedRowIds: readonly string[]) => void;
   insertRowAfter: (row: RowDTO, afterRowId: string) => string[] | null;
@@ -59,6 +62,20 @@ export interface TableData {
 }
 
 const NO_FILTERS: readonly ViewFilterEntry[] = [];
+
+/** 行离开已加载的部分后，偏移游标跟着往回退，下一页才不会漏掉补位的行；多取到的行按 id 去重 */
+const rewind = (cursor: string | null, n = 1) => (cursor == null ? null : String(Math.max(0, Number(cursor) - n)));
+
+/** 新取到的一页接在后面；已显示过的行以新位置为准 */
+function appendPage(prev: readonly RowDTO[], incoming: readonly RowDTO[]): RowDTO[] {
+  const ids = new Set(incoming.map((r) => r.id));
+  return [...prev.filter((r) => !ids.has(r.id)), ...incoming];
+}
+
+function groupKeyOf(row: RowDTO, field: FieldDefinition): string | null {
+  const value = field.type === "relation" ? row.relations?.[field.id]?.items[0]?.id : row.properties[field.id];
+  return typeof value === "string" && value ? value : null;
+}
 
 export function useTableData({
   client,
@@ -106,6 +123,52 @@ export function useTableData({
   const setPayload = useCallback((fn: (prev: WorkspacePayload) => WorkspacePayload) => {
     setPayloadState((prev) => (prev ? fn(prev) : prev));
   }, []);
+
+  const [rowWrites] = useState(() => new RowWriteQueue());
+  // 当前显示的行：异步操作完成时据此判断行是否还在、取改动前的内容
+  const loadedRows = useRef<ReadonlyMap<string, RowDTO>>(new Map());
+  const isLoaded = useCallback((rowId: string) => loadedRows.current.has(rowId), []);
+
+  // 看板的分组列（与 BoardView 选列的规则一致）；行是否按手动顺序显示（server 模式且视图没有排序）
+  const groupField = useMemo(
+    () => (view?.type === "board" ? (fields.find((f) => f.id === view.groupPropertyId && isGroupableField(f)) ?? fields.find(isGroupableField) ?? null) : null),
+    [view, fields],
+  );
+  const layout = useRef<{ manual: boolean; groupField: FieldDefinition | null }>({ manual: false, groupField: null });
+  useEffect(() => {
+    layout.current = { manual: server && !!view && view.sorts.length === 0, groupField };
+  }, [server, view, groupField]);
+
+  /** 行换了看板列（或新增 / 移除）：两列的总数和来源列的游标跟着变 */
+  const shiftGroups = useCallback((before: RowDTO | undefined, after: RowDTO | undefined) => {
+    const field = layout.current.groupField;
+    if (!field) return;
+    const from = before && groupKeyOf(before, field);
+    const to = after && groupKeyOf(after, field);
+    if (from === to) return;
+    setServerGroups((groups) =>
+      groups?.map((g) => {
+        if (before && g.key === from) return { ...g, total: Math.max(0, g.total - 1), nextCursor: rewind(g.nextCursor) };
+        if (after && g.key === to) return { ...g, total: g.total + 1 };
+        return g;
+      }),
+    );
+  }, []);
+
+  /** 服务端给的一页行 + 还没确认的本地改动与移动 */
+  const adoptRows = useCallback(
+    (rows: readonly RowDTO[]): RowDTO[] =>
+      rows.map((row) => {
+        const shown = rowWrites.reconcile(row);
+        if (shown !== row) shiftGroups(row, shown);
+        return shown;
+      }),
+    [rowWrites, shiftGroups],
+  );
+  const replayMoves = useCallback(() => {
+    const moves = rowWrites.pendingMoves();
+    return (rows: RowDTO[]) => (layout.current.manual ? moves.reduce((next, m) => moveRowTo(next, m.rowId, m.position), rows) : rows);
+  }, [rowWrites]);
 
   const requestSeq = useRef(0);
   const lastQueryJson = useRef("");
@@ -202,18 +265,17 @@ export function useTableData({
         if (page.groups) {
           // 分组查询（看板第一页或换视图）：整组替换
           setServerGroups(page.groups);
-          setPageRows(page.groups.flatMap((g) => g.rows));
+          setPageRows(replayMoves()(adoptRows(page.groups.flatMap((g) => g.rows))));
           setPageTotal(page.total);
           setNextCursor(null);
         } else if (append) {
-          setPageRows((prev) => {
-            const seen = new Set(prev.map((r) => r.id));
-            return [...prev, ...page.rows.filter((r) => !seen.has(r.id))];
-          });
+          const incoming = adoptRows(page.rows);
+          const replay = replayMoves();
+          setPageRows((prev) => replay(appendPage(prev, incoming)));
           setPageTotal(page.total);
           setNextCursor(page.nextCursor);
         } else {
-          setPageRows(page.rows);
+          setPageRows(replayMoves()(adoptRows(page.rows)));
           setPageTotal(page.total);
           setNextCursor(page.nextCursor);
           setServerGroups(undefined);
@@ -230,7 +292,7 @@ export function useTableData({
         }
       }
     },
-    [client],
+    [client, adoptRows, replayMoves],
   );
 
   const rowFiltersKey = JSON.stringify(rowFilters);
@@ -286,23 +348,16 @@ export function useTableData({
         .query(q)
         .then((page) => {
           if (seq !== requestSeq.current) return;
-          const incoming = page.rows;
           setServerGroups((prev) =>
-            prev?.map((g) => {
-              if (g.key !== key) return g;
-              const seen = new Set(g.rows.map((r) => r.id));
-              return {
-                ...g,
-                rows: [...g.rows, ...incoming.filter((r) => !seen.has(r.id))],
-                total: page.groups?.find((x) => x.key === key)?.total ?? g.total,
-                nextCursor: page.nextCursor,
-              };
-            }),
+            prev?.map((g) =>
+              g.key === key
+                ? { ...g, rows: appendPage(g.rows, page.rows), total: page.groups?.find((x) => x.key === key)?.total ?? g.total, nextCursor: page.nextCursor }
+                : g,
+            ),
           );
-          setPageRows((prev) => {
-            const seen = new Set(prev.map((r) => r.id));
-            return [...prev, ...incoming.filter((r) => !seen.has(r.id))];
-          });
+          const incoming = adoptRows(page.rows);
+          const replay = replayMoves();
+          setPageRows((prev) => replay(appendPage(prev, incoming)));
         })
         .catch((e) => {
           if (seq === requestSeq.current) {
@@ -310,7 +365,7 @@ export function useTableData({
           }
         });
     },
-    [server, queryJson, serverGroups, client],
+    [server, queryJson, serverGroups, client, adoptRows, replayMoves],
   );
 
   const setCalendarRange = useCallback((startDay: string, endDay: string) => {
@@ -318,10 +373,6 @@ export function useTableData({
   }, []);
 
   // ── 本地行补丁 ──
-  // 当前显示的行：异步操作完成时据此判断行是否还在、取改动前的内容
-  const loadedRows = useRef<ReadonlyMap<string, RowDTO>>(new Map());
-  const isLoaded = useCallback((rowId: string) => loadedRows.current.has(rowId), []);
-
   const patchRows = useCallback(
     (fn: (rows: RowDTO[]) => RowDTO[], totalDelta = 0) => {
       if (server) {
@@ -338,45 +389,98 @@ export function useTableData({
 
   const applyCreatedRow = useCallback(
     (row: RowDTO) => {
-      if (onRowChange?.(undefined, row) !== false) patchRows((rows) => [...rows, row], 1);
+      if (onRowChange?.(undefined, row) === false) return;
+      shiftGroups(undefined, row);
+      patchRows((rows) => [...rows, row], 1);
     },
-    [patchRows, onRowChange],
+    [patchRows, onRowChange, shiftGroups],
   );
 
   const dropRows = useCallback(
     (rowIds: readonly string[]) => {
       // 本人的操作会先后收到接口返回和实时事件，已经移除的不重复扣总数
       const removed = new Set(rowIds.filter(isLoaded));
+      if (!removed.size) return;
+      for (const id of removed) shiftGroups(loadedRows.current.get(id), undefined);
+      setNextCursor((cursor) => rewind(cursor, removed.size));
       patchRows((rows) => rows.filter((r) => !removed.has(r.id)), -removed.size);
     },
-    [patchRows, isLoaded],
+    [patchRows, isLoaded, shiftGroups],
   );
 
-  const showRow = useCallback(
-    (row: RowDTO) => {
-      if (onRowChange?.(loadedRows.current.get(row.id), row) === false) dropRows([row.id]);
-      else patchRows((rows) => rows.map((r) => (r.id === row.id ? row : r)));
+  /** 换上一行的新内容。按手动顺序显示时行要在对的位置：顺序值变了就归位，再重放还没确认的移动 */
+  const putRow = useCallback(
+    (row: RowDTO, settle?: { stage: ShowStage; position: RowPosition }) => {
+      const shown = loadedRows.current.get(row.id);
+      if (!shown) return;
+      shiftGroups(shown, row);
+      const { manual, groupField: by } = layout.current;
+      const key = by && groupKeyOf(row, by);
+      const inGroup = (r: RowDTO) => !by || groupKeyOf(r, by) === key;
+      const reposition = manual && settle?.stage !== "pending" && (!!settle || shown.sortOrder !== row.sortOrder);
+      if (reposition && settle?.stage !== "confirmed") {
+        // 排到了已加载部分的最后：真实位置可能还在后面几页里，让下一页从它原来的名额开始取
+        const last = ![...loadedRows.current.values()].some((r) => r.id !== row.id && inGroup(r) && compareManualOrder(r, row) > 0);
+        if (last && by) setServerGroups((groups) => groups?.map((g) => (g.key === key ? { ...g, nextCursor: rewind(g.nextCursor) } : g)));
+        else if (last) setNextCursor((cursor) => rewind(cursor));
+      }
+      const replay = replayMoves();
+      patchRows((rows) => {
+        const next = rows.map((r) => (r.id === row.id ? row : r));
+        if (!reposition) return replay(next);
+        return replay(settle?.stage === "confirmed" ? settleMove(next, row.id, settle.position, inGroup) : placeByManualOrder(next, row.id, inGroup));
+      });
     },
-    [patchRows, dropRows, onRowChange],
+    [patchRows, shiftGroups, replayMoves],
   );
 
-  const [rowWrites] = useState(() => new RowWriteQueue());
+  // 有改动待确认的行 → 改动显示之前的内容：宿主要在确认时看到「改动前 → 改动后」，先显示的那一次不算
+  const baselines = useRef(new Map<string, RowDTO | undefined>());
+  const showRow = useCallback(
+    (row: RowDTO, settle?: { stage: ShowStage; position: RowPosition }) => {
+      const before = baselines.current.get(row.id) ?? loadedRows.current.get(row.id);
+      baselines.current.delete(row.id);
+      if (onRowChange?.(before, row) === false) dropRows([row.id]);
+      else putRow(row, settle);
+    },
+    [putRow, dropRows, onRowChange],
+  );
+
   const applyUpdatedRow = useCallback((row: RowDTO) => showRow(rowWrites.reconcile(row)), [rowWrites, showRow]);
 
-  const writeRow = useCallback(
-    (rowId: string, patch: RowPatch): Promise<RowWriteDTO> =>
-      rowWrites.write<RowWriteDTO>(rowId, patch, {
+  const submitRow = useCallback(
+    (rowId: string, patch: RowPatch, write: () => Promise<RowWriteDTO>, optimistic = false): Promise<RowWriteDTO> => {
+      const { position } = patch;
+      return rowWrites.write<RowWriteDTO>(rowId, patch, {
         current: loadedRows.current.get(rowId),
         fields,
-        write: () => client.updateRow(rowId, patch),
-        // 接手结果只交给调用方提示，不留在行上
-        show: (row) => {
+        optimistic,
+        write,
+        show: (row, stage) => {
+          // 接手结果只交给调用方提示，不留在行上
           const shown: RowWriteDTO = { ...row };
           delete shown.orcaTakeover;
-          showRow(shown);
+          const settle = position && { stage, position };
+          if (stage !== "pending") return showRow(shown, settle);
+          if (!baselines.current.has(rowId)) baselines.current.set(rowId, loadedRows.current.get(rowId));
+          putRow(shown, settle);
         },
-      }),
-    [rowWrites, fields, client, showRow],
+      });
+    },
+    [rowWrites, fields, showRow, putRow],
+  );
+
+  const writeRow = useCallback(
+    (rowId: string, patch: RowPatch, opts?: { optimistic?: boolean }) => submitRow(rowId, patch, () => client.updateRow(rowId, patch), opts?.optimistic),
+    [submitRow, client],
+  );
+
+  const moveRow = useCallback(
+    (rowId: string, position: RowPosition, patch: RowPatch = {}): Promise<RowWriteDTO> => {
+      if (!client.moveRow) return Promise.reject(new Error("该表不支持手动排序"));
+      return submitRow(rowId, { ...patch, position }, () => client.moveRow!(rowId, position, patch));
+    },
+    [submitRow, client],
   );
 
   const applyRemovedRows = useCallback(
@@ -484,6 +588,7 @@ export function useTableData({
     applyCreatedRow,
     applyUpdatedRow,
     writeRow,
+    moveRow,
     applyRemovedRows,
     applyReorderedRows,
     insertRowAfter,

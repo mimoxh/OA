@@ -14,6 +14,8 @@ export type BaseUser = ScopeSubject & { name: string; permissions: readonly stri
 export interface BaseContext {
   client: DbClient;
   user: BaseUser;
+  /** 写一行时连带改了其他行的顺序值：行源报告受影响的用户，调用方据此推送整表刷新 */
+  onReordered?: (userIds: string[]) => void;
 }
 
 export class BaseError extends Error {

@@ -58,3 +58,13 @@ export function parseDateInput(s: FormDataEntryValue | string | null | undefined
   const v = new Date(s);
   return isValid(v) ? v : null;
 }
+
+/**
+ * 同 parseDateInput，但保证「yyyy-MM-dd」存下后按本机时区读回仍是这一天：
+ * 纯日期会被当作 UTC 零点，在 UTC 以西的机器上读回来是前一天，这时改用本地零点。东八区的结果不变。
+ */
+export function parseDayInput(s: string | null | undefined): Date | null {
+  const v = parseDateInput(s);
+  if (!v || !/^\d{4}-\d{2}-\d{2}$/.test(s!.trim()) || toDateInput(v) === s!.trim()) return v;
+  return new Date(`${s!.trim()}T00:00:00`);
+}

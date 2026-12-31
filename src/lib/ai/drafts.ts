@@ -13,7 +13,7 @@ import { customerScopeWhere, opportunityScopeWhere, projectScopeWhere } from "@/
 import { canAccessCustomer, canAccessOpportunity, canAccessProject } from "@/lib/auth/scope-guard";
 import { FOLLOWUP_TYPE } from "@/lib/labels";
 import { getTaskHref } from "@/lib/pms/links";
-import { nextTaskNo } from "@/lib/pms/task-no";
+import { nextTaskNo, nextTaskSortOrder } from "@/lib/pms/task-no";
 import { spaceAccess, visibleSpaceWhere } from "@/lib/docs/access";
 import { createPersonalSpace, PERSONAL_SPACE_NAME } from "@/lib/docs/personal";
 import { extractText } from "@/lib/docs/content";
@@ -543,7 +543,7 @@ const EXECUTORS: Record<AiDraftKind, (ctx: AiToolContext, draft: AiActionDraft) 
     const { client, user } = ctx;
     if (p.projectId && !(await canEditProjectTasks(ctx, p.projectId))) throw new DraftError(`只有项目「${p.projectName}」的成员可以创建任务`);
     const no = await nextTaskNo(client, p.projectId);
-    const last = await client.task.aggregate({ where: { projectId: p.projectId, status: "TODO", parentId: null }, _max: { sortOrder: true } });
+    const sortOrder = await nextTaskSortOrder(client, { projectId: p.projectId, status: "TODO", parentId: null });
     const task = await client.task.create({
       data: {
         projectId: p.projectId,
@@ -555,7 +555,7 @@ const EXECUTORS: Record<AiDraftKind, (ctx: AiToolContext, draft: AiActionDraft) 
         dueDate: p.dueDate ? new Date(`${p.dueDate}T00:00:00`) : null,
         assigneeId: user.id,
         reporterId: user.id,
-        sortOrder: (last._max.sortOrder ?? 0) + 1000,
+        sortOrder,
       },
     });
     await audit(client, { entityType: "task", entityId: task.id, action: "created", detail: "通过 AI 草稿创建了任务", userId: user.id });

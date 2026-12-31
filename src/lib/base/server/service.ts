@@ -5,7 +5,7 @@
  */
 import "./sources/entity";
 import { getDisabledApps } from "@/lib/apps-store";
-import { BASE_CUSTOM_FIELD_TYPES, isBaseKey, type FieldDefinition, type RowDTO, type RowInput, type RowPage, type RowPatch, type RowWriteDTO, type TablePayload, type ViewQuery } from "@/lib/base/core/types";
+import { BASE_CUSTOM_FIELD_TYPES, isBaseKey, type FieldDefinition, type RowDTO, type RowInput, type RowPage, type RowPatch, type RowPosition, type RowWriteDTO, type TablePayload, type ViewQuery } from "@/lib/base/core/types";
 import { isBuiltinAppKey } from "@/lib/base/core/builtin-apps";
 import { DATABASE_LIMITS } from "@/lib/docs/database/types";
 import { migrateLegacyPersonalTodoProjects } from "@/lib/pms/personal";
@@ -18,6 +18,7 @@ import { mergeFields, parseStoredFields, type EntityRowSource } from "./sources/
 import { loadViewPrefs, removeView, resetViewPrefs, saveView, saveViewPrefs, type SaveViewInput } from "./views";
 import type { ViewPrefs } from "@/lib/base/core/view-prefs";
 import { withPmsDenialAudit } from "@/lib/pms/service";
+import { runSqliteImmediateTx } from "@/lib/orca/v3/tx";
 import { maybeAutoTriggerOrcaForTask } from "@/lib/orca/task-loop";
 import { runTaskCreateWithOrcaTakeover, runTaskWriteWithOrcaTakeover, type OrcaTakeoverOutcome } from "@/lib/orca/task-takeover";
 
@@ -281,10 +282,22 @@ export async function getRows(ctx: BaseContext, appKey: string, tableKey: string
   return source.getRows(ctx, tableRef, rowIds);
 }
 
+function assertPosition(tableRef: string, position: unknown): void {
+  if (tableRef !== "pms.task") throw new BaseError(422, "该表不支持手动排序");
+  const p = position as Partial<RowPosition> | null;
+  if (typeof p?.anchorId !== "string" || !p.anchorId || (p.place !== "before" && p.place !== "after")) throw new BaseError(422, "排序位置不合法");
+}
+
 export async function updateRow(ctx: BaseContext, appKey: string, tableKey: string, rowId: string, patch: RowPatch): Promise<RowWriteDTO> {
   const { tableRef, source } = await resolveTable(ctx, appKey, tableKey);
+  if (patch.position !== undefined) assertPosition(tableRef, patch.position);
+  const reorderedFor: string[] = [];
   const before = tableRef === "pms.task" ? await audienceOf(ctx, tableRef, source, [rowId]) : [ctx.user.id];
-  const write = () => inTransaction(ctx, (tx) => source.update(tx, tableRef, rowId, patch));
+  // 带位置的写入从事务开始就占写锁：读相邻任务到写入之间不会夹进别人的移动
+  const write = () =>
+    patch.position
+      ? runSqliteImmediateTx(ctx.client, (tx) => source.update({ ...ctx, client: tx, onReordered: (ids) => void reorderedFor.push(...ids) }, tableRef, rowId, patch))
+      : inTransaction(ctx, (tx) => source.update(tx, tableRef, rowId, patch));
   const { value: row, orcaTakeover } = tableRef === "pms.task"
     ? await runTaskWriteWithOrcaTakeover(ctx.client as never, ctx.user as never, write)
     : { value: await withPmsDenialAudit(ctx.user, write), orcaTakeover: [] };
@@ -293,7 +306,8 @@ export async function updateRow(ctx: BaseContext, appKey: string, tableKey: stri
     await maybeAutoTriggerOrcaForTask(ctx.client as never, ctx.user as never, rowId).catch(() => {});
   }
   const after = await audienceOf(ctx, tableRef, source, [rowId]);
-  await publishRows(tableRef, [...new Set([...before, ...after])], [rowId]);
+  // 重编号后其他行的顺序值也变了：推送空 rowIds，让客户端整表刷新
+  await publishRows(tableRef, [...new Set([...before, ...after, ...reorderedFor])], reorderedFor.length ? [] : [rowId]);
   return withTakeover(row, orcaTakeover);
 }
 

@@ -274,6 +274,23 @@ describe("createBaseTableClient", () => {
     assert.equal(calls.length, 4, "空 id 列表不发请求");
   });
 
+  it("moveRow：任务表 PATCH 带 position 与同时改动的字段；其他表和云文档没有 moveRow", async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    const doFetch = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ row: { id: "t1" } }));
+    }) as unknown as typeof fetch;
+    const position = { anchorId: "t2", place: "after" } as const;
+    for (const scope of [undefined, { projectId: "p1" }]) await createBaseTableClient("pms", "task", scope, { fetch: doFetch }).moveRow!("t1", position, { properties: { sys_status: "DONE" } });
+    for (const { url, init } of calls) {
+      assert.equal(url, "/api/base/pms/task/rows/t1");
+      assert.equal(init.method, "PATCH");
+      assert.deepEqual(JSON.parse(String(init.body)), { properties: { sys_status: "DONE" }, position });
+    }
+    assert.equal(createBaseTableClient("pms", "project").moveRow, undefined);
+    assert.equal(createDocTableClient("d1").moveRow, undefined);
+  });
+
   it("行写入响应带 orcaTakeover 时随行交给调用方", async () => {
     const row = { id: "t1", title: "任务" };
     const orcaTakeover = [{ status: "skipped", reason: "bot_host_no_checkout" }];

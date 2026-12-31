@@ -13,7 +13,7 @@ import { hasPermission } from "@/lib/permissions";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
 import * as pms from "@/lib/pms/service";
 import { PmsForbiddenError } from "@/lib/pms/access";
-import { canEditTask, canViewTask, taskAudienceIds, taskVisibleWhere } from "@/lib/pms/task-access";
+import { canEditTask, canViewTask, standaloneAudienceIds, taskAudienceIds, taskVisibleWhere } from "@/lib/pms/task-access";
 import { loadTaskAttachmentSummaries } from "@/lib/pms/task-attachments";
 import { formatTaskAttachmentSummaryText } from "@/lib/pms/task-attachment-types";
 import { taskCode, taskSearchWhere } from "@/lib/pms/task-project";
@@ -434,6 +434,14 @@ async function update(ctx: BaseContext, _tableRef: string, rowId: string, patch:
     if (Object.keys(taskInput).length || Object.keys(ext).length) {
       await pms.updateTask(ctx.client, actor(ctx), rowId, { ...taskInput, ...(Object.keys(ext).length ? { ext } : {}) });
     }
+    // 定位放在最后：改状态会先把任务排到末尾，这里再按落点归位
+    if (patch.position) {
+      const { renumbered } = await pms.placeTask(ctx.client, actor(ctx), rowId, patch.position);
+      if (renumbered && ctx.onReordered) {
+        const { projectId } = await ctx.client.task.findUniqueOrThrow({ where: { id: rowId }, select: { projectId: true } });
+        ctx.onReordered(projectId ? await taskAudienceIds(ctx.client, rowId) : await standaloneAudienceIds(ctx.client));
+      }
+    }
   } catch (e) {
     asBaseError(e);
   }
@@ -516,7 +524,7 @@ export const pmsTaskAdapter: EntityAdapter = {
   },
   loadRows: (ctx, tableRef, ids, fields) => loadRows(ctx, tableRef, ids, fields),
   loadSlim: async (ctx, where, cap) => {
-    const rows = await ctx.client.task.findMany({ where: where as Where, include: ROW_INCLUDE, take: cap, orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] });
+    const rows = await ctx.client.task.findMany({ where: where as Where, include: ROW_INCLUDE, take: cap, orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }, { id: "asc" }] });
     return (await maskHiddenAssignees(ctx, rows)).map(slimRow);
   },
   groupCounts: async (ctx, where, fieldId) => {
