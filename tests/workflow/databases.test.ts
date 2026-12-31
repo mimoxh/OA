@@ -12,6 +12,7 @@ import {
   createWorkflowDatabase,
   deleteWorkflowDatabase,
   listWorkflowDatabases,
+  loadExternalDatabase,
   setWorkflowDatabaseEnabled,
   testWorkflowDatabase,
   updateWorkflowDatabase,
@@ -20,6 +21,8 @@ import {
 } from "@/lib/workflow/connect/databases";
 import type { WorkflowDatabaseInput } from "@/lib/workflow/connect/databases-shared";
 import { WorkflowAccessError } from "@/lib/workflow/server/access";
+import { NodeError } from "@/lib/workflow/server/engine";
+import { externalSqlNode, type SqlExternalNode } from "@/lib/workflow/server/nodes/sql-external";
 import { findReferences } from "@/lib/workflow/server/references";
 import { symlinkDir } from "../orca/platform";
 
@@ -49,6 +52,12 @@ async function addUser(id: string, perms: readonly string[]) {
 const create = (over: Partial<WorkflowDatabaseInput> = {}) => createWorkflowDatabase(db, "manager", { ...INPUT, ...over });
 const update = (id: string, over: Partial<WorkflowDatabaseInput> = {}) => updateWorkflowDatabase(db, "manager", id, { ...INPUT, secret: "", ...over });
 const sqlite = (file: string): Partial<WorkflowDatabaseInput> => ({ kind: "sqlite", host: "", port: 0, database: file, username: "", secret: "" });
+/** 建一个真的 SQLite 文件 */
+function sqliteFile(name: string): string {
+  const file = path.join(dir, name);
+  new Database(file).exec("CREATE TABLE IF NOT EXISTS t (a)").close();
+  return file;
+}
 const row = (id: string) => db.workflowDatabase.findUniqueOrThrow({ where: { id } });
 const forbidden = (e: unknown) => e instanceof WorkflowAccessError && e.code === "forbidden";
 
@@ -138,7 +147,7 @@ describe("凭据", () => {
 
   it("从 SQLite 改成服务器数据库要填密码，改成 SQLite 时清掉地址和密码", async () => {
     const { id } = await create();
-    await update(id, sqlite(path.join(dir, "a.db")));
+    await update(id, sqlite(sqliteFile("a.db")));
     const saved = await row(id);
     assert.deepEqual([saved.host, saved.port, saved.username, saved.secretEncrypted], [null, null, null, null]);
     await assert.rejects(update(id), /填写密码/);
@@ -219,6 +228,7 @@ describe("测试连接", () => {
       [fail("SELF_SIGNED_CERT_IN_CHAIN"), /TLS 证书/],
       [fail("HANDSHAKE_NO_SSL_SUPPORT"), /不支持 TLS/],
       [fail("ECONNREFUSED"), /ECONNREFUSED/],
+      [fail("PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED"), /MySQL 8.*开启 TLS/],
       [fail("ERR_MODULE_NOT_FOUND"), /没有安装 PostgreSQL 驱动/],
       [new Error("boom"), /连接失败/],
     ];
@@ -251,10 +261,7 @@ describe("测试连接", () => {
 
 describe("SQLite", () => {
   it("可以测试真实文件，且不改动它；不存在、不是数据库时给出原因", async () => {
-    const file = path.join(dir, "外部.db");
-    const external = new Database(file);
-    external.exec("CREATE TABLE t (a)");
-    external.close();
+    const file = sqliteFile("外部.db");
     const before = fs.readFileSync(file);
     const { id } = await create(sqlite(file));
     const r = await testWorkflowDatabase(db, "manager", id);
@@ -263,11 +270,14 @@ describe("SQLite", () => {
 
     const text = path.join(dir, "text.db");
     fs.writeFileSync(text, "不是数据库".repeat(200));
-    for (const [target, expected] of [[path.join(dir, "none.db"), /不存在/], [dir, /不是文件/], [text, /不是 SQLite/]] as const) {
-      await update(id, sqlite(target));
-      const failed = await testWorkflowDatabase(db, "manager", id);
-      assert.ok(!failed.ok && expected.test(failed.error), JSON.stringify(failed));
-    }
+    await update(id, sqlite(text));
+    const failed = await testWorkflowDatabase(db, "manager", id);
+    assert.ok(!failed.ok && /不是 SQLite/.test(failed.error), JSON.stringify(failed));
+    // 保存时文件必须存在；保存后被删掉的，测试时给出原因
+    for (const [target, expected] of [[path.join(dir, "none.db"), /不存在/], [dir, /不是文件/]] as const) await assert.rejects(create(sqlite(target)), expected);
+    fs.rmSync(text);
+    const gone = await testWorkflowDatabase(db, "manager", id);
+    assert.ok(!gone.ok && /不存在/.test(gone.error), JSON.stringify(gone));
     assert.ok(!fs.existsSync(path.join(dir, "none.db")), "测试不会新建文件");
   });
 
@@ -290,12 +300,79 @@ describe("SQLite", () => {
     for (const file of files) await assert.rejects(create(sqlite(file)), /OA 自己的数据库/, file);
   });
 
+  it("OA 数据目录里的文件、-wal 等附属文件都不能登记", async () => {
+    const file = sqliteFile("data.db");
+    const beside = path.join(path.dirname(oaFile), "beside.db");
+    fs.copyFileSync(file, beside);
+    try {
+      await assert.rejects(create(sqlite(beside)), /数据目录/);
+    } finally {
+      fs.rmSync(beside);
+    }
+    process.env.OA_DATA_DIR = dir;
+    try {
+      await assert.rejects(create(sqlite(file)), /数据目录/);
+    } finally {
+      delete process.env.OA_DATA_DIR;
+    }
+    fs.copyFileSync(file, `${file}-wal`);
+    await assert.rejects(create(sqlite(`${file}-wal`)), /数据库文件本身/);
+    await create(sqlite(file));
+  });
+
   it("保存之后才换成链接的，测试时同样拦截", async () => {
-    const file = path.join(dir, "later.db");
+    const file = sqliteFile("later.db");
     const { id } = await create(sqlite(file));
+    fs.rmSync(file);
     fs.linkSync(oaFile, file);
     const r = await testWorkflowDatabase(db, "manager", id);
     assert.ok(!r.ok && /OA 自己的数据库/.test(r.error), JSON.stringify(r));
+  });
+});
+
+describe("供执行读取", () => {
+  it("不存在或已停用时返回 null，重新启用后可以读取", async () => {
+    assert.equal(await loadExternalDatabase(db, "none"), null);
+    const { id } = await create();
+    await setWorkflowDatabaseEnabled(db, "manager", id, false);
+    assert.equal(await loadExternalDatabase(db, id), null);
+    await setWorkflowDatabaseEnabled(db, "manager", id, true);
+    assert.ok(await loadExternalDatabase(db, id));
+  });
+
+  it("字段与登记一致，密码已解密，访问方式、TLS 与内网设置原样传递", async () => {
+    const { id } = await create();
+    const server = { kind: "postgres", accessMode: "READ_ONLY", host: HOST, port: 5432, database: "reports", username: "oa_reader", password: SECRET, tls: true, allowPrivateNetwork: false };
+    assert.deepEqual(await loadExternalDatabase(db, id), server);
+    await update(id, { kind: "mysql", port: 3306, accessMode: "READ_WRITE", tlsMode: "DISABLE", allowPrivateNetwork: true, secret: "other-password" });
+    assert.deepEqual(await loadExternalDatabase(db, id), { ...server, kind: "mysql", port: 3306, accessMode: "READ_WRITE", tls: false, allowPrivateNetwork: true, password: "other-password" });
+    const file = sqliteFile("load.db");
+    for (const accessMode of ["READ_ONLY", "READ_WRITE"] as const) {
+      await update(id, { ...sqlite(file), accessMode });
+      assert.deepEqual(await loadExternalDatabase(db, id), { kind: "sqlite", accessMode, file });
+    }
+  });
+
+  it("密码解不开或配置损坏时报错，不带连接信息；认不出的访问方式按只读", async () => {
+    const { id } = await create();
+    await db.workflowDatabase.update({ where: { id }, data: { accessMode: "ADMIN" } });
+    assert.equal((await loadExternalDatabase(db, id))?.accessMode, "READ_ONLY");
+    for (const data of [{ secretEncrypted: "broken" }, { secretEncrypted: null }, { kind: "oracle" }]) {
+      await db.workflowDatabase.update({ where: { id }, data });
+      await assert.rejects(loadExternalDatabase(db, id), (e: Error) => /重新/.test(e.message) && ![SECRET, HOST, "oa_reader"].some((s) => e.message.includes(s)));
+    }
+  });
+
+  it("登记的数据库可以直接交给 SQL 节点执行", async () => {
+    const node = externalSqlNode(loadExternalDatabase);
+    const { id } = await create(sqlite(sqliteFile("run.db")));
+    const sql: SqlExternalNode = { id: "q", type: "sql", config: { source: "external", databaseId: id, statement: "SELECT count(*) AS n FROM t", params: [], maxRows: 10, timeoutMs: 5_000 } };
+    const x = { client: db, node: sql, input: node.resolveInput(sql, { nodes: {} } as never), run: { id: "r", workflowId: "wf", workflowName: "w", versionId: null, mode: "LIVE" as const, triggerKind: "MANUAL" }, signal: new AbortController().signal };
+    assert.deepEqual(await node.execute(x), { status: "done", output: { rows: [{ n: 0 }], rowCount: 1, truncated: false } });
+    await db.workflowDatabase.update({ where: { id }, data: { kind: "oracle" } });
+    await assert.rejects(node.execute(x), (e) => e instanceof NodeError && e.code === "node_failed");
+    await setWorkflowDatabaseEnabled(db, "manager", id, false);
+    await assert.rejects(node.execute(x), /不存在或已停用/);
   });
 });
 

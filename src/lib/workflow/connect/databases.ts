@@ -2,24 +2,23 @@
  * 工作流的外部数据库：管理员登记 PostgreSQL、MySQL 或 SQLite 文件，流程只能选用（不依赖 next/*）。
  * 管理入口都要求 workflow:manage。密码加密保存，返回值与审计里只有「已配置」和末 4 位。
  *
- * - 地址规则与 HTTP 连接相同（outbound.ts）：解析一次、逐个校验、连接固定到已校验的地址。
- * - SQLite 文件不能是 OA 自己的数据库；保存后文件可能被换成链接，所以打开前要用 resolveSqliteFile 再查一次。
+ * 地址与 SQLite 路径的规则在 sql/external-target.ts，保存、测试与执行共用；保存后解析结果或文件都可能变，所以每次连接前再查一次。
  */
 import "server-only";
-import fs from "node:fs";
 import net, { type LookupFunction } from "node:net";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { z } from "zod";
 import type { WorkflowDatabase } from "@/generated/prisma/client";
 import { decryptApiKey, encryptApiKey, maskStoredApiKey } from "@/lib/ai/secret";
-import { sqliteFilePathFromUrl, type DbClient, type Tx, type db } from "@/lib/db";
+import type { DbClient, Tx, db } from "@/lib/db";
 import type { ResolveHost } from "@/lib/im/webhook-crypto";
 import { audit } from "@/lib/services/notify";
-import { parseUrlBounded } from "@/lib/url/bounded";
 import { parseInput } from "@/lib/validate";
 import { assertWorkflowPermission } from "../server/access";
+import type { ExternalDatabase } from "../server/nodes/sql-external";
 import { countReferences, deletionBlocker, loadReferences } from "../server/references";
+import { ExternalTargetError, checkDatabaseHost, resolveDatabaseHost, resolveSqliteFile } from "../sql/external-target";
 import { connectionFields } from "./connections";
 import {
   DATABASE_ACCESS_MODES,
@@ -33,11 +32,11 @@ import {
   type WorkflowDatabaseInput,
   type WorkflowDatabaseView,
 } from "./databases-shared";
-import { TLS_ERROR, WorkflowOutboundError, assertOutboundHost, errorCode, hostOf, pinnedLookup, resolveOutboundHost } from "./outbound";
+import { TLS_ERROR, WorkflowOutboundError, errorCode, pinnedLookup } from "./outbound";
 
 type RootClient = typeof db;
 
-export class WorkflowDatabaseError extends Error {
+export class WorkflowDatabaseError extends ExternalTargetError {
   constructor(message: string) {
     super(message);
     this.name = "WorkflowDatabaseError";
@@ -63,47 +62,7 @@ const inputSchema = z.object({
   allowPrivateNetwork: z.boolean(),
 });
 
-/** 统一成小写主机名或标准 IP；十进制、十六进制等 IP 写法会还原，校验才不会漏 */
-function normalizeHost(raw: string): string {
-  const bare = raw.replace(/^\[(.*)\]$/, "$1");
-  const isV6 = net.isIPv6(bare);
-  const url = isV6 || (raw && !/[\s/\\?#@:,%[\]]/.test(raw)) ? parseUrlBounded(`http://${isV6 ? `[${bare}]` : raw}/`) : null;
-  const host = url && hostOf(url);
-  if (!host) throw invalid("主机只填主机名或 IP，不带协议、端口和路径，例如 db.example.com");
-  return host;
-}
-
-const addressOf = (s: { host: string; port: number }) => `${net.isIPv6(s.host) ? `[${s.host}]` : s.host}:${s.port}`;
-
-/** 链接都展开后的路径；文件不存在时只展开所在目录 */
-function realPath(file: string): string {
-  try {
-    return fs.realpathSync.native(file);
-  } catch {
-    const parent = path.dirname(file);
-    return parent === file ? file : path.join(realPath(parent), path.basename(file));
-  }
-}
-
-function isSameFile(a: string, b: string): boolean {
-  const fold = (file: string) => (process.platform === "linux" ? realPath(file) : realPath(file).toLowerCase());
-  if (fold(a) === fold(b)) return true;
-  // 硬链接与个别等价写法路径不同，按文件标识比较
-  const [x, y] = [a, b].map((file) => fs.statSync(file, { bigint: true, throwIfNoEntry: false }));
-  return !!x && !!y && x.ino !== BigInt(0) && x.dev === y.dev && x.ino === y.ino;
-}
-
-/** 校验 SQLite 路径，返回链接都展开后的路径。文件可以还不存在 */
-function resolveSqliteFile(raw: string): string {
-  if (/^[\\/]{2}/.test(raw)) throw invalid("SQLite 文件不能是网络路径，请填写 OA 服务器上的绝对路径");
-  if (!path.isAbsolute(raw)) throw invalid("请填写 SQLite 文件在 OA 服务器上的绝对路径");
-  if (raw.split(/[\\/]/).includes("..")) throw invalid("SQLite 文件路径不能包含 ..");
-  // Windows 会去掉文件名末尾的点和空格，冒号是备用数据流：看着是别的文件，打开的却是同一个
-  if (process.platform === "win32" && /:|[. ](?:[\\/]|$)/.test(raw.replace(/^[a-z]:/i, ""))) throw invalid("SQLite 文件路径不正确：不能含冒号，文件名也不能以点或空格结尾");
-  const own = sqliteFilePathFromUrl(process.env.DATABASE_URL ?? "file:./prisma/dev.db");
-  if (own && ["", "-wal", "-shm", "-journal"].some((suffix) => isSameFile(raw, own + suffix))) throw invalid("不能指向 OA 自己的数据库");
-  return realPath(raw);
-}
+const addressOf = (host: string, port: number) => `${net.isIPv6(host) ? `[${host}]` : host}:${port}`;
 
 type ConnectColumns = Pick<WorkflowDatabase, "kind" | "host" | "port" | "username" | "database" | "tlsMode" | "allowPrivateNetwork">;
 
@@ -115,9 +74,7 @@ function toColumns(raw: WorkflowDatabaseInput, current: WorkflowDatabase | null)
     return { ...input, database: path.normalize(input.database), host: null, port: null, username: null, secretEncrypted: null, tlsMode: "DISABLE", allowPrivateNetwork: false };
   }
   const { port, username } = input;
-  const host = normalizeHost(input.host);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw invalid("端口须是 1 到 65535 的整数");
-  assertOutboundHost(host, addressOf({ host, port }), input.allowPrivateNetwork);
+  const host = checkDatabaseHost(input, (h) => addressOf(h, port));
   if (!input.database) throw invalid("请填写数据库名");
   if (!username) throw invalid("请填写用户名");
 
@@ -227,6 +184,31 @@ export async function deleteWorkflowDatabase(client: RootClient, userId: string,
   return write(client, userId, "delete", remove, (tx) => tx.workflowDatabase.updateMany({ where: { id }, data: { enabled: false } }));
 }
 
+// ───────────── 供执行使用 ─────────────
+
+/** 登记的一行转成连接参数，密码已解密，不要写日志或返回前端。报错会显示给没有管理权限的人 */
+function externalDatabaseOf(d: WorkflowDatabase): ExternalDatabase {
+  // 只有明确写着可写入才放行
+  const accessMode = d.accessMode === "READ_WRITE" ? "READ_WRITE" : "READ_ONLY";
+  if (d.kind === "sqlite") return { kind: "sqlite", accessMode, file: d.database };
+  if (d.kind !== "postgres" && d.kind !== "mysql") throw invalid("数据库类型不正确，请重新保存");
+  const { kind, host, port, database, username, allowPrivateNetwork } = d;
+  let password: string | null = null;
+  try {
+    password = decryptApiKey(d.secretEncrypted);
+  } catch {
+    // 与没有密码一样处理
+  }
+  if (!host || !port || !username || !password) throw invalid("数据库的连接信息不完整或密码无法使用，请管理员重新填写");
+  return { kind, accessMode, host, port, database, username, password, tls: d.tlsMode !== "DISABLE", allowPrivateNetwork };
+}
+
+/** 供 externalSqlNode 使用。不存在或已停用时返回 null；配置无法使用时抛出原因 */
+export async function loadExternalDatabase(client: DbClient, id: string): Promise<ExternalDatabase | null> {
+  const row = await client.workflowDatabase.findUnique({ where: { id } });
+  return row?.enabled ? externalDatabaseOf(row) : null;
+}
+
 // ───────────── 测试连接 ─────────────
 
 const TEST_TIMEOUT_MS = 10_000;
@@ -248,17 +230,12 @@ class PinnedSocket extends net.Socket {
   }
 }
 
-/** 驱动只在用到时加载，没有安装时报 ERR_MODULE_NOT_FOUND */
-async function loadDriver<T>(name: string): Promise<T> {
-  return ((await import(/* turbopackIgnore: true */ name)) as { default: T }).default;
-}
-
-type PgClient = { on(event: "error", listener: () => void): void; connect(): Promise<void>; query(sql: string): Promise<{ rows: { version: string }[] }>; end(): Promise<void> };
 type MysqlConnection = { on(event: "error", listener: () => void): void; query(options: { sql: string; timeout: number }): Promise<[{ version: string }[], unknown]>; destroy(): void };
 
+/** 只在用到时加载。包名要写成字面量，打包时才会带上驱动 */
 const DRIVERS: Record<DatabaseServerKind, DatabaseDriver> = {
   async postgres(s) {
-    const pg = await loadDriver<{ Client: new (config: object) => PgClient }>("pg");
+    const { default: pg } = await import("pg");
     const client = new pg.Client({
       host: s.host,
       port: s.port,
@@ -280,7 +257,7 @@ const DRIVERS: Record<DatabaseServerKind, DatabaseDriver> = {
     }
   },
   async mysql(s) {
-    const mysql = await loadDriver<{ createConnection(config: object): Promise<MysqlConnection> }>("mysql2/promise");
+    const { default: mysql } = (await import("mysql2/promise")) as unknown as { default: { createConnection(config: object): Promise<MysqlConnection> } };
     const connection = await mysql.createConnection({
       host: s.host,
       port: s.port,
@@ -307,9 +284,10 @@ const MISSING_DATABASE = /^(3D000|ER_BAD_DB_ERROR|ER_DBACCESS_DENIED_ERROR)$/;
 
 /** 驱动的原文可能含用户名等内容，只取错误码 */
 function describeError(e: unknown, kind: DatabaseServerKind, target: string): string {
-  if (e instanceof WorkflowOutboundError || e instanceof WorkflowDatabaseError) return e.message;
+  if (e instanceof WorkflowOutboundError || e instanceof ExternalTargetError) return e.message;
   const code = String((e as NodeJS.ErrnoException | null)?.code ?? "");
   if (code === "ERR_MODULE_NOT_FOUND" || code === "MODULE_NOT_FOUND") return `OA 服务器没有安装 ${DATABASE_KIND_LABELS[kind]} 驱动，暂时不能连接`;
+  if (code === "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED") return `${target} 的账号认证要求加密连接（MySQL 8 默认如此），请开启 TLS`;
   if (AUTH_ERROR.test(code)) return `${target} 拒绝了用户名或密码${errorCode(e)}`;
   if (MISSING_DATABASE.test(code)) return `${target} 上的数据库不存在或无权访问${errorCode(e)}`;
   // pg 在这种情况下没有错误码
@@ -320,9 +298,6 @@ function describeError(e: unknown, kind: DatabaseServerKind, target: string): st
 
 function sqliteVersion(raw: string): string {
   const file = resolveSqliteFile(raw);
-  const stat = fs.statSync(file, { throwIfNoEntry: false });
-  if (!stat) throw invalid("SQLite 文件不存在，或 OA 没有权限访问");
-  if (!stat.isFile()) throw invalid("SQLite 路径不是文件");
   let external: Database.Database | null = null;
   try {
     external = new Database(file, { readonly: true, fileMustExist: true, timeout: 1000 });
@@ -338,18 +313,12 @@ function sqliteVersion(raw: string): string {
 }
 
 /** 地址按现行规则重新校验，保存后规则或解析结果都可能变 */
-async function serverVersion(d: WorkflowDatabase, kind: DatabaseServerKind, target: string, timeoutMs: number, options: DatabaseTestOptions): Promise<string> {
-  const { host, port, username, allowPrivateNetwork } = d;
-  let password: string | null = null;
-  try {
-    password = decryptApiKey(d.secretEncrypted);
-  } catch {
-    // 与没有密码一样处理
-  }
-  if (!host || !port || !username || !password) throw invalid("连接信息不完整或密码无法使用，请重新填写");
-  assertOutboundHost(host, target, allowPrivateNetwork);
-  const addresses = await resolveOutboundHost(host, target, { allowPrivateNetwork, resolve: options.resolve });
-  return (options.drivers?.[kind] ?? DRIVERS[kind])({ host, port, lookup: pinnedLookup(addresses), database: d.database, username, password, tls: d.tlsMode !== "DISABLE", timeoutMs });
+async function serverVersion(d: WorkflowDatabase, kind: DatabaseServerKind, timeoutMs: number, options: DatabaseTestOptions): Promise<string> {
+  const target = externalDatabaseOf(d);
+  if (target.kind === "sqlite") throw invalid("数据库类型不正确，请重新保存");
+  const { port, database, username, password, tls } = target;
+  const { host, addresses } = await resolveDatabaseHost(target, { resolve: options.resolve, label: (h) => addressOf(h, port) });
+  return (options.drivers?.[kind] ?? DRIVERS[kind])({ host, port, lookup: pinnedLookup(addresses), database, username, password, tls, timeoutMs });
 }
 
 async function connect(d: WorkflowDatabase, options: DatabaseTestOptions): Promise<{ version: string } | { error: string }> {
@@ -359,18 +328,18 @@ async function connect(d: WorkflowDatabase, options: DatabaseTestOptions): Promi
     try {
       return { version: sqliteVersion(d.database) };
     } catch (e) {
-      if (e instanceof WorkflowDatabaseError) return { error: e.message };
+      if (e instanceof ExternalTargetError) return { error: e.message };
       throw e;
     }
   }
-  const target = addressOf({ host: d.host ?? "", port: d.port ?? 0 });
+  const target = addressOf(d.host ?? "", d.port ?? 0);
   const timeoutMs = options.timeoutMs ?? TEST_TIMEOUT_MS;
   let timer: NodeJS.Timeout | undefined;
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new WorkflowOutboundError("timeout", `连接 ${target} 超时`)), timeoutMs);
   });
   try {
-    return { version: (await Promise.race([serverVersion(d, kind, target, timeoutMs, options), expired])).slice(0, 200) };
+    return { version: (await Promise.race([serverVersion(d, kind, timeoutMs, options), expired])).slice(0, 200) };
   } catch (e) {
     return { error: describeError(e, kind, target) };
   } finally {

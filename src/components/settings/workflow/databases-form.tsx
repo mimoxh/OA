@@ -38,6 +38,12 @@ function changeKind(kind: DatabaseKind, from: DatabaseKind): Partial<Form> {
   return { kind, port: String(DATABASE_DEFAULT_PORT[kind]), ...(from === "sqlite" ? { database: "", tlsMode: "VERIFY" } : {}) };
 }
 
+/** 按当前选择给出一句提示 */
+function tlsHint({ kind, tlsMode }: Form): string | undefined {
+  if (kind === "mysql") return tlsMode === "DISABLE" ? "MySQL 8 默认的认证方式建议开启 TLS，不加密时可能连不上，密码与数据也会以明文经过网络" : "MySQL 8 默认的认证方式建议开启 TLS；证书须与主机名一致";
+  return tlsMode === "DISABLE" ? "密码与数据会以明文经过网络，只在可信的内网使用" : undefined;
+}
+
 function ServerFields({ form, set, secretMask }: { form: Form; set: SetForm; secretMask: string | null }) {
   return (
     <>
@@ -58,7 +64,7 @@ function ServerFields({ form, set, secretMask }: { form: Form; set: SetForm; sec
       <Field label="密码" required={!secretMask} hint={secretMask ? `${secretMask}，留空则不修改；更换地址、用户名或关闭 TLS 后需要重新填写` : "加密保存，之后只显示末 4 位"}>
         <Input name="secret" type="password" autoComplete="new-password" value={form.secret} onChange={(e) => set({ secret: e.target.value })} />
       </Field>
-      <Field label="TLS" hint={form.tlsMode === "DISABLE" ? "密码与数据会以明文经过网络，只在可信的内网使用" : undefined}>
+      <Field label="TLS" hint={tlsHint(form)}>
         <Select name="tlsMode" value={form.tlsMode} onChange={(e) => set({ tlsMode: e.target.value as DatabaseTlsMode })}>
           {DATABASE_TLS_MODES.map((mode) => (
             <option key={mode} value={mode}>
@@ -88,8 +94,8 @@ function DatabaseFields({ form, set, secretMask }: { form: Form; set: SetForm; s
         </Select>
       </Field>
       {isFile ? (
-        <Field label="文件路径" required hint="OA 服务器上的绝对路径，不能是网络路径，也不能是 OA 自己的数据库">
-          <Input name="database" className="font-mono" autoComplete="off" value={form.database} placeholder="/data/reports.db" onChange={(e) => set({ database: e.target.value })} />
+        <Field label="文件路径" required hint="OA 服务器上已有文件的绝对路径，不能是网络路径，也不能在 OA 的数据目录里">
+          <Input name="database" className="font-mono" autoComplete="off" value={form.database} placeholder="/srv/reports.db" onChange={(e) => set({ database: e.target.value })} />
         </Field>
       ) : (
         <ServerFields form={form} set={set} secretMask={secretMask} />
@@ -146,8 +152,19 @@ function DatabaseDialogContent({ database, onClose }: { database: WorkflowDataba
   );
 }
 
+/** 每次打开都换一个 round 作 key，表单从头填：不留下上次的密码与「允许访问内网」 */
+function useFreshDialog() {
+  const [open, setOpenState] = useState(false);
+  const [round, setRound] = useState(0);
+  const setOpen = (next: boolean) => {
+    if (next) setRound(round + 1);
+    setOpenState(next);
+  };
+  return { open, setOpen, round };
+}
+
 export function NewDatabaseButton() {
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, round } = useFreshDialog();
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
@@ -156,13 +173,13 @@ export function NewDatabaseButton() {
           添加数据库
         </Button>
       </DialogTrigger>
-      <DatabaseDialogContent database={null} onClose={() => setOpen(false)} />
+      <DatabaseDialogContent key={round} database={null} onClose={() => setOpen(false)} />
     </Dialog>
   );
 }
 
 export function EditDatabaseButton({ database }: { database: WorkflowDatabaseView }) {
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, round } = useFreshDialog();
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
@@ -171,7 +188,7 @@ export function EditDatabaseButton({ database }: { database: WorkflowDatabaseVie
           编辑
         </Button>
       </DialogTrigger>
-      <DatabaseDialogContent database={database} onClose={() => setOpen(false)} />
+      <DatabaseDialogContent key={round} database={database} onClose={() => setOpen(false)} />
     </Dialog>
   );
 }

@@ -11,6 +11,7 @@
 import "server-only";
 import type { ResolveHost } from "@/lib/im/webhook-crypto";
 import type { ExpressionContext } from "../../core/expression";
+import { WorkflowOutboundError } from "../../connect/outbound";
 import { MAX_NODE_PAYLOAD_BYTES } from "../../core/limits";
 import { utf8Bytes } from "../../core/schema";
 import { SandboxError, runInChild } from "../../sandbox/child";
@@ -43,7 +44,7 @@ const tooLarge = () => new NodeError("payload_too_large", `结果超过 ${MAX_NO
 const unknownOutcome = (reason: string) => new NodeError("outcome_unknown", `结果不明：写入已发出，但没有得到结果（${reason}）。请到对方数据库核对后再处理`);
 const stopped = () => new NodeError("node_failed", "运行已停止，语句没有执行");
 
-const failed = (e: unknown) => (e instanceof SqlStatementError || e instanceof ExternalTargetError ? new NodeError("node_failed", e.message) : e);
+const failed = (e: unknown) => (e instanceof SqlStatementError || e instanceof ExternalTargetError || e instanceof WorkflowOutboundError ? new NodeError("node_failed", e.message) : e);
 
 /** 执行一条语句。target 由调用方从登记的数据库读出 */
 export async function runExternalQuery(target: ExternalDatabase, statement: string, params: Record<string, unknown>, opts: ExternalQueryOptions = {}): Promise<ExternalQueryResult> {
@@ -85,8 +86,10 @@ export async function runExternalQuery(target: ExternalDatabase, statement: stri
 
 async function connectionOf(target: ExternalDatabase, resolve: ResolveHost | undefined): Promise<object> {
   if (target.kind === "sqlite") return { file: resolveSqliteFile(target.file) };
-  const { host, port, database, username, password, tls, ca } = target;
-  return { connection: { host, addresses: await resolveDatabaseHost(target, resolve), port, database, user: username, password, ssl: tls, ca } };
+  const { port, database, username, password, tls, ca } = target;
+  const { host, addresses } = await resolveDatabaseHost(target, { resolve });
+  // 子进程收不了函数，只传检查过的地址
+  return { connection: { host, addresses: addresses.map((a) => a.address), port, database, user: username, password, ssl: tls, ca } };
 }
 
 // ───────────── 节点 ─────────────
@@ -120,7 +123,7 @@ function validate({ config }: SqlExternalNode): string | null {
 }
 
 /**
- * load 按编号读出登记的数据库，不存在或已停用时返回 null。
+ * load 按编号读出登记的数据库，不存在或已停用时返回 null；正式使用时传 connect/databases.ts 的 loadExternalDatabase。
  * 形状与 NodeAdapter 相同；schema 加入 sql 节点后按 config.source 与 sqlOaNode 二选一。
  */
 export function externalSqlNode(load: (client: RootClient, databaseId: string) => Promise<ExternalDatabase | null>) {
@@ -128,7 +131,9 @@ export function externalSqlNode(load: (client: RootClient, databaseId: string) =
     const { databaseId, statement, params, maxRows, timeoutMs } = input as Input;
     const off = disabledProblem();
     if (off) throw new NodeError("node_not_available", off);
-    const target = await load(client, databaseId);
+    const target = await load(client, databaseId).catch((e: unknown) => {
+      throw failed(e);
+    });
     if (!target) throw new NodeError("node_failed", "外部数据库不存在或已停用");
     return done(await runExternalQuery(target, statement, params, { maxRows, timeoutMs, signal, dryRun }));
   };
