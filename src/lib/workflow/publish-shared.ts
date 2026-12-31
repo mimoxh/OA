@@ -40,8 +40,8 @@ export const SIDE_EFFECT_KIND: Record<SideEffectItem["kind"], string> = { http: 
 export const RISK_COLOR: Record<RiskLevel, StatusMeta["color"]> = { L1: "green", L2: "yellow", L3: "red" };
 
 export const UNATTENDED_RULES = [
-  "L1 个人可逆动作：自动执行，10 分钟内可撤销",
-  "L2、L3 动作：进入待拍板，由运行身份本人确认后继续",
+  "开放自动执行的 L1 动作：自动执行，10 分钟内可撤销；超过频率上限，或因多次撤销、失败被暂停时，改为待拍板",
+  "其余 L1 与全部 L2、L3 动作：进入待拍板，由运行身份本人确认后继续",
   "有副作用的 HTTP、MCP、Skill 调用：审批通过即视为授权，自动调用",
 ] as const;
 

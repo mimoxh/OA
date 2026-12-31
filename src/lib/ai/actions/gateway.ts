@@ -24,7 +24,7 @@ import { AI_ACTION_UNDO_WINDOW_MS, AI_PLAN_ACTION, aiActionMeta, type AiActionNa
 import { isBusinessError } from "./domains/common";
 import { actionDef, parseActionInput } from "./registry";
 import { activeTrustRule, countTrustedRuns, TrustRateLimited, type TrustRule } from "./trust";
-import { assertAutoRunAllowed, autoRunOf, AutoRunHeld, linkRun, recordAutoRunFailure, recordAutoRunUndo, TRIGGER_LABELS, type AutoRun } from "./unattended";
+import { assertAutoRunAllowed, autoRunOf, AutoRunHeld, draftOfNodeRun, recordAutoRunFailure, recordAutoRunUndo, TRIGGER_LABELS, type AutoRun } from "./unattended";
 import { applyUndo, isExternalUndo } from "./undo";
 import { isReadShortcut, RISK_MODE, type ActionContext, type ActionMode, type ActionPlan, type ActionResult, type ConfirmOptions, type ExecuteOutput, type UndoSpec, type WriteActionDef } from "./types";
 import { withPmsDenialAudit } from "@/lib/pms/service";
@@ -55,6 +55,40 @@ export async function runActionCall(ctx: ActionContext, name: AiActionName, rawA
     const r = await def.override(ctx, input);
     if (r !== null) return r;
   }
+  // 工作流恢复或重试时可能带着同一次节点执行再来一次：返回原来的结果，不重新执行
+  const prior = await draftOfNodeRun(ctx);
+  if (prior) return replay(ctx, def, prior);
+  try {
+    return await callWrite(ctx, def, input);
+  } catch (e) {
+    // 同一次节点执行的并发调用：后到的被唯一约束挡下
+    const twin = await draftOfNodeRun(ctx);
+    if (twin) return replay(ctx, def, twin);
+    throw e;
+  }
+}
+
+function replay(ctx: ActionContext, def: WriteActionDef, draft: AiActionDraft) {
+  if (draft.userId !== ctx.user.id || draft.actionName !== def.name) throw new ToolDenied("这个工作流节点已经执行过另一个动作，不能再执行");
+  const res = parse<ActionResult>(draft.result);
+  const common = { risk: draft.riskLevel, draftId: draft.id, title: res?.title ?? parse<{ title?: string }>(draft.diffJson)?.title ?? label(def.name), replayed: true };
+  if (draft.status === "PENDING" || draft.status === "FAILED") return { status: "pending_confirmation", ...common, note: "这个节点已经生成过待拍板卡片，没有重复生成。" };
+  if (draft.status === "CANCELLED") return { status: "cancelled", ...common, note: "这个节点生成的待拍板卡片已被取消，没有重新执行。" };
+  // 协同写入先占位后执行：占位还在而没有结果，说明正在执行或中途中断
+  if (!res) throw new ToolDenied("这个动作正在执行，或上次执行中断、结果不明。为避免重复写入没有重新执行，请人工核对");
+  return {
+    status: draft.status === "UNDONE" ? "undone" : "executed",
+    ...common,
+    href: res.href ?? null,
+    ...(res.summary ? { summary: res.summary } : {}),
+    ...(res.fields ? { fields: res.fields } : {}),
+    ...(res.data ? { data: res.data } : {}),
+    undoableUntil: undoDeadline(draft)?.toISOString() ?? null,
+    note: "这个节点之前已经执行过，没有重复执行。",
+  };
+}
+
+async function callWrite(ctx: ActionContext, def: WriteActionDef, input: Parameters<WriteActionDef["prepare"]>[1]): Promise<unknown> {
   const plan = await def.prepare(ctx, input);
   if (isReadShortcut(plan)) return plan.read;
   if (!ctx.chat) throw new ToolDenied("只能在聊天中执行写操作（需要在会话中生成回执或待确认卡片）");
@@ -69,7 +103,7 @@ export async function runActionCall(ctx: ActionContext, name: AiActionName, rawA
         return await executeDirect(ctx, ctx.chat, def, plan, { auto });
       } catch (e) {
         if (!(e instanceof AutoRunHeld)) {
-          await noteFailure(ctx.client as typeof Db, auto, def.name);
+          if (!(await draftOfNodeRun(ctx))) await noteFailure(ctx.client as typeof Db, auto, def.name);
           throw e;
         }
         held = e.message;
@@ -124,7 +158,7 @@ async function noteFailure(client: typeof Db, auto: AutoRun, name: string) {
   }
 }
 
-function draftData(ctx: ActionContext, chat: AiToolChat, def: WriteActionDef, plan: ActionPlan, risk: "L1" | "L2" | "L3", mode: ActionMode = RISK_MODE[risk], notice: string | null = null, auto = false) {
+function draftData(ctx: ActionContext, chat: AiToolChat, def: WriteActionDef, plan: ActionPlan, risk: "L1" | "L2" | "L3", mode: ActionMode = RISK_MODE[risk], notice: string | null = null) {
   return {
     kind: def.name,
     actionName: def.name,
@@ -134,7 +168,8 @@ function draftData(ctx: ActionContext, chat: AiToolChat, def: WriteActionDef, pl
     agentId: ctx.agentId ?? null,
     reminderId: ctx.proactiveRun?.taskId ?? null,
     payload: JSON.stringify(plan.payload ?? {}),
-    diffJson: JSON.stringify({ ...plan.preview, ...(notice ? { notice } : {}), ...(ctx.workflowRun ? linkRun(ctx.workflowRun, auto) : {}) }),
+    diffJson: JSON.stringify({ ...plan.preview, ...(notice ? { notice } : {}) }),
+    workflowNodeRunId: (ctx.source === "workflow" && ctx.workflowRun?.nodeRunId) || null,
     contextEntityType: plan.context?.entityType ?? null,
     contextEntityId: plan.context?.entityId ?? null,
     userId: ctx.user.id,
@@ -189,7 +224,7 @@ async function executeDirect(ctx: ActionContext, chat: AiToolChat, def: WriteAct
   const now = new Date();
   const risk = trust ? "L2" : "L1";
   const notice = auto ? `🔀 由 AI 工作流「${auto.name}」自动执行（${TRIGGER_LABELS[auto.trigger]}，无人值守）` : null;
-  const data = { ...draftData(ctx, chat, def, plan, risk, "direct", notice, !!auto), status: "CONFIRMED", decidedAt: now, autoApproved: !!trust };
+  const data = { ...draftData(ctx, chat, def, plan, risk, "direct", notice), status: "CONFIRMED", decidedAt: now, autoApproved: !!trust };
   const how = trust ? "L2 · 个人信任策略免确认" : auto ? `L1 · 工作流无人值守自动执行，${TRIGGER_LABELS[auto.trigger]}，运行 ${auto.runId}` : "L1 直接执行";
   const action = trust ? "trust_executed" : auto ? "workflow_executed" : "executed";
   const record = async (tx: DbClient, draftId: string, out: ExecuteOutput) => {
@@ -208,9 +243,9 @@ async function executeDirect(ctx: ActionContext, chat: AiToolChat, def: WriteAct
   };
   let draft: AiActionDraft;
   if (def.mode === "external") {
-    // 协同服务在另一个连接里写库：先在事务外执行，成功后再落执行记录与回执卡；信任策略与无人值守工作流先在短事务里占位计数，执行失败时删除占位
+    // 协同服务在另一个连接里写库：先在事务外执行，成功后再落执行记录与回执卡；信任策略与工作流先在短事务里占位（计数、防重复），执行失败时删除占位
     await requireMember(client, chat.conversationId, chat.botUserId);
-    const reserved = trust || auto ? await client.$transaction((tx) => claim(tx)) : null;
+    const reserved = trust || data.workflowNodeRunId ? await client.$transaction((tx) => claim(tx)) : null;
     let exec: { result: ExecuteOutput; flush: () => Promise<void> };
     try {
       exec = await withRealtimeBuffer(() => def.execute(ctx, plan.payload, { draftId: reserved?.id ?? "" }));

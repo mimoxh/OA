@@ -17,7 +17,9 @@ import { db } from "@/lib/db";
 import { extractText } from "@/lib/docs/content";
 import { createPersonalSpace } from "@/lib/docs/personal";
 import { createGroup } from "@/lib/im/service";
+import { UNATTENDED_RULES } from "@/lib/workflow/publish-shared";
 import { setWorkflowEnabled } from "@/lib/workflow/server/definitions";
+import { summarizeVersionSideEffects } from "@/lib/workflow/server/publish";
 
 type Run = NonNullable<AiToolContext["workflowRun"]>;
 type Args = Record<string, unknown>;
@@ -68,12 +70,29 @@ async function publish(workflowId: string): Promise<string> {
   await db.workflow.update({ where: { id: workflowId }, data: { publishedVersionId: v.id } });
   return v.id;
 }
-async function call(run: Partial<Run> | undefined, name: AiActionName, args: Args, who = "alice"): Promise<any> {
+const TRIGGER_KIND: Record<Run["trigger"], string> = { manual: "MANUAL", schedule: "SCHEDULE", event: "EVENT" };
+/** 落库一次新的节点执行，和执行器一样；触发方式或版本不同就是另一次运行 */
+async function newNodeRun(run: Partial<Run>): Promise<Partial<Run>> {
+  if (!run.nodeRunId) return run;
+  const nodeRunId = `node-${++seq}`;
+  if (!run.runId || !run.workflowId || !run.trigger) return { ...run, nodeRunId };
+  const runId = [run.runId, run.trigger, run.versionId].join("_");
+  const data = { workflowId: run.workflowId, versionId: run.versionId, definitionJson: "{}", mode: run.versionId ? "LIVE" : "TRIAL", triggerKind: TRIGGER_KIND[run.trigger] ?? run.trigger, runAsUserId: ids.alice };
+  await db.workflowRun.upsert({ where: { id: runId }, create: { id: runId, ...data }, update: {} });
+  await db.workflowNodeRun.create({ data: { id: nodeRunId, runId, nodeId: nodeRunId, status: "RUNNING" } });
+  return { ...run, runId, nodeRunId };
+}
+/** 以给定的节点执行调用；同一个 nodeRunId 再调一次就是恢复后重复执行 */
+async function callAs(run: Partial<Run> | undefined, name: AiActionName, args: Args, who = "alice"): Promise<any> {
   const ctx = await f.ctx(who);
   ctx.source = "workflow";
   if (run) ctx.workflowRun = run as Run;
   return runActionCall(ctx, name, args);
 }
+/** 每次调用都是一次新的节点执行 */
+const call = async (run: Partial<Run> | undefined, name: AiActionName, args: Args, who?: string) => callAs(run && (await newNodeRun(run)), name, args, who);
+/** 送审单上对这个动作的说明 */
+const handlingOf = (name: AiActionName) => summarizeVersionSideEffects({ nodes: [{ id: "n", name: "", type: "action", config: { actionKey: name, args: [] } }], edges: [] } as never, [])[0].handling;
 const todo = (run: Partial<Run> | undefined, who?: string) => call(run, "pms_create_task", { title: `待办${++seq}` }, who);
 const draftOf = (id: string) => db.aiActionDraft.findUniqueOrThrow({ where: { id } });
 const noticeOf = async (draftId: string) => (await f.card(draftId)).draft!.action!.notice ?? "";
@@ -204,6 +223,7 @@ describe("目录契约", () => {
       const d = await draftOf(r.draftId);
       assert.deepEqual([d.status, d.source, d.executionMode, d.riskLevel, d.autoApproved, d.userId], ["CONFIRMED", "workflow", "direct", "L1", false, ids.alice]);
       assert.ok(d.undoJson);
+      assert.match(handlingOf(name), /自动执行，10 分钟内可撤销|L1 自动执行，其余进入待拍板/, "送审单的说明与实际一致");
       if (notifies) assert.equal(await db.notification.count({ where: { userId: ids[notifies] } }), 1, "会通知他人的动作同样自动执行");
       await undoActionDraft(db, d.id, ids.alice);
       assert.deepEqual(await state(), was);
@@ -252,9 +272,19 @@ describe("无人值守的工作流", () => {
     meta.unattendedL1 = false;
     try {
       await assertPending(await todo(await newRun()));
+      assert.match(handlingOf("pms_create_task"), /^进入待拍板/, "送审单不能写成自动执行");
     } finally {
       meta.unattendedL1 = true;
     }
+  });
+
+  it("送审单的说明逐个动作与网关规则一致", () => {
+    for (const meta of AI_ACTION_DEFS as readonly AiActionMeta[]) {
+      if (meta.access !== "write" || meta.name === "propose_action_plan") continue;
+      assert.equal(/自动执行/.test(handlingOf(meta.name as AiActionName)), meta.unattendedL1 === true, meta.name);
+    }
+    assert.match(UNATTENDED_RULES[0], /开放自动执行的 L1.*暂停时，改为待拍板/);
+    assert.match(UNATTENDED_RULES[1], /其余 L1 与全部 L2、L3.*待拍板/);
   });
 
   it("缺少运行信息或信息不全时，L1 也退回待拍板；确认后才执行，且可撤销", async () => {
@@ -310,6 +340,78 @@ describe("个人信任策略与手动运行", () => {
   });
 });
 
+// ───────────── 恢复后防重复执行 ─────────────
+
+describe("同一次节点执行最多产生一条草稿", () => {
+  const patch = async () => ({ documentId: (await newDoc()).id, mode: "append", content: "新增一段" });
+
+  it("自动执行、手动运行与协同写入：重复调用返回原来的结果，不再写入，也不占额度", async () => {
+    for (const trigger of ["schedule", "event", "manual"] as const) {
+      const run = await newNodeRun(await newRun(trigger));
+      const title = `只建一次${++seq}`;
+      const first = await callAs(run, "pms_create_task", { title });
+      const again = await callAs(run, "pms_create_task", { title });
+      assert.deepEqual([first.status, again.status, again.replayed, again.draftId, again.href], ["executed", "executed", true, first.draftId, first.href]);
+      assert.equal(await db.task.count({ where: { title } }), 1);
+      assert.equal((await draftOf(first.draftId)).workflowNodeRunId, run.nodeRunId);
+
+      const doc = await newNodeRun(await newRun(trigger));
+      const args = await patch();
+      await callAs(doc, "docs_patch_content", args);
+      const text = (await docState(args.documentId))[0];
+      assert.equal((await callAs(doc, "docs_patch_content", args)).replayed, true);
+      assert.equal((await docState(args.documentId))[0], text);
+    }
+    assert.equal(await db.aiActionDraft.count(), 6);
+  });
+
+  it("并发重复调用只执行一次，且不计为失败", async () => {
+    const run = await newNodeRun(await newRun());
+    const title = `并发只建一次${++seq}`;
+    const rs = await Promise.all([1, 2, 3].map(() => callAs(run, "pms_create_task", { title })));
+    assert.deepEqual(rs.map((r) => r.status), ["executed", "executed", "executed"]);
+    assert.equal(new Set(rs.map((r) => r.draftId)).size, 1);
+    assert.equal(await db.task.count({ where: { title } }), 1);
+    assert.equal(await auditCount("auto_failed"), 0);
+  });
+
+  it("待拍板卡不重复生成；确认、取消、撤销之后再来也不重新执行", async () => {
+    const run = await newNodeRun({ ...(await newRun()), versionId: null });
+    const title = `拍板${++seq}`;
+    const again = () => callAs(run, "pms_create_task", { title });
+    const first = await again();
+    assert.deepEqual([(await again()).status, (await again()).draftId], ["pending_confirmation", first.draftId]);
+    await confirmDraft(db, first.draftId, ids.alice);
+    assert.equal((await again()).status, "executed");
+    await undoActionDraft(db, first.draftId, ids.alice);
+    assert.equal((await again()).status, "undone");
+    await db.aiActionDraft.update({ where: { id: first.draftId }, data: { status: "CANCELLED" } });
+    assert.equal((await again()).status, "cancelled");
+    assert.equal(await db.aiActionDraft.count(), 1);
+    assert.equal(await db.task.count({ where: { title } }), 0);
+  });
+
+  it("协同写入中途中断：占位还在但没有结果，恢复后拒绝重做", async () => {
+    for (const trigger of ["schedule", "manual"] as const) {
+      const run = await newNodeRun(await newRun(trigger));
+      const args = await patch();
+      const r = await callAs(run, "docs_patch_content", args);
+      await db.aiActionDraft.update({ where: { id: r.draftId }, data: { result: null, undoJson: null } });
+      const before = await docState(args.documentId);
+      await assert.rejects(callAs(run, "docs_patch_content", args), /结果不明/);
+      assert.deepEqual(await docState(args.documentId), before);
+    }
+  });
+
+  it("执行失败没有写入，可以用同一次节点执行重来；换成别的动作或别人则拒绝", async () => {
+    const run = await newNodeRun(await newRun());
+    await failing("pms_create_task", () => assert.rejects(callAs(run, "pms_create_task", { title: "a" }), /模拟执行失败/));
+    assert.equal((await callAs(run, "pms_create_task", { title: "a" })).status, "executed");
+    await assert.rejects(callAs(run, "docs_create_page", { title: "b", content: "c" }), /已经执行过另一个动作/);
+    await assert.rejects(callAs(run, "pms_create_task", { title: "a" }, "bob"), /已经执行过另一个动作/);
+  });
+});
+
 // ───────────── 频控 ─────────────
 
 describe("频控", () => {
@@ -344,7 +446,10 @@ describe("频控", () => {
     const run = await newRun();
     const row: Record<string, unknown> = { ...(await draftOf((await todo(run)).draftId)) };
     delete row.id;
-    await db.aiActionDraft.createMany({ data: Array.from({ length: 199 }, () => row as never) });
+    const { runId } = await db.workflowNodeRun.findUniqueOrThrow({ where: { id: row.workflowNodeRunId as string } });
+    const nodeIds = Array.from({ length: 199 }, () => `node-${++seq}`);
+    await db.workflowNodeRun.createMany({ data: nodeIds.map((id) => ({ id, runId, nodeId: id })) });
+    await db.aiActionDraft.createMany({ data: nodeIds.map((workflowNodeRunId) => ({ ...row, workflowNodeRunId }) as never) });
     await ageDrafts(3600_000);
     const { id } = await newDoc();
     const r = await call(run, "docs_patch_content", { documentId: id, mode: "append", content: "新增一段" });

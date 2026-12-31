@@ -3,12 +3,12 @@
  *
  * - 条件：运行信息齐全且有已发布版本、不在定时巡检中、动作在目录里标了 unattendedL1；缺一项都退回待拍板。
  * - 频控：在执行的同一事务里先占位再计数，超出时整个事务回滚，由网关改发待拍板卡。
- * - 熔断：按流程版本记录，持续到重新启用触发（审计动作 enable）或换了版本，不随时间自动恢复。
+ * - 熔断：按流程版本记录，持续到重新启用触发（审计动作 enable）或换了版本（回滚也会生成新版本），不随时间自动恢复。
  *   状态存在审计日志（对象为流程版本）：Web、协同、实时是三个进程，不能放内存。
  *
  * 频控不看 autoApproved，那是个人信任策略的额度。
  */
-import type { Prisma } from "@/generated/prisma/client";
+import type { AiActionDraft, Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import { audit, notify } from "@/lib/services/notify";
 import { hasWorkflowRun, type AiToolContext } from "../tools/context";
@@ -39,25 +39,23 @@ export function autoRunOf(ctx: AiToolContext, actionName: string): AutoRun | nul
 }
 
 // ── 草稿与运行的关联 ──
-// TODO(PRJ001-31 B8)：0043 合入后只改这一节：linkRun 改为写 AiActionDraft.workflowNodeRunId，autoRuns / linkedRun 改为经该列查 WorkflowNodeRun。
-// 在此之前关联写在 diffJson 里。用户内容在 JSON 字符串中引号会被转义，拼不出下面的片段。
+// 经 AiActionDraft.workflowNodeRunId（唯一）关联到 WorkflowNodeRun：一次节点执行最多产生一条草稿，重复调用由网关返回原来的结果。
 
-type LinkedRun = Pick<WorkflowRunInfo, "workflowId" | "versionId" | "runId" | "nodeRunId"> & { auto: boolean };
-
-/** 合并进 diffJson；键的顺序是查询条件的一部分 */
-export function linkRun(run: WorkflowRunInfo, auto: boolean): { workflowRun: LinkedRun } {
-  return { workflowRun: { auto, workflowId: run.workflowId, versionId: run.versionId, runId: run.runId, nodeRunId: run.nodeRunId } };
+/** 本次节点执行已经产生的草稿 */
+export async function draftOfNodeRun(ctx: Pick<AiToolContext, "client" | "source" | "workflowRun">): Promise<AiActionDraft | null> {
+  const id = ctx.source === "workflow" && ctx.workflowRun?.nodeRunId;
+  return id ? ctx.client.aiActionDraft.findUnique({ where: { workflowNodeRunId: id } }) : null;
 }
 
-/** 自动执行过的草稿（含已撤销的）；不含手动运行与确认后执行的 */
-function autoRuns(of: { workflowId?: string; versionId?: string } = {}): Prisma.AiActionDraftWhereInput {
-  const workflow = of.workflowId ? `,"workflowId":${JSON.stringify(of.workflowId)}` : "";
-  const version = of.workflowId && of.versionId ? `,"versionId":${JSON.stringify(of.versionId)}` : "";
-  return { source: "workflow", executionMode: "direct", diffJson: { contains: `"workflowRun":{"auto":true${workflow}${version}` } };
-}
+/** 无人值守的正式运行 */
+const UNATTENDED_RUN = { mode: "LIVE", triggerKind: { not: "MANUAL" }, versionId: { not: null } } as const satisfies Prisma.WorkflowRunWhereInput;
 
-function linkedRun(draft: { diffJson: string | null }): LinkedRun | null {
-  return (JSON.parse(draft.diffJson ?? "{}") as { workflowRun?: LinkedRun }).workflowRun ?? null;
+/** 自动执行过的草稿数（含已撤销的）；不含手动运行与确认后执行的。where 须限定时间范围 */
+async function countAutoRuns(tx: DbClient, where: Prisma.AiActionDraftWhereInput, of: { workflowId?: string; versionId?: string } = {}): Promise<number> {
+  const drafts = await tx.aiActionDraft.findMany({ where: { ...where, source: "workflow", executionMode: "direct", workflowNodeRunId: { not: null } }, select: { workflowNodeRunId: true } });
+  if (!drafts.length) return 0;
+  const nodeRuns = await tx.workflowNodeRun.findMany({ where: { id: { in: drafts.flatMap((d) => d.workflowNodeRunId ?? []) }, run: { AND: [UNATTENDED_RUN, of] } }, select: { id: true } });
+  return nodeRuns.length;
 }
 
 // ── 频控 ──
@@ -65,12 +63,12 @@ function linkedRun(draft: { diffJson: string | null }): LinkedRun | null {
 /** 在占位之后、执行之前调用，与占位同一事务 */
 export async function assertAutoRunAllowed(tx: DbClient, run: AutoRun, now: Date): Promise<void> {
   if (await suspendedSince(tx, run)) throw new AutoRunHeld("该流程因多次被撤销或执行失败已暂停自动执行");
-  const count = (where: Prisma.AiActionDraftWhereInput, windowMs: number) => tx.aiActionDraft.count({ where: { ...where, createdAt: { gt: new Date(now.getTime() - windowMs) } } });
+  const within = (windowMs: number) => ({ createdAt: { gt: new Date(now.getTime() - windowMs) } });
   const { workflowPerMinute, userPerMinute, userPerDay } = AUTO_RUN_LIMITS;
-  if ((await count(autoRuns({ workflowId: run.workflowId }), MINUTE)) > workflowPerMinute) throw new AutoRunHeld(`该流程每分钟最多自动执行 ${workflowPerMinute} 次`);
-  const mine = { ...autoRuns(), userId: run.userId };
-  if ((await count(mine, MINUTE)) > userPerMinute) throw new AutoRunHeld(`同一运行身份每分钟最多自动执行 ${userPerMinute} 次`);
-  if ((await count(mine, DAY)) > userPerDay) throw new AutoRunHeld(`同一运行身份每天最多自动执行 ${userPerDay} 次`);
+  if ((await countAutoRuns(tx, within(MINUTE), { workflowId: run.workflowId })) > workflowPerMinute) throw new AutoRunHeld(`该流程每分钟最多自动执行 ${workflowPerMinute} 次`);
+  const { userId } = run;
+  if ((await countAutoRuns(tx, { ...within(MINUTE), userId })) > userPerMinute) throw new AutoRunHeld(`同一运行身份每分钟最多自动执行 ${userPerMinute} 次`);
+  if ((await countAutoRuns(tx, { ...within(DAY), userId })) > userPerDay) throw new AutoRunHeld(`同一运行身份每天最多自动执行 ${userPerDay} 次`);
 }
 
 // ── 熔断 ──
@@ -92,19 +90,21 @@ async function suspendedSince(tx: DbClient, { workflowId, versionId }: BreakerKe
 export async function recordAutoRunFailure(tx: DbClient, run: AutoRun, actionLabel: string): Promise<void> {
   await audit(tx, { entityType: BREAKER_ENTITY, entityId: run.versionId, action: "auto_failed", detail: `「${run.name}」：${actionLabel}（无人值守，${TRIGGER_LABELS[run.trigger]}，运行 ${run.runId}）`, userId: run.userId });
   const since = await enabledAt(tx, run.workflowId);
-  const success = await tx.aiActionDraft.findFirst({ where: { ...autoRuns(run), createdAt: { gt: since } }, orderBy: { createdAt: "desc" }, select: { createdAt: true } });
-  const failures = await tx.auditLog.count({ where: { entityType: BREAKER_ENTITY, entityId: run.versionId, action: "auto_failed", createdAt: { gt: success?.createdAt ?? since } } });
-  if (failures >= AUTO_RUN_BREAKER.failures) await suspend(tx, run, `连续 ${AUTO_RUN_BREAKER.failures} 次自动执行失败`);
+  const failures = await tx.auditLog.findMany({ where: { entityType: BREAKER_ENTITY, entityId: run.versionId, action: "auto_failed", createdAt: { gt: since } }, orderBy: { createdAt: "desc" }, take: AUTO_RUN_BREAKER.failures, select: { createdAt: true } });
+  if (failures.length < AUTO_RUN_BREAKER.failures) return;
+  // 最近这几次失败之间没有成功过才算连续。同一版本的运行身份固定，按人缩小范围
+  const first = failures[failures.length - 1].createdAt;
+  if (!(await countAutoRuns(tx, { userId: run.userId, createdAt: { gte: first } }, { versionId: run.versionId }))) await suspend(tx, run, `连续 ${AUTO_RUN_BREAKER.failures} 次自动执行失败`);
 }
 
 /** 撤销一条草稿后调用；不是自动执行的不处理 */
-export async function recordAutoRunUndo(tx: DbClient, draft: { source: string; diffJson: string | null; executionMode: string }, now: Date): Promise<void> {
-  if (draft.source !== "workflow" || draft.executionMode !== "direct") return;
-  const run = linkedRun(draft);
-  if (!run?.auto || !run.versionId) return;
+export async function recordAutoRunUndo(tx: DbClient, draft: Pick<AiActionDraft, "source" | "executionMode" | "workflowNodeRunId">, now: Date): Promise<void> {
+  if (draft.source !== "workflow" || draft.executionMode !== "direct" || !draft.workflowNodeRunId) return;
+  const run = await tx.workflowRun.findFirst({ where: { AND: [UNATTENDED_RUN, { nodeRuns: { some: { id: draft.workflowNodeRunId } } }] }, select: { workflowId: true, versionId: true } });
+  if (!run?.versionId) return;
   const key = { workflowId: run.workflowId, versionId: run.versionId };
   const since = new Date(Math.max(now.getTime() - AUTO_RUN_BREAKER.undoWindowMs, (await enabledAt(tx, key.workflowId)).getTime()));
-  const undos = await tx.aiActionDraft.count({ where: { ...autoRuns(key), status: "UNDONE", undoneAt: { gt: since } } });
+  const undos = await countAutoRuns(tx, { status: "UNDONE", undoneAt: { gt: since } }, key);
   if (undos >= AUTO_RUN_BREAKER.undos) await suspend(tx, key, `1 小时内有 ${AUTO_RUN_BREAKER.undos} 次自动执行被撤销`);
 }
 

@@ -4,6 +4,8 @@
  * - 每个版本都新建一张审批单，回滚也一样，没有免审路径；通过后才切换 Workflow.publishedVersionId（publish-approval.ts）。
  * - 版本内容取自服务端草稿或历史版本，运行身份固定为提交发布的人；两者都不接受客户端传值。
  * - 一个流程同时只有一个审批中的版本，否则后通过的旧内容会盖掉新内容。
+ * - 自动执行的熔断按版本 id 记录（ai/actions/unattended.ts）。发布和回滚都生成新的版本 id，审批通过后即按新版本重新计数，
+ *   不需要再启用一次，即使内容与熔断过的旧版本相同；继续使用当前版本时，要先停用再启用触发才恢复。
  */
 import "server-only";
 import { aiActionMeta } from "@/lib/ai/actions/catalog";
@@ -64,8 +66,9 @@ function risksOf(actionKey: string): RiskLevel[] {
   return meta.risk === "L0" ? [] : [meta.risk];
 }
 
-function actionHandling(risks: readonly RiskLevel[]): string {
-  if (!risks.includes("L1")) return "进入待拍板，由运行身份本人确认后继续";
+/** 与网关的判断一致（ai/actions/unattended.ts 的 autoRunOf）：只有标了 unattendedL1 的动作判为 L1 时自动执行 */
+function actionHandling(actionKey: string, risks: readonly RiskLevel[]): string {
+  if (!risks.includes("L1") || aiActionMeta(actionKey)?.unattendedL1 !== true) return "进入待拍板，由运行身份本人确认后继续";
   return risks.length === 1 ? "自动执行，10 分钟内可撤销" : "按目标判级：L1 自动执行，其余进入待拍板";
 }
 
@@ -89,7 +92,7 @@ function effectOf(node: WorkflowNode, deps: readonly WorkflowDependency[]): Pick
       const meta = aiActionMeta(actionKey);
       if (meta?.access === "read") return null;
       const risks = risksOf(actionKey);
-      return { kind: "action", target: meta?.label ?? `${actionKey}（未知动作）`, risks, handling: actionHandling(risks) };
+      return { kind: "action", target: meta?.label ?? `${actionKey}（未知动作）`, risks, handling: actionHandling(actionKey, risks) };
     }
     case "approval":
       return { kind: "approval", target: `发起审批流程 ${node.config.flowKey}`, risks: [], handling: "自动发起，等待审批结果后继续" };
