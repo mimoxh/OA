@@ -1,6 +1,6 @@
 // pg 不带类型。这里只声明 workflow-sql.ts 用到的部分
 declare module "pg" {
-  type Result = { fields: { name: string }[]; rows: Record<string, unknown>[] };
+  type Result = { fields: { name: string }[]; rows: Record<string, unknown>[]; rowCount: number | null };
   interface Client {
     on(event: "error", listener: (e: Error) => void): this;
     connect(): Promise<void>;

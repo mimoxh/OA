@@ -21,7 +21,7 @@ import { MAX_NODE_PAYLOAD_BYTES } from "../../core/limits";
 import { utf8Bytes } from "../../core/schema";
 import { SandboxError, runInChild } from "../../sandbox/child";
 import { MAX_OA_TABLE_ROWS, OA_TABLES, type OaTableName } from "../../sql/oa-tables";
-import { SqlStatementError, parseOaStatement, type OaStatement } from "../../sql/statement";
+import { SqlStatementError, paramsProblem, parseOaStatement, type OaStatement } from "../../sql/statement";
 import type { NodeExecution, NodeResult, RootClient } from "../engine";
 import type { RunIdentity } from "../identity";
 import { NodeError, done, evaluateArgs } from "./value";
@@ -38,17 +38,10 @@ export type OaQueryResult = { rows: Record<string, unknown>[]; rowCount: number;
 
 const disabledProblem = () => (process.env.WORKFLOW_SQL_OA === "off" ? "查询 OA 数据的功能已停用，请联系管理员" : null);
 
-function limitsProblem(maxRows: number, timeoutMs: number): string | null {
+export function limitsProblem(maxRows: number, timeoutMs: number): string | null {
   if (!Number.isInteger(maxRows) || maxRows < 1 || maxRows > MAX_SQL_ROWS) return `行数上限应为 1 到 ${MAX_SQL_ROWS} 的整数`;
   if (!Number.isInteger(timeoutMs) || timeoutMs < MIN_SQL_TIMEOUT_MS || timeoutMs > MAX_SQL_TIMEOUT_MS) return `超时应为 ${MIN_SQL_TIMEOUT_MS} 到 ${MAX_SQL_TIMEOUT_MS} 毫秒的整数`;
   return null;
-}
-
-function paramsProblem({ params }: OaStatement, given: readonly string[]): string | null {
-  const missing = params.find((p) => !given.includes(p));
-  if (missing) return `参数 :${missing} 还没有绑定`;
-  const extra = given.find((p) => !params.includes(p));
-  return extra === undefined ? null : `语句里没有参数 :${extra}`;
 }
 
 /** 以 identity 的权限与数据范围执行一条只读查询。日期是 UTC 的 ISO 文本，是否类的列是 1 或 0 */
@@ -59,7 +52,7 @@ export async function runOaQuery(identity: RunIdentity, statement: string, param
   if (!hasPermission(identity.permissions, "workflow:manage")) throw new NodeError("permission_denied", "运行身份缺少权限 workflow:manage");
 
   const parsed = parse(statement);
-  const problem = limitsProblem(maxRows, timeoutMs) ?? paramsProblem(parsed, Object.keys(params));
+  const problem = limitsProblem(maxRows, timeoutMs) ?? paramsProblem(parsed.params, Object.keys(params));
   if (problem) throw new NodeError("node_failed", problem);
   for (const [name, v] of Object.entries(params)) {
     if (v !== null && !["string", "number", "boolean"].includes(typeof v)) throw new NodeError("node_failed", `参数 :${name} 只能是文本、数字、是否或空值`);
@@ -185,7 +178,7 @@ function validate({ config }: SqlOaNode): string | null {
   const repeated = names.find((n, i) => names.indexOf(n) !== i);
   if (repeated !== undefined) return `参数 :${repeated} 重复`;
   try {
-    return paramsProblem(parseOaStatement(config.statement), names);
+    return paramsProblem(parseOaStatement(config.statement).params, names);
   } catch (e) {
     if (e instanceof SqlStatementError) return e.message;
     throw e;

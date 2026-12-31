@@ -7,7 +7,7 @@ import { Worker } from "node:worker_threads";
 
 /** 要告诉用户的错误 */
 export class TaskError extends Error {
-  /** @param {string} message @param {"failed" | "memory" | "timeout"} [code] */
+  /** @param {string} message @param {"failed" | "memory" | "timeout" | "output_limit" | "unknown"} [code] */
   constructor(message, code = "failed") {
     super(message);
     this.code = code;

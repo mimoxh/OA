@@ -21,11 +21,21 @@ export type SandboxLimits = {
   maxOutputBytes: number;
   memoryMb: number;
   signal?: AbortSignal;
+  /** 开始执行后不再理会 signal，只有排队时可以取消。用于有副作用的任务：中途结束就不知道做没做 */
+  finishOnceStarted?: boolean;
 };
-/** failed：子进程正常报告的错误（脚本抛错、SQL 不合法、连不上），message 可以直接给用户看 */
-export type SandboxErrorCode = "timeout" | "crashed" | "memory" | "output_limit" | "invalid_output" | "failed" | "aborted";
+/**
+ * failed：子进程正常报告的错误（脚本抛错、SQL 不合法、连不上），message 可以直接给用户看。
+ * unknown：子进程报告写入已经发出，但不知道结果。
+ */
+export type SandboxErrorCode = "timeout" | "crashed" | "memory" | "output_limit" | "invalid_output" | "failed" | "unknown" | "aborted";
+/** 子进程可以报告的类别 */
+const REPLY_CODES: ReadonlySet<unknown> = new Set<SandboxErrorCode>(["memory", "timeout", "output_limit", "failed", "unknown"]);
 
 export class SandboxError extends Error {
+  /** 子进程已经启动过。为 false 时任务一定没有执行 */
+  started = false;
+
   /** detail 是子进程的错误输出，只用于日志 */
   constructor(
     readonly code: SandboxErrorCode,
@@ -146,7 +156,8 @@ export async function runInChild(entry: SandboxEntry | (string & {}), payload: u
 
 function execute(s: State, entry: string[], payload: unknown, deadline: number, limits: SandboxLimits): Promise<unknown> {
   return new Promise((resolve, reject) => {
-    const { memoryMb, maxOutputBytes, signal } = limits;
+    const { memoryMb, maxOutputBytes } = limits;
+    const signal = limits.finishOnceStarted ? undefined : limits.signal;
     const timeoutMs = Math.max(1, deadline - Date.now());
     // 堆太小时 Node 自己都启动不了
     const child = spawn(process.execPath, [`--max-old-space-size=${Math.max(32, memoryMb)}`, "--no-warnings", ...entry], {
@@ -197,6 +208,7 @@ function execute(s: State, entry: string[], payload: unknown, deadline: number, 
         if (spawnError) throw new SandboxError("crashed", "无法启动执行进程", spawnError.message);
         resolve(readReply(child, Buffer.concat(stdout).toString("utf8"), stderr));
       } catch (e) {
+        if (e instanceof SandboxError) e.started = child.pid !== undefined;
         reject(e);
       }
     };
@@ -220,6 +232,6 @@ function readReply(child: ChildProcess, text: string, stderr: string): unknown {
     reply = JSON.parse(text);
   } catch {}
   if (reply?.ok === true) return reply.value ?? null;
-  if (reply?.ok === false && typeof reply.message === "string") throw new SandboxError(reply.code === "memory" || reply.code === "timeout" ? reply.code : "failed", reply.message);
+  if (reply?.ok === false && typeof reply.message === "string") throw new SandboxError(REPLY_CODES.has(reply.code) ? (reply.code as SandboxErrorCode) : "failed", reply.message);
   throw new SandboxError("invalid_output", "执行进程的输出不是约定的 JSON", stderr);
 }

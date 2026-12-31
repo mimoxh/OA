@@ -153,9 +153,9 @@ function contentTypeOf(declared: string | undefined, body: string): string {
 }
 
 /** 发布审批就是对外部写操作的授权，没有通过审批的版本不能发出 */
-async function assertApproved({ client, run }: NodeExecution): Promise<void> {
+export async function assertApproved({ client, run }: Pick<NodeExecution, "client" | "run">): Promise<void> {
   const version = run.versionId ? await client.workflowVersion.findUnique({ where: { id: run.versionId }, select: { status: true, workflowId: true } }) : null;
-  if (version?.status !== "APPROVED" || version.workflowId !== run.workflowId) throw new NodeError("permission_denied", "只有审批通过的版本才能调用外部写接口");
+  if (version?.status !== "APPROVED" || version.workflowId !== run.workflowId) throw new NodeError("permission_denied", "只有审批通过的版本才能写入外部系统");
 }
 
 async function getWithRetry(send: () => Promise<OutboundResponse>, signal: AbortSignal): Promise<OutboundResponse> {
