@@ -19,7 +19,7 @@ const nodeId = z
   .regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/, "只能用字母、数字和下划线，不能以数字开头，最长 64 个字符")
   .refine((s) => !isReservedKey(s), "不能使用保留名称");
 /** 字段名可用中文，在表达式里直接写 nodes.a.标题 */
-const fieldKey = z
+export const fieldKey = z
   .string()
   .regex(/^[\p{L}_][\p{L}\p{N}_]{0,63}$/u, "只能用文字、数字和下划线，不能以数字开头，最长 64 个字符")
   .refine((s) => !isReservedKey(s), "不能使用保留名称");
@@ -29,7 +29,7 @@ const template = z.string();
 
 export type TypeDecl = { type: "string" | "number" | "boolean" | "any" } | { type: "array"; items: TypeDecl } | { type: "object"; fields: { key: string; type: TypeDecl }[] };
 
-const typeDecl: z.ZodType<TypeDecl> = z.lazy(() =>
+export const typeDecl: z.ZodType<TypeDecl> = z.lazy(() =>
   z.discriminatedUnion("type", [
     z.strictObject({ type: z.enum(["string", "number", "boolean", "any"]) }),
     z.strictObject({ type: z.literal("array"), items: typeDecl }),

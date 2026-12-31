@@ -16,7 +16,8 @@ type Effect = "read" | "write";
 export type WorkflowDependency =
   | { kind: "agent"; id: string; name: string; model: string | null }
   | { kind: "http"; id: string; name: string; baseUrl: string }
-  | { kind: "skill"; id: string; name: string; revision: number; effect: Effect }
+  /** call：封装的调用有副作用时，送审单上对它的说明。封装的助手、连接、工具另列一项 */
+  | { kind: "skill"; id: string; name: string; revision: number; effect: Effect; call?: Pick<SideEffectItem, "target" | "risks" | "handling"> }
   | { kind: "mcp"; serverId: string; serverName: string; toolName: string; schemaHash: string; effect: Effect };
 
 export type RiskLevel = "L1" | "L2" | "L3";
@@ -28,7 +29,7 @@ export type SideEffectItem = {
   kind: "http" | "mcp" | "skill" | "action" | "approval";
   /** 具体调用什么：方法与地址、Server 与工具、Skill 与修订号、动作名 */
   target: string;
-  /** 只有 OA 动作有等级；按目标动态判级的列出全部可能 */
+  /** 只有 OA 动作（含 Skill 封装的）有等级；按目标动态判级的列出全部可能 */
   risks: RiskLevel[];
   /** 无人值守时怎么处理 */
   handling: string;
@@ -43,7 +44,7 @@ export const RISK_COLOR: Record<RiskLevel, StatusMeta["color"]> = { L1: "green",
 export const UNATTENDED_RULES = [
   "开放自动执行的 L1 动作：自动执行，10 分钟内可撤销；超过频率上限，或因多次撤销、失败被暂停时，改为待拍板",
   "其余 L1 与全部 L2、L3 动作：进入待拍板，由运行身份本人确认后继续",
-  "有副作用的 HTTP、MCP、Skill 调用：审批通过即视为授权，自动调用",
+  "有副作用的 HTTP、MCP 调用：审批通过即视为授权，自动调用。Skill 按它封装的调用处理，封装 OA 动作的同样按等级",
 ] as const;
 
 /** 审批单里除文字字段外另存一份逐项数据，详情页按它渲染 */

@@ -9,8 +9,10 @@ import { createWorkflowConnection, deleteWorkflowConnection, setWorkflowConnecti
 import type { WorkflowConnectionInput } from "@/lib/workflow/connect/connections-shared";
 import { createWorkflowMcpServer, deleteWorkflowMcpServer, setWorkflowMcpServerEnabled, setWorkflowMcpTool, testWorkflowMcpServer, updateWorkflowMcpServer } from "@/lib/workflow/connect/mcp-servers";
 import type { McpEffect, WorkflowMcpServerInput } from "@/lib/workflow/connect/mcp-shared";
+import { createWorkflowSkill, deleteWorkflowSkill, getWorkflowSkillHistory, setWorkflowSkillEnabled, updateWorkflowSkill } from "@/lib/workflow/connect/skills";
+import type { WorkflowSkillInput } from "@/lib/workflow/connect/skills-shared";
 
-/** 表单内容由 connections.ts 与 mcp-servers.ts 校验，那里也会按数据库现值再查一次 workflow:manage */
+/** 表单内容由 connections.ts、mcp-servers.ts 与 skills.ts 校验，那里也会按数据库现值再查一次 workflow:manage */
 const id = z.string().min(1).max(100);
 const revalidate = () => revalidatePath("/settings/workflow");
 
@@ -84,4 +86,37 @@ export async function setWorkflowMcpToolAction(toolId: string, input: { enabled:
     await setWorkflowMcpTool(db, user.id, parseInput(id, toolId), input);
     revalidate();
   });
+}
+
+export async function createWorkflowSkillAction(input: WorkflowSkillInput) {
+  return runAction("workflow:manage", async (user) => {
+    await createWorkflowSkill(db, user.id, input);
+    revalidate();
+  });
+}
+
+/** 生成新的修订；已发布的流程仍用原修订 */
+export async function updateWorkflowSkillAction(skillId: string, input: WorkflowSkillInput, baseRevision: number) {
+  return runAction("workflow:manage", async (user) => {
+    await updateWorkflowSkill(db, user.id, parseInput(id, skillId), input, parseInput(z.int().min(0), baseRevision));
+    revalidate();
+  });
+}
+
+export async function setWorkflowSkillEnabledAction(skillId: string, enabled: boolean) {
+  return runAction("workflow:manage", async (user) => {
+    await setWorkflowSkillEnabled(db, user.id, parseInput(id, skillId), parseInput(z.boolean(), enabled));
+    revalidate();
+  });
+}
+
+export async function deleteWorkflowSkillAction(skillId: string) {
+  return runAction("workflow:manage", async (user) => {
+    await deleteWorkflowSkill(db, user.id, parseInput(id, skillId));
+    revalidate();
+  });
+}
+
+export async function getWorkflowSkillHistoryAction(skillId: string) {
+  return runAction("workflow:manage", (user) => getWorkflowSkillHistory(db, user.id, parseInput(id, skillId)));
 }

@@ -14,6 +14,7 @@ import { parseFormData } from "@/lib/oa/form";
 import { parseSteps, startApproval, type ApprovalStep, type FormField } from "@/lib/services/approval";
 import { APPROVAL_FLOW_TEMPLATES, approvalFlowTemplateData } from "@/lib/setup/defaults";
 import { usableMcpTool } from "../connect/mcp-servers";
+import { checkSkillArgs, resolveSkillRevision, toNode } from "../connect/skills";
 import { parseDefinitionJson } from "../core/schema";
 import type { ValidationIssue, WorkflowDefinition, WorkflowNode, WorkflowStage } from "../core/types";
 import { validateDefinition } from "../core/validate";
@@ -90,7 +91,9 @@ function effectOf(node: WorkflowNode, deps: readonly WorkflowDependency[]): Pick
     case "skill": {
       const dep = deps.find((d) => d.kind === "skill" && d.id === node.config.skillId);
       if (dep?.kind === "skill" && dep.effect === "read") return null;
-      return { kind: "skill", target: dep?.kind === "skill" ? `${dep.name} · r${dep.revision}` : `${node.config.skillId}（未登记）`, risks: [], handling: AUTHORIZED };
+      if (dep?.kind !== "skill") return { kind: "skill", target: `${node.config.skillId}（未登记）`, risks: [], handling: AUTHORIZED };
+      const { target, risks, handling } = dep.call ?? { target: "", risks: [], handling: AUTHORIZED };
+      return { kind: "skill", target: `${dep.name} · r${dep.revision}${target && `（${target}）`}`, risks, handling };
     }
     case "action": {
       const { actionKey } = node.config;
@@ -119,36 +122,57 @@ export function summarizeVersionSideEffects(definition: WorkflowDefinition, depe
 /**
  * 固定版本引用的能力。助手按提交人（即运行身份）此刻能否使用检查；HTTP 连接须已登记且启用；
  * MCP 工具固定此刻登记的定义；回滚时定义与来源版本不一致就拒绝，来源版本的参数是按旧定义写的。
- * Skill 沿用来源版本里固定的修订，没有登记的拒绝送审。它的登记表接入后从这里读取。
+ * Skill 固定此刻最新的修订，回滚时沿用来源版本的修订；它封装的助手、连接与工具按同样的规则一并固定。
  */
 async function resolveDependencies(client: DbClient, userId: string, definition: WorkflowDefinition, pinned: readonly WorkflowDependency[]) {
   const issues: ValidationIssue[] = [];
   const found = new Map<string, WorkflowDependency>();
-  const agents = definition.nodes.some((n) => n.type === "ai") ? new Map((await listWorkflowAgents(client, userId)).map((a) => [a.id, a])) : null;
-  const connectionIds = definition.nodes.flatMap((n) => (n.type === "http" ? (n.config.connectionId ?? []) : []));
-  const connections = connectionIds.length ? await client.workflowConnection.findMany({ where: { id: { in: connectionIds }, enabled: true }, select: { id: true, name: true, baseUrl: true } }) : [];
-  for (const node of definition.nodes) {
-    const need = (key: string, dep: WorkflowDependency | undefined, field: string, message: string) => {
-      if (dep) found.set(key, dep);
-      else issues.push({ code: "node_not_available", nodeId: node.id, field, message });
-    };
-    if (node.type === "ai") {
-      const agent = agents?.get(node.config.agentId ?? "");
-      const model = node.config.modelId || agent?.model || null;
-      need(`agent:${node.config.agentId}:${model}`, agent && { kind: "agent", id: agent.id, name: agent.name, model }, "config.agentId", `「${nodeTitle(node)}」使用的助手不存在，或你无权使用`);
-    } else if (node.type === "http") {
-      const connection = connections.find((c) => c.id === node.config.connectionId);
-      need(`http:${node.config.connectionId}`, connection && { kind: "http", ...connection }, "config.connectionId", `「${nodeTitle(node)}」使用的 HTTP 连接不存在或已停用`);
-    } else if (node.type === "skill") {
-      const { skillId } = node.config;
-      need(`skill:${skillId}`, pinned.find((d) => d.kind === "skill" && d.id === skillId), "config.skillId", `「${nodeTitle(node)}」使用的 Skill 没有登记`);
-    } else if (node.type === "mcp") {
-      const { serverId, toolName } = node.config;
-      const from = pinned.find((d) => d.kind === "mcp" && d.serverId === serverId && d.toolName === toolName);
-      const usable = await usableMcpTool(client, serverId, toolName, from?.kind === "mcp" ? from : undefined);
-      const problem = "problem" in usable ? usable.problem : "";
-      need(`mcp:${serverId}:${toolName}`, "problem" in usable ? undefined : usable.dependency, "config.toolName", `「${nodeTitle(node)}」不能使用：${problem}`);
+  let agents: ReturnType<typeof listWorkflowAgents> | undefined;
+  /** 固定一个节点引用的能力，返回不能使用的原因 */
+  const resolve = async (node: WorkflowNode): Promise<{ field: string; problem: string } | null> => {
+    switch (node.type) {
+      case "ai": {
+        const agent = (await (agents ??= listWorkflowAgents(client, userId))).find((a) => a.id === node.config.agentId);
+        if (!agent) return { field: "config.agentId", problem: "使用的助手不存在，或你无权使用" };
+        const model = node.config.modelId || agent.model || null;
+        found.set(`agent:${agent.id}:${model}`, { kind: "agent", id: agent.id, name: agent.name, model });
+        return null;
+      }
+      case "http": {
+        const connection = await client.workflowConnection.findFirst({ where: { id: node.config.connectionId ?? "", enabled: true }, select: { id: true, name: true, baseUrl: true } });
+        if (!connection) return { field: "config.connectionId", problem: "使用的 HTTP 连接不存在或已停用" };
+        found.set(`http:${connection.id}`, { kind: "http", ...connection });
+        return null;
+      }
+      case "mcp": {
+        const { serverId, toolName } = node.config;
+        const from = pinned.find((d) => d.kind === "mcp" && d.serverId === serverId && d.toolName === toolName);
+        const usable = await usableMcpTool(client, serverId, toolName, from?.kind === "mcp" ? from : undefined);
+        if ("problem" in usable) return { field: "config.toolName", problem: `不能使用：${usable.problem}` };
+        found.set(`mcp:${serverId}:${toolName}`, usable.dependency);
+        return null;
+      }
+      case "skill": {
+        const { skillId, args } = node.config;
+        const from = pinned.find((d) => d.kind === "skill" && d.id === skillId);
+        const skill = await resolveSkillRevision(client, skillId, from?.kind === "skill" ? from.revision : undefined);
+        const problem = "problem" in skill ? skill.problem : checkSkillArgs(skill.content.params, args.map((a) => a.key));
+        if ("problem" in skill || problem) return { field: "config.skillId", problem: `不能使用：${problem}` };
+        const { id, name, revision } = skill;
+        const inner = toNode(skill.content);
+        const blocked = await resolve(inner);
+        if (blocked) return { field: "config.skillId", problem: `使用的 Skill「${name}」${blocked.problem}` };
+        const effect = effectOf(inner, [...found.values()]);
+        found.set(`skill:${id}`, { kind: "skill", id, name, revision, ...(effect ? { effect: "write", call: { target: effect.target, risks: effect.risks, handling: effect.handling } } : { effect: "read" }) });
+        return null;
+      }
+      default:
+        return null;
     }
+  };
+  for (const node of definition.nodes) {
+    const blocked = await resolve(node);
+    if (blocked) issues.push({ code: "node_not_available", nodeId: node.id, field: blocked.field, message: `「${nodeTitle(node)}」${blocked.problem}` });
   }
   return { dependencies: [...found.values()], issues };
 }
