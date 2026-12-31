@@ -5,7 +5,7 @@
  * - 不给模型提供任何工具：读写数据都由流程里的动作节点完成。
  * - 指定字段时逐项校验返回的 JSON，不合格就带着错误让模型修正一次，仍不合格则失败。
  */
-import { streamChatCompletion, type AiChatMessage, type AiUsage } from "@/lib/ai/client";
+import { streamChatCompletion, type AiChatMessage, type AiEndpointConfig, type AiUsage, type ChatRequest } from "@/lib/ai/client";
 import { agentEndpoint, effectiveModel } from "@/lib/ai/runtime";
 import { parseStringArray } from "@/lib/ai/shared";
 import { isAgentVisibleTo, loadAiViewer, visibleAiAgentWhere } from "@/lib/ai/visibility";
@@ -44,13 +44,7 @@ export const aiNode: NodeAdapters["ai"] = {
     const usages: (AiUsage | undefined)[] = [];
     const call = async () => {
       await x.countAiCall();
-      const r = await streamChatCompletion(endpoint, { model, messages, temperature: agent.temperature, signal: x.signal });
-      usages.push(r.usage);
-      if (r.finishReason === "content_filter") throw new NodeError("node_failed", "内容被模型服务拦截");
-      if (r.finishReason === "length") throw new NodeError("node_failed", "模型的回复超过长度上限，被截断");
-      const content = r.content.trim();
-      if (!content) throw new NodeError("node_failed", "模型没有返回内容");
-      return content;
+      return completeText(endpoint, { model, messages, temperature: agent.temperature, signal: x.signal }, (usage) => usages.push(usage));
     };
     const finish = (result: Record<string, unknown>) => done({ ...result, [AI_META_KEY]: { agent: agent.botUser.name, model, calls: usages.length, usage: totalUsage(usages) } satisfies AiNodeMeta });
 
@@ -69,13 +63,25 @@ export const aiNode: NodeAdapters["ai"] = {
 
 const render = (source: string, scope: ExpressionContext) => renderTemplate(parseTemplate(source), scope).trim();
 
-async function loadAgent(client: RootClient, agentId: string, userId: string) {
+/** 一次完整的回复；被拦截、截断或为空都算失败 */
+export async function completeText(endpoint: AiEndpointConfig, request: ChatRequest, onUsage?: (usage: AiUsage | undefined) => void): Promise<string> {
+  const r = await streamChatCompletion(endpoint, request);
+  onUsage?.(r.usage);
+  if (r.finishReason === "content_filter") throw new NodeError("node_failed", "内容被模型服务拦截");
+  if (r.finishReason === "length") throw new NodeError("node_failed", "模型的回复超过长度上限，被截断");
+  const content = r.content.trim();
+  if (!content) throw new NodeError("node_failed", "模型没有返回内容");
+  return content;
+}
+
+/** userId 能用且 AI 节点支持的助手；画布的「AI 生成」与运行共用 */
+export async function loadAgent(client: RootClient, agentId: string, userId: string) {
   const [agent, viewer] = await Promise.all([
     client.aiAgent.findUnique({ where: { id: agentId }, include: { provider: true, botUser: { select: { name: true, active: true } } } }),
     loadAiViewer(client, userId),
   ]);
   // 不存在与看不到用同一提示，不泄露他人的私有助手
-  if (!agent || !viewer || !isAgentVisibleTo(agent, viewer)) throw new NodeError("permission_denied", "助手不存在，或运行身份无权使用");
+  if (!agent || !viewer || !isAgentVisibleTo(agent, viewer)) throw new NodeError("permission_denied", "助手不存在或无权使用");
   if (agent.provider.kind === "HERMES") throw new NodeError("node_not_available", "AI 节点暂不支持 Hermes 助手");
   if (!agent.enabled || !agent.botUser.active) throw new NodeError("node_failed", `助手「${agent.botUser.name}」已停用`);
   if (!agent.provider.enabled) throw new NodeError("node_failed", `助手「${agent.botUser.name}」使用的模型服务已停用`);
@@ -99,7 +105,7 @@ export async function listWorkflowAgents(client: DbClient, userId: string): Prom
 }
 
 /** 与聊天中切换模型的规则一致：只能选助手的模型服务里列出的模型 */
-function pickModel(agent: Awaited<ReturnType<typeof loadAgent>>, modelId: string | undefined): string {
+export function pickModel(agent: Awaited<ReturnType<typeof loadAgent>>, modelId: string | undefined): string {
   const own = effectiveModel(agent, agent.provider);
   if (modelId && modelId !== own) {
     const models = parseStringArray(agent.provider.models);
@@ -130,15 +136,21 @@ function describeType(t: TypeDecl): string {
 const formatInstructions = (fields: readonly (FieldDecl & { label?: string })[]) =>
   ["只输出一个 JSON 对象，不要输出其他文字，也不要用代码块包裹。必须包含以下全部字段：", ...fields.map((f) => `- ${JSON.stringify(f.key)}：${describeType(f.type)}${f.label ? `。含义：${f.label}` : ""}`)].join("\n");
 
-function parseFields(content: string, fields: readonly FieldDecl[]): { value: Record<string, unknown>; problems: string[] } {
+/** 解析模型返回的 JSON 对象，允许包在代码块里；不是对象时返回问题说明 */
+export function parseJsonObject(content: string): Record<string, unknown> | string {
   const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n?```$/i.exec(content);
   let json: unknown;
   try {
     json = JSON.parse(fenced ? fenced[1] : content);
   } catch {
-    return { value: {}, problems: ["不是合法的 JSON"] };
+    return "不是合法的 JSON";
   }
-  if (!isRecord(json)) return { value: {}, problems: ["不是 JSON 对象"] };
+  return isRecord(json) ? json : "不是 JSON 对象";
+}
+
+function parseFields(content: string, fields: readonly FieldDecl[]): { value: Record<string, unknown>; problems: string[] } {
+  const json = parseJsonObject(content);
+  if (typeof json === "string") return { value: {}, problems: [json] };
   const problems: string[] = [];
   return { value: conformFields(json, fields, problems), problems };
 }

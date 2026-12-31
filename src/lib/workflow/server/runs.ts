@@ -181,7 +181,7 @@ async function contentOf(client: DbClient, run: Pick<RunRow, "id" | "retryOfId" 
     },
   });
   const parsed = parseDefinitionJson(definitionJson);
-  // 执行器把未通过也记为 SUCCEEDED（有结果），显示时区分开；输出过期清空后分不出来
+  // 执行器把未通过也记为 SUCCEEDED（有结果），显示时区分开；输出过期清空时标记会留下（retention.ts）
   const rejectable = parsed.ok ? parsed.definition.nodes.filter((n) => canReject(n.type)).map((n) => n.id) : [];
   const marked = rejectable.length ? await client.workflowNodeRun.findMany({ where: { runId: run.id, nodeId: { in: rejectable }, status: "SUCCEEDED", outputJson: { contains: `"${REJECTED_KEY}":true` } }, select: { id: true } }) : [];
   const rejected = new Set(marked.map((r) => r.id));

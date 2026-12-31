@@ -43,6 +43,23 @@ export const absoluteRect = (nodes: NodeIndex, node: WorkflowNode): Rect => ({ .
 
 export const overlaps = (a: Rect, b: Rect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 
+export type Corner = "bottom-right" | "bottom-left" | "top-right" | "top-left";
+
+/** 把 size 大小的浮层放在画布哪个角，挡住的节点面积最小；一样时靠前的优先。top 为顶部工具栏占用的高度，nodes 与 canvas 同为屏幕坐标 */
+export function clearestCorner(canvas: Size, size: Size, nodes: readonly Rect[], { margin, top }: { margin: number; top: number }): Corner {
+  const right = canvas.width - size.width - margin;
+  const bottom = canvas.height - size.height - margin;
+  const corners: [Corner, Point][] = [
+    ["bottom-right", { x: right, y: bottom }],
+    ["bottom-left", { x: margin, y: bottom }],
+    ["top-right", { x: right, y: top }],
+    ["top-left", { x: margin, y: top }],
+  ];
+  const covered = ({ x, y }: Point) =>
+    nodes.reduce((sum, n) => sum + Math.max(0, Math.min(x + size.width, n.x + n.width) - Math.max(x, n.x)) * Math.max(0, Math.min(y + size.height, n.y + n.height) - Math.max(y, n.y)), 0);
+  return corners.map(([corner, at]) => ({ corner, area: covered(at) })).reduce((best, c) => (c.area < best.area ? c : best)).corner;
+}
+
 /** 循环体内节点的最小坐标 */
 export const LOOP_ORIGIN: Point = { x: LOOP_PADDING, y: LOOP_HEADER + LOOP_PADDING / 2 };
 

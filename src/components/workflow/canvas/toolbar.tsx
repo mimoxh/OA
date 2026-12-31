@@ -17,12 +17,13 @@ import {
   Network,
   Plus,
   Redo2,
+  Sparkles,
   SquareDashedMousePointer,
   Trash2,
   Undo2,
 } from "lucide-react";
 import { Panel, useReactFlow, useViewport } from "@xyflow/react";
-import { IconButton } from "@/components/ui/button";
+import { Button, IconButton } from "@/components/ui/button";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { cn } from "@/lib/utils";
 import { alignNodes, distributeNodes, outermost, type AlignMode } from "@/lib/workflow/editor/operations";
@@ -62,6 +63,11 @@ export function CanvasToolbar({ boxSelect, onBoxSelect }: { boxSelect: boolean; 
     <Panel position="top-center" className="flex items-center gap-0.5 rounded-[10px] border border-line bg-canvas p-1 shadow-pop" role="toolbar" aria-label="画布工具">
       {canEdit && (
         <>
+          <Button variant="ghost" size="sm" onClick={commands.generate} data-workflow-generate>
+            <Sparkles className="size-3.5" />
+            AI 生成
+          </Button>
+          <Divider />
           <Tool label="撤销" shortcut="Ctrl+Z" disabled={!canUndo} onClick={store.undo}>
             <Undo2 />
           </Tool>

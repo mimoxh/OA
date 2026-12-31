@@ -26,6 +26,7 @@ import { DRAFT_TIMEOUT_MS } from "@/lib/workflow/server/nodes/oa-write";
 import { previewWorkflowPublish, submitWorkflowVersion } from "@/lib/workflow/server/publish";
 import { definitionHash } from "@/lib/workflow/server/publish-approval";
 import { rerunWorkflow } from "@/lib/workflow/server/rerun";
+import { purgeExpiredPayloads } from "@/lib/workflow/server/retention";
 import { runWorkflowTick } from "@/lib/workflow/server/runner";
 import { getWorkflowRun, getWorkflowRunNode, startPublishedRun, startTrialRun } from "@/lib/workflow/server/runs";
 import { createWorkflowTrigger, deleteWorkflowTrigger, listWorkflowTriggers, runTriggerTick, setWorkflowTriggerEnabled, updateWorkflowTrigger } from "@/lib/workflow/server/triggers";
@@ -317,6 +318,23 @@ describe("人工审批", () => {
     await db.$transaction((tx) => withdrawApproval(tx, { instanceId: inst.id, userId: "editor" }));
     const ended = await later(bare.id, 0);
     assert.deepEqual([ended.status, ended.output.status], ["REJECTED", "withdrawn"], ended.why);
+  });
+
+  it("输出过期清空后，未通过的节点仍显示未通过，不变成成功", async () => {
+    const r = await run(flow(approval()));
+    await decide("REJECT");
+    await later(r.id, 0);
+    const statuses = async () => Object.fromEntries((await getWorkflowRun(db, "editor", r.id)).content!.nodes.map((n) => [n.nodeId, n.status]));
+    const before = await statuses();
+    assert.equal(before.w, "REJECTED");
+
+    const expired = new Date(Date.now() + 31 * 86_400_000);
+    const count = (await purgeExpiredPayloads(db, expired)).nodeRuns;
+    assert.equal((await purgeExpiredPayloads(db, expired, { dryRun: false })).nodeRuns, count);
+    const row = await db.workflowNodeRun.findUniqueOrThrow({ where: { id: r.w!.id } });
+    assert.deepEqual([row.inputJson, row.outputJson], [null, '{"$rejected":true}'], "正文清空，只留标记");
+    assert.deepEqual(await statuses(), before);
+    assert.deepEqual([(await purgeExpiredPayloads(db, expired)).nodeRuns, (await purgeExpiredPayloads(db, expired, { dryRun: false })).nodeRuns], [0, 0], "不会反复清理同一条");
   });
 
   it("回调在事务内只唤醒等待的节点，不发网络请求", async () => {

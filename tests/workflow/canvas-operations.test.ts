@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { WorkflowDefinition, WorkflowNode } from "@/lib/workflow/core/types";
 import { validateDefinition } from "@/lib/workflow/core/validate";
-import { LOOP_ORIGIN, absolutePosition, absoluteRect, indexNodes, nodeSize, overlaps } from "@/lib/workflow/editor/geometry";
+import { LOOP_ORIGIN, absolutePosition, absoluteRect, clearestCorner, indexNodes, nodeSize, overlaps } from "@/lib/workflow/editor/geometry";
 import { autoLayout, readingOrder } from "@/lib/workflow/editor/layout";
 import { addNode, addProblem, alignNodes, connect, connectProblem, copyNodes, distributeNodes, loopAt, moveNodes, nextSteps, pasteNodes, removeElements, resizeLoop, setParent, updateNode } from "@/lib/workflow/editor/operations";
 import { outletsOf } from "@/lib/workflow/editor/node-catalog";
@@ -198,5 +198,20 @@ describe("自动布局与阅读顺序", () => {
   });
   it("列表按执行先后，循环体紧跟循环并缩进", () => {
     assert.deepEqual(readingOrder(d).map(({ node, depth }) => `${depth}${node.id}`), ["0start", "0c", "0yes", "0no", "0l", "1x", "1y", "0end"]);
+  });
+});
+
+describe("缩略图避让", () => {
+  const canvas = { width: 800, height: 400 };
+  const size = { width: 160, height: 110 };
+  const at = (x: number, y: number) => ({ x, y, width: 208, height: 56 });
+  const pick = (...nodes: ReturnType<typeof at>[]) => clearestCorner(canvas, size, nodes, { margin: 15, top: 72 });
+  it("默认右下角；被节点占用时换到空着的角；都占用时选挡得最少的", () => {
+    assert.equal(pick(), "bottom-right");
+    assert.equal(pick(at(300, 180)), "bottom-right");
+    assert.equal(pick(at(600, 330)), "bottom-left");
+    assert.equal(pick(at(600, 330), at(20, 330)), "top-right");
+    assert.equal(pick(at(600, 330), at(20, 330), at(600, 90)), "top-left");
+    assert.equal(pick(at(600, 330), at(20, 330), at(600, 90), at(150, 90)), "top-left");
   });
 });

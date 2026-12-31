@@ -34,6 +34,7 @@ import { WorkflowTriggersDrawer } from "../workflow-triggers-drawer";
 import { BottomPanel, type PanelTab } from "./bottom-panel";
 import { WorkflowCanvas } from "./canvas";
 import { EditorContext, useStoreState, type EditorCommands, type EditorContextValue } from "./context";
+import { GenerateDialog } from "./generate-dialog";
 import { Inspector } from "./inspector";
 import { NodeLibrary } from "./library";
 import { FIT_VIEW } from "./toolbar";
@@ -99,6 +100,7 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, options
   const [membersOpen, setMembersOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [triggersOpen, setTriggersOpen] = useState(false);
+  const [generating, setGenerating] = useState(false);
   /** 正在送审的草稿修订号 */
   const [publishing, setPublishing] = useState<number | null>(null);
   const [statuses, setNodeStatuses] = useState<NodeStatuses | null>(null);
@@ -191,6 +193,7 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, options
         // 等画布画完新位置再缩放
         requestAnimationFrame(() => void flow.fitView(FIT_VIEW));
       },
+      generate: () => setGenerating(true),
       focusNode,
       focusIssue(issue) {
         if (issue.nodeId) focusNode(issue.nodeId, issue.field);
@@ -385,6 +388,22 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, options
             <Dialog open={publishing !== null} onOpenChange={(open) => !open && setPublishing(null)}>
               {publishing !== null && <PublishDialog workflowId={workflowId} name={name} target={{ baseRevision: publishing }} onClose={() => setPublishing(null)} />}
             </Dialog>
+            <Dialog open={generating} onOpenChange={setGenerating}>
+              {generating && (
+                <GenerateDialog
+                  workflowId={workflowId}
+                  agents={options.agents}
+                  labels={labels}
+                  onClose={() => setGenerating(false)}
+                  onApply={(next) => {
+                    store.commit(next, { select: [] });
+                    setGenerating(false);
+                    requestAnimationFrame(() => void flow.fitView(FIT_VIEW));
+                    toast.success("已填入画布，检查后再保存");
+                  }}
+                />
+              )}
+            </Dialog>
           </header>
           {conflict && (
             <div role="alert" className="flex shrink-0 flex-wrap items-center gap-3 border-b border-line bg-tag-yellow px-4 py-2 text-[13px] text-tag-yellow-ink">
@@ -409,7 +428,7 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, options
             {canEdit && <NodeLibrary />}
             <div className="min-w-0 flex-1">
               {view === "canvas" ? (
-                <WorkflowCanvas />
+                <WorkflowCanvas panelOpen={panel.open} />
               ) : (
                 <div className="h-full overflow-y-auto px-4 py-2">
                   <NodeList

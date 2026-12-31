@@ -17,6 +17,8 @@ export type EditorCommands = {
   remove: (id?: string) => void;
   selectAll: () => void;
   layout: () => void;
+  /** 打开「AI 生成」 */
+  generate: () => void;
   /** 选中节点并移到视野内；给出 field 时聚焦到该配置项 */
   focusNode: (id: string, field?: string) => void;
   focusIssue: (issue: ValidationIssue) => void;

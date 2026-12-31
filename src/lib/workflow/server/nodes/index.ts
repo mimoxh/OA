@@ -12,7 +12,7 @@ import { skillNode } from "./skill";
 import { startNode } from "./start";
 import { transformNode } from "./transform";
 
-export { AI_META_KEY, listWorkflowAgents, type AiNodeMeta } from "./ai";
+export { AI_META_KEY, completeText, listWorkflowAgents, loadAgent, parseJsonObject, pickModel, type AiNodeMeta } from "./ai";
 export { workflowActionCatalog, workflowActionOptions } from "./oa-read";
 export { readRunInput } from "./start";
 

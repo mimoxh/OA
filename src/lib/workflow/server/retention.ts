@@ -1,17 +1,20 @@
 /**
  * 运行数据的保留期与定时维护（不依赖 next/*），由执行器的轮询带起（runner.ts），AI_WORKFLOW_RUNNER=off 时不运行。
  *
- * 到期只清空节点的输入输出；运行与节点的状态、耗时、错误类别一直保留，超过元数据保留期的只计数。
+ * 到期只清空节点的输入输出，「未通过」的标记留下；运行与节点的状态、耗时、错误类别一直保留，超过元数据保留期的只计数。
  * 默认只统计不清理，确认数量后设 AI_WORKFLOW_RETENTION=purge 才真正清空，清空后无法恢复。
  */
 import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
 import { audit } from "@/lib/services/notify";
+import { REJECTED_KEY, isRejected } from "../core/exits";
 import { NODE_PAYLOAD_RETENTION_DAYS, RUN_METADATA_RETENTION_DAYS } from "../core/limits";
 import type { RootClient } from "./engine";
 import { cancelIdleStepRuns } from "./rerun";
 
 const DAY = 86_400_000;
+/** 未通过的节点清空后只剩标记：执行器把它也记为 SUCCEEDED，没有标记就会显示成「成功」 */
+const REJECTED_ONLY = JSON.stringify({ [REJECTED_KEY]: true });
 const BATCH = 500;
 /** 一次最多清理的批数，剩下的下次再清，不长时间占用执行器 */
 const MAX_BATCHES = 40;
@@ -31,7 +34,7 @@ export async function purgeExpiredPayloads(client: RootClient, now: Date, { dryR
   const ended = { status: { in: ["SUCCEEDED", "REJECTED", "FAILED", "CANCELLED"] } } satisfies Prisma.WorkflowRunWhereInput;
   const due: Prisma.WorkflowNodeRunWhereInput = {
     AND: [
-      { OR: [{ inputJson: { not: null } }, { outputJson: { not: null } }] },
+      { OR: [{ inputJson: { not: null } }, { AND: [{ outputJson: { not: null } }, { outputJson: { not: REJECTED_ONLY } }] }] },
       // 没开始执行的节点没有到期时间，按运行的创建时间算
       { OR: [{ payloadExpiresAt: { lte: now } }, { payloadExpiresAt: null, run: { createdAt: { lte: before(payloadDays) } } }] },
       { run: ended },
@@ -44,7 +47,11 @@ export async function purgeExpiredPayloads(client: RootClient, now: Date, { dryR
   for (let i = 0; i < MAX_BATCHES; i++) {
     const ids = (await client.workflowNodeRun.findMany({ where: due, take: BATCH, select: { id: true } })).map((r) => r.id);
     if (!ids.length) break;
-    nodeRuns += (await client.workflowNodeRun.updateMany({ where: { id: { in: ids } }, data: { inputJson: null, outputJson: null } })).count;
+    const marked = await client.workflowNodeRun.findMany({ where: { id: { in: ids }, outputJson: { contains: `"${REJECTED_KEY}":true` } }, select: { id: true, outputJson: true } });
+    const rejected = marked.filter((r) => isRejected(JSON.parse(r.outputJson!))).map((r) => r.id);
+    const purge = (where: Prisma.WorkflowNodeRunWhereInput, outputJson: string | null) => client.workflowNodeRun.updateMany({ where, data: { inputJson: null, outputJson } });
+    if (rejected.length) nodeRuns += (await purge({ id: { in: rejected } }, REJECTED_ONLY)).count;
+    nodeRuns += (await purge({ id: { in: ids, notIn: rejected } }, null)).count;
     if (ids.length < BATCH) break;
   }
   if (nodeRuns) await audit(client, { entityType: "workflow_retention", entityId: "node_payload", action: "payload_purged", detail: `清空 ${nodeRuns} 条过期节点记录的输入输出，执行记录保留` });

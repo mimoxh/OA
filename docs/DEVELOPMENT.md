@@ -120,6 +120,31 @@ pnpm next dev --port 3103
 
 Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开隔离实例，并把 `COLLAB_PUBLIC_URL` / `REALTIME_PUBLIC_URL` 设成同一主机。以 http 跑生产构建（`next start`）时另设 `SESSION_COOKIE_SECURE=false`，生产环境的会话 Cookie 默认带 `Secure`。用 Orca 浏览器模拟手机时用 `orca viewport --width 390 --height 844 --scale 1 --mobile`（`--scale 3` 点击会落错位置），每次 `goto` 之后重新设置。
 
+## AI 工作流
+
+扩展插件 `workflow`，**默认停用**，在「设置 › 应用管理」启用。停用时没有入口，页面、Action、接口与执行器都拒绝，其他模块不受影响。入口在 `/studio/workflows`，代码在 `src/lib/workflow`：
+
+- `core/`：定义的结构、表达式与校验，编辑器和服务端共用。`validateDefinition` 的 `draft` 只拦非法内容，允许没填完；`trial` / `publish` 再查完整性。
+- `server/`：流程、发布、触发、执行器（由 `server/realtime.ts` 带起）与各类节点。每个入口都经 `access.ts` 校验。
+- `connect/`：HTTP 连接、MCP Server 与 Skill 的登记。对外请求一律走 `outbound.ts`，不要直接用 `fetch`。
+- `editor/`：画布的纯逻辑，不依赖 React。
+
+几条约束：
+
+- 草稿改动只在画布上，保存、发布、运行都由人触发。画布「AI 生成」（`src/lib/workflow/server/generate.ts`）只返回校验过的定义，不写库；模型给的定义不合法时只列出问题，不进画布。
+- 正式版本要经审批，审批后内容固定（`contentHash`）。运行与重跑以运行身份此刻的权限执行。
+- MCP 返回的内容不能进入 AI 的系统提示词（`core/untrusted.ts`）。新增会转手外部内容的节点时，要在这里标出来。
+- 未通过的节点在库里也是 `SUCCEEDED`，靠输出里的 `$rejected` 区分，清理过期输出时会留下这个标记。
+
+运维：
+
+- 数据库是三个纯增量迁移：`0042` 核心表、`0043` 连接 / MCP / Skill、`0044` 触发器与事件。只新建表，另给 `AiActionDraft` 加一个可空列 `workflowNodeRunId`，不改写已有数据。
+- **先停再查**：设 `AI_WORKFLOW_RUNNER=off` 并重启实时服务，触发、运行和定时维护都停，排队的运行留在库里，恢复后继续；停机期间错过的定时触发不补跑；页面仍可查看。只想停一条流程就在列表里停用它。
+- **停用功能**：在应用管理里停用插件，数据都保留。正在执行的运行在下一个节点前以「AI 工作流插件已停用」失败，排队和等待中的留着，重新启用后继续。
+- **回退版本**：先停用插件，再换回旧版本。迁移不用撤销，旧版本不读这些表和列；不要手动删表，重新升级后数据还在。升级前的自动备份在 `backups/`，只有要放弃升级后的全部数据时才用它恢复。
+- 清理过期的节点输入输出：先看日志里报告的条数，再设 `AI_WORKFLOW_RETENTION=purge`，见下面的环境变量表。
+- `pnpm typecheck` 与两个打包脚本（`docker:bundle-server`、`desktop:bundle-server`）自带 4 GB 堆上限，不用手动设 `NODE_OPTIONS`；自己设了 `--max-old-space-size` 时，打包脚本以你的为准（`scripts/build-heap.mjs`）。
+
 ## IM / 实时架构
 
 写入路径：Server Action（`runAction` 包 `withRealtimeBuffer`）→ 事务内 `queueEvent` 暂存事件 → 事务提交后 `flush()` → `publish()` → 实时服务 → 在线客户端。数据库是唯一事实源；客户端断线后按 `seq` 重新拉取补齐，事件只做「刷新提示」。

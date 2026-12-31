@@ -62,6 +62,7 @@ export type IssueCode =
   | "node_not_available"
   | "write_not_allowed"
   | "unknown_action"
+  | "unknown_resource"
   | "too_many_nodes"
   | "too_many_edges"
   | "loop_too_deep"

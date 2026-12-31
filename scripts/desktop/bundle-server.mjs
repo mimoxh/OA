@@ -11,6 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
+import { withBuildHeap } from "../build-heap.mjs";
 import { flattenPnpm } from "./flatten-pnpm.mjs";
 import { copyPdfjsAssets } from "./pdfjs-assets.mjs";
 import { generateMigration } from "./migration.mjs";
@@ -26,7 +27,7 @@ function step(msg) {
 
 function run(command, env) {
   // Windows 上 pnpm 是 .cmd 脚本，需要经 shell 启动；整条命令以字符串传入
-  const r = spawnSync(command, { cwd: ROOT, stdio: "inherit", env: { ...process.env, ...env }, shell: true });
+  const r = spawnSync(command, { cwd: ROOT, stdio: "inherit", env: { ...process.env, NODE_OPTIONS: withBuildHeap(), ...env }, shell: true });
   if (r.status !== 0) throw new Error(`${command} 失败（退出码 ${r.status}）`);
 }
 

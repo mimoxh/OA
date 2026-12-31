@@ -2,7 +2,7 @@
 
 import { useMemo, useRef, useState, type DragEvent } from "react";
 import { toast } from "sonner";
-import { Background, BackgroundVariant, MarkerType, MiniMap, ReactFlow, useReactFlow, type AriaLabelConfig, type Edge, type OnEdgesChange, type OnNodesChange } from "@xyflow/react";
+import { Background, BackgroundVariant, MarkerType, ReactFlow, useReactFlow, type AriaLabelConfig, type Edge, type OnEdgesChange, type OnNodesChange } from "@xyflow/react";
 import type { StatusMeta } from "@/lib/labels";
 import type { WorkflowDefinition, WorkflowNode, WorkflowNodeType } from "@/lib/workflow/core/types";
 import { GRID, absoluteRect, ancestorsOf, indexNodes, nodeSize, type Point } from "@/lib/workflow/editor/geometry";
@@ -11,6 +11,7 @@ import { connect, connectProblem, loopAt, moveNodes, outermost, placeProblem, re
 import { useDefinition, useEditor, useSelection } from "./context";
 import { NODE_DRAG_TYPE } from "./library";
 import { nodeTypes, type FlowNode } from "./nodes";
+import { CanvasMiniMap } from "./minimap";
 import { CanvasToolbar, FIT_VIEW } from "./toolbar";
 
 const DIRECTIONS: Record<string, string> = { up: "上", down: "下", left: "左", right: "右" };
@@ -47,7 +48,7 @@ function flowNode(node: WorkflowNode, p: { selected: boolean; errors: number; st
   return flow;
 }
 
-export function WorkflowCanvas() {
+export function WorkflowCanvas({ panelOpen }: { panelOpen: boolean }) {
   const { store, canEdit, errors, statuses, labels, commands } = useEditor();
   const definition = useDefinition();
   const selection = useSelection();
@@ -197,7 +198,7 @@ export function WorkflowCanvas() {
         ariaLabelConfig={ARIA}
       >
         <Background variant={BackgroundVariant.Dots} gap={GRID * 2} size={1} />
-        <MiniMap pannable zoomable className="max-lg:hidden" style={{ width: 160, height: 110 }} />
+        <CanvasMiniMap avoid={panelOpen} />
         <CanvasToolbar boxSelect={boxSelect} onBoxSelect={setBoxSelect} />
       </ReactFlow>
     </div>
