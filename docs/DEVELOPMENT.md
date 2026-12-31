@@ -137,6 +137,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 - OA 写动作不需要 `ai:use` 或 AI 助手：待确认的操作进收件箱「审批待办」，执行回执与流程通知进「工作流通知」（`ai/actions/receipt-sink.ts`、`src/lib/inbox/workflow.ts`）。只有运行身份本人能看和操作，超级管理员也不例外；通知只写流程和动作的名称，不写业务内容。
 - 连接、MCP Server、Skill 有引用时不能删除，范围见 `server/references.ts`；历史版本不算引用。引用列表里打不开的流程只给数量，不给名称，`workflow:manage` 也一样。
 - MCP 返回的内容不能进入 AI 的系统提示词（`core/untrusted.ts`）。新增会转手外部内容的节点时，要在这里标出来。
+- 不可信的代码与 SQL 只能经 `sandbox/child.ts` 的 `runInChild` 在子进程里执行（入口在 `server/workers`）：环境变量清空，每个进程最多同时两个，超时、超内存或输出超限就强制结束。`workflow-sql` 不判断地址与文件路径能否访问，由调用方先查。新增入口时改 `scripts/sandbox-bundle.mjs`，两个打包脚本共用它；开发时由 Node 直接运行 `.ts`，需要 Node 22.6 以上。
 - 未通过的节点在库里也是 `SUCCEEDED`，靠输出里的 `$rejected` 区分，清理过期输出时会留下这个标记。
 
 运维：

@@ -13,6 +13,7 @@ import { migrateLegacyPersonalTodoProjects } from "@/lib/pms/personal";
 import { STALE_CALL_MS, type BotWorkingState, type CallPeerInfo } from "@/lib/im/types";
 import { botStatusKey } from "@/lib/bots/status-shared";
 import { parseUrlBounded } from "@/lib/url/bounded";
+import { stopSandbox } from "@/lib/workflow/sandbox/child";
 import { startWorkflowRunner } from "@/lib/workflow/server/runner";
 import {
   countsForPresence,
@@ -730,6 +731,7 @@ async function shutdown() {
   stopProactiveScheduler();
   stopStaleOrcaNotifier();
   stopWorkflowRunner();
+  stopSandbox();
   if (presenceSyncTimer) clearInterval(presenceSyncTimer);
   await Promise.allSettled([...allSockets].map((client) => leaveCallRoom(client)));
   if (redisReady && redisPub) {

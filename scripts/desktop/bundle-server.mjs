@@ -3,6 +3,7 @@
  *   node.exe                 与构建机相同版本的 Node（better-sqlite3 原生模块按它的 ABI 编译）
  *   app/server.js …          Next standalone（目录联接已展开为真实文件，可随安装包移动）
  *   app/oa-server.mjs        网关 + 迁移 + 启动入口；oa-collab.mjs / oa-realtime.mjs 为协同与实时服务
+ *   app/oa-workflow-*.mjs    工作流沙箱子进程，用同一个 node.exe 启动；oa-quickjs.wasm 须在同一目录
  *   app/migrations/*.sql     数据库迁移
  * 由 desktop 的 build 脚本在 tauri build 之前调用。
  */
@@ -14,6 +15,7 @@ import * as esbuild from "esbuild";
 import { withBuildHeap } from "../build-heap.mjs";
 import { flattenPnpm } from "./flatten-pnpm.mjs";
 import { copyPdfjsAssets } from "./pdfjs-assets.mjs";
+import { SANDBOX_ENTRIES, SANDBOX_EXTERNAL, copyQuickjsWasm } from "../sandbox-bundle.mjs";
 import { generateMigration } from "./migration.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -117,6 +119,7 @@ await esbuild.build({
     "oa-server": "server/desktop/main.ts",
     "oa-collab": "server/collab.ts",
     "oa-realtime": "server/realtime.ts",
+    ...SANDBOX_ENTRIES,
   },
   outdir: APP,
   outExtension: { ".js": ".mjs" },
@@ -128,12 +131,13 @@ await esbuild.build({
   target: "node22",
   tsconfig: "tsconfig.json",
   // 原生模块从 standalone 的 node_modules 加载
-  external: ["better-sqlite3"],
+  external: SANDBOX_EXTERNAL,
   minify: true,
   legalComments: "none",
   logLevel: "warning",
   banner: { js: 'import { createRequire as __oaCreateRequire } from "node:module"; const require = __oaCreateRequire(import.meta.url);' },
 });
+copyQuickjsWasm(ROOT, APP);
 
 step("复制迁移文件与 Node 运行时");
 fs.cpSync(path.join(ROOT, "desktop/migrations"), path.join(APP, "migrations"), {

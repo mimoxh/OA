@@ -4,6 +4,7 @@
  *   node_modules                       经 flattenPnpm 展开的扁平依赖（无跨阶段悬空符号链接）
  *   oa-standalone.mjs                  单端口网关 + 自动 WAL/迁移 + 启动入口
  *   oa-collab.mjs / oa-realtime.mjs    Hocuspocus 协同与 WebSocket 实时服务
+ *   oa-workflow-js.mjs / -sql.mjs      工作流代码与 SQL 节点的沙箱子进程，oa-quickjs.wasm 须在同一目录
  *   migrations/*.sql                   SQLite 迁移脚本
  *   scripts/orca/sync-catalog.mjs      Orca 目录同步脚本（供设置页一键下载）
  */
@@ -15,6 +16,7 @@ import * as esbuild from "esbuild";
 import { withBuildHeap } from "../build-heap.mjs";
 import { flattenPnpm } from "../desktop/flatten-pnpm.mjs";
 import { copyPdfjsAssets } from "../desktop/pdfjs-assets.mjs";
+import { SANDBOX_ENTRIES, SANDBOX_EXTERNAL, copyQuickjsWasm } from "../sandbox-bundle.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const DIST_DIR = ".next-docker";
@@ -171,6 +173,7 @@ await esbuild.build({
     "oa-standalone": "server/standalone/main.ts",
     "oa-collab": "server/collab.ts",
     "oa-realtime": "server/realtime.ts",
+    ...SANDBOX_ENTRIES,
   },
   outdir: OUT,
   outExtension: { ".js": ".mjs" },
@@ -181,12 +184,13 @@ await esbuild.build({
   platform: "node",
   target: "node22",
   tsconfig: "tsconfig.json",
-  external: ["better-sqlite3"],
+  external: SANDBOX_EXTERNAL,
   minify: true,
   legalComments: "none",
   logLevel: "warning",
   banner: { js: 'import { createRequire as __oaCreateRequire } from "node:module"; const require = __oaCreateRequire(import.meta.url);' },
 });
+copyQuickjsWasm(ROOT, OUT);
 
 step("复制 SQLite 迁移文件");
 fs.cpSync(migrationsSrc, path.join(OUT, "migrations"), {
