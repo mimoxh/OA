@@ -1,8 +1,10 @@
 import "server-only";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import { allowedHostPatterns, isMetadataAddress, isPrivateAddress, validateOutboundUrl, type ResolveHost } from "@/lib/im/webhook-crypto";
+import { allowedHostPatterns, isLinkLocalAddress, isMetadataAddress, isPrivateAddress, validateOutboundUrl, type ResolveHost } from "@/lib/im/webhook-crypto";
 import { parseUrlBounded, urlHostnameBounded } from "@/lib/url/bounded";
+
+export { isLinkLocalAddress };
 
 /**
  * 规范化 AI 服务根地址：去掉首尾空白、查询串、末尾的 `/` 与 `/v1`、`/v1beta`（用户常把 `http://host:8642/v1` 整段粘进来）。
@@ -28,19 +30,6 @@ export function joinAiUrl(baseUrl: string, path: string): string {
 
 export function aiEndpoint(baseUrl: string, path: AiEndpointPath): string {
   return joinAiUrl(baseUrl, path);
-}
-
-/** 链路本地地址（169.254.0.0/16、fe80::/10，含 IPv4 映射形式）：即使放行内网也一律拦截 */
-export function isLinkLocalAddress(ip: string): boolean {
-  const kind = isIP(ip);
-  if (kind === 4) return ip.startsWith("169.254.");
-  if (kind !== 6) return false;
-  const hostname = urlHostnameBounded(`http://[${ip.replace(/%.*$/, "")}]`);
-  if (hostname === null) return true;
-  const canonical = hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (/^fe[89ab][0-9a-f]?:/.test(canonical)) return true;
-  // ::ffff:169.254.x.x 规范化后为 ::ffff:a9fe:xxxx
-  return /^::(ffff:)?a9fe:/.test(canonical);
 }
 
 function blockedAlways(ip: string): string | null {

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bot, Building, KeyRound, LayoutGrid, PackageCheck, ScrollText, Sparkles, UserRound, Users } from "lucide-react";
+import { Bot, Building, KeyRound, LayoutGrid, PackageCheck, ScrollText, Sparkles, UserRound, Users, Workflow } from "lucide-react";
 import type { ReactNode } from "react";
 import { AI_SERVICES_LABEL, AI_SERVICES_URL, BOT_SETTINGS_LABEL, BOT_SETTINGS_PATH, canOpenAiSettings } from "@/lib/bots/settings-shared";
 import { hasPermission, SETTINGS_ADMIN_PAGES } from "@/lib/permissions";
@@ -21,14 +21,15 @@ const ICONS: Record<string, ReactNode> = {
 
 type NavItem = { href: string; label: string; icon: ReactNode; group: string };
 
-/** bots：能否打开「我的机器人」（含只有 Orca Bot 的成员）；updateAvailable：有新版本且本人能管理更新。都由服务端判断 */
-export function SettingsNav({ permissions, bots, updateAvailable }: { permissions: string[]; bots: boolean; updateAvailable: boolean }) {
+/** bots：能否打开「我的机器人」（含只有 Orca Bot 的成员）；workflow：能否管理工作流连接（插件已启用且有权限）；updateAvailable：有新版本且本人能管理更新。都由服务端判断 */
+export function SettingsNav({ permissions, bots, workflow, updateAvailable }: { permissions: string[]; bots: boolean; workflow: boolean; updateAvailable: boolean }) {
   const pathname = usePathname();
   const items: NavItem[] = [
     { href: "/settings/profile", label: "个人资料", icon: <UserRound />, group: "账号" },
     ...(bots ? [{ href: BOT_SETTINGS_PATH, label: BOT_SETTINGS_LABEL, icon: <Bot />, group: "账号" }] : []),
     ...(canOpenAiSettings(permissions) ? [{ href: AI_SERVICES_URL, label: AI_SERVICES_LABEL, icon: <Sparkles />, group: "账号" }] : []),
     ...SETTINGS_ADMIN_PAGES.filter((p) => hasPermission(permissions, p.perm)).map((p) => ({ href: p.href, label: p.label, icon: ICONS[p.href], group: p.group })),
+    ...(workflow ? [{ href: "/settings/workflow", label: "工作流连接", icon: <Workflow />, group: "系统" }] : []),
   ];
   const groups = [...new Set(items.map((i) => i.group))];
   return (

@@ -145,10 +145,19 @@ function expandV6(ip: string): number[] | null {
   return groups.map((g) => parseInt(g || "0", 16));
 }
 
+const v4Of = (hi: number, lo: number) => `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
+
 /** IPv4 映射 / 兼容地址（::ffff:a.b.c.d、::a.b.c.d）中内嵌的 IPv4 */
 function embeddedV4(g: number[]): string | null {
   if (!g.slice(0, 5).every((x) => x === 0) || (g[5] !== 0xffff && g[5] !== 0)) return null;
-  return `${g[6] >> 8}.${g[6] & 0xff}.${g[7] >> 8}.${g[7] & 0xff}`;
+  return v4Of(g[6], g[7]);
+}
+
+/** NAT64（64:ff9b::/96）与 6to4（2002::/16）地址中内嵌的 IPv4：网关会把流量转到这个 IPv4 */
+function translatedV4(g: number[]): string | null {
+  if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) return v4Of(g[6], g[7]);
+  if (g[0] === 0x2002) return v4Of(g[1], g[2]);
+  return null;
 }
 
 function isBlockedV6(ip: string): boolean {
@@ -158,6 +167,7 @@ function isBlockedV6(ip: string): boolean {
   if (g.slice(0, 7).every((x) => x === 0) && g[7] === 1) return true; // ::1
   const v4 = embeddedV4(g);
   if (v4) return isBlockedV4(v4);
+  if (translatedV4(g)) return true; // NAT64 / 6to4：真正的目标是内嵌的 IPv4，整段不放行
   if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 唯一本地（含 fd00:ec2::254 元数据）
   if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 链路本地
   if ((g[0] & 0xff00) === 0xff00) return true; // 组播
@@ -172,13 +182,21 @@ export function isPrivateAddress(ip: string): boolean {
   return true;
 }
 
-/** 统一成 IPv4 点分形式（IPv4 映射 / 兼容的 IPv6 也会还原），其他返回 null */
+/** 统一成 IPv4 点分形式（IPv4 映射 / 兼容、NAT64、6to4 的 IPv6 也会还原），其他返回 null */
 function asV4(ip: string): string | null {
   const kind = isIP(ip);
   if (kind === 4) return ip;
   if (kind !== 6) return null;
   const g = expandV6(ip);
-  return g ? embeddedV4(g) : null;
+  return g ? (embeddedV4(g) ?? translatedV4(g)) : null;
+}
+
+/** 链路本地地址（169.254.0.0/16、fe80::/10，含内嵌在 IPv6 里的写法） */
+export function isLinkLocalAddress(ip: string): boolean {
+  const v4 = asV4(ip);
+  if (v4) return inV4Range(v4, "169.254.0.0", 16);
+  const g = isIP(ip) === 6 ? expandV6(ip) : null;
+  return !!g && (g[0] & 0xffc0) === 0xfe80;
 }
 
 /** Clash / Mihomo 等代理 TUN 模式的 FakeIP 网段 */
@@ -199,14 +217,14 @@ export function isMetadataAddress(ip: string): boolean {
   return expandV6(ip)?.map((x) => x.toString(16)).join(":") === METADATA_V6;
 }
 
-function isMetadataHost(host: string): boolean {
+export function isMetadataHost(host: string): boolean {
   const h = normalizeHost(host);
   return isIP(h) ? isMetadataAddress(h) : METADATA_HOSTNAMES.has(h);
 }
 
 const BLOCKED_HOSTNAMES = new Set(["localhost", ...METADATA_HOSTNAMES]);
 
-function isPrivateHostname(host: string): boolean {
+export function isPrivateHostname(host: string): boolean {
   const h = normalizeHost(host);
   return BLOCKED_HOSTNAMES.has(h) || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal");
 }

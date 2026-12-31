@@ -82,8 +82,8 @@ export async function loadWorkflowActor(client: DbClient, userId: string): Promi
   return { id: user.id, permissions: userAccessOf(user).permissions };
 }
 
-/** 只需模块层权限的操作：列表、新建 */
-export async function assertWorkflowPermission(client: DbClient, userId: string, perm: "workflow:view" | "workflow:edit"): Promise<WorkflowActor> {
+/** 只需模块层权限的操作：列表、新建、管理连接 */
+export async function assertWorkflowPermission(client: DbClient, userId: string, perm: "workflow:view" | "workflow:edit" | "workflow:manage"): Promise<WorkflowActor> {
   const actor = await loadWorkflowActor(client, userId);
   if (!hasPermission(actor.permissions, perm)) throw missingPermission(perm);
   return actor;

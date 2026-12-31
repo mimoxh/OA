@@ -1750,6 +1750,8 @@ model AiActionDraft {
   reminderId        String?
   // 交互态 L2 动作按本人信任策略（AiTrustPolicy）免确认直接执行的回执
   autoApproved      Boolean       @default(false)
+  // 工作流节点产生的草稿：来源 WorkflowNodeRun.id，唯一，节点重试时不会重复执行动作；其他来源为 null
+  workflowNodeRunId String?       @unique
   userId            String
   user              User          @relation("AiActionDraftOwner", fields: [userId], references: [id], onDelete: Cascade)
   conversationId    String?
@@ -3348,4 +3350,107 @@ model WorkflowNodeRun {
   @@index([status, resumeAt])
   @@index([waitKind, waitRefId])
   @@index([payloadExpiresAt])
+}
+
+// 管理员登记的外部 HTTP 接口，HTTP 节点只能选用这里的连接
+model WorkflowConnection {
+  id                      String   @id @default(cuid())
+  name                    String
+  // 不带查询串与账号密码；节点只能填它后面的路径
+  baseUrl                 String
+  // NONE | BEARER | HEADER | BASIC
+  authKind                String   @default("NONE")
+  // HEADER 的请求头名称，或 BASIC 的用户名
+  authName                String?
+  // AES-256-GCM 密文（src/lib/ai/secret.ts），明文不返回前端、不写日志
+  secretEncrypted         String?
+  // 云元数据与链路本地地址不受此开关影响，始终拦截
+  allowPrivateNetwork     Boolean  @default(false)
+  // JSON 数组；空数组表示都不允许
+  allowedMethodsJson      String   @default("[]")
+  allowedPathPrefixesJson String   @default("[]")
+  enabled                 Boolean  @default(true)
+  createdById             String
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  @@index([enabled, name])
+}
+
+// 工作流调用的外部 MCP Server。与 Hermes 接入 OA 用的 MCP 无关
+model WorkflowMcpServer {
+  id                  String            @id @default(cuid())
+  name                String
+  url                 String
+  // authKind / authName / secretEncrypted 与 WorkflowConnection 相同
+  authKind            String            @default("NONE")
+  authName            String?
+  secretEncrypted     String?
+  allowPrivateNetwork Boolean           @default(false)
+  // 最近一次握手协商出的协议版本
+  protocolVersion     String?
+  enabled             Boolean           @default(true)
+  lastTestAt          DateTime?
+  // 没测试过为空
+  lastTestOk          Boolean?
+  lastError           String?
+  // 对方返回 401 / 403 的时间，更换凭据后清空
+  authFailedAt        DateTime?
+  tools               WorkflowMcpTool[]
+  createdById         String
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+
+  @@index([enabled, name])
+}
+
+// 从 MCP Server 同步到的工具，管理员逐个开启后才能在流程里使用
+model WorkflowMcpTool {
+  id              String            @id @default(cuid())
+  serverId        String
+  server          WorkflowMcpServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  name            String
+  description     String?
+  inputSchemaJson String            @default("{}")
+  // 工具定义的哈希，同步时发现变化需要管理员重新确认
+  schemaHash      String
+  enabled         Boolean           @default(false)
+  // READ | WRITE；没确认过的按 WRITE 对待
+  effect          String            @default("WRITE")
+  // 同步时发现对方已不再提供的时间
+  missingAt       DateTime?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  @@unique([serverId, name])
+}
+
+// 可在流程里复用的 Skill，内容在 WorkflowSkillRevision
+model WorkflowSkill {
+  id          String                  @id @default(cuid())
+  name        String
+  description String?
+  kind        String
+  enabled     Boolean                 @default(true)
+  revisions   WorkflowSkillRevision[]
+  createdById String
+  createdAt   DateTime                @default(now())
+  updatedAt   DateTime                @updatedAt
+
+  @@index([enabled, name])
+}
+
+// Skill 的一个版本，内容不再修改；流程引用的是具体版本
+model WorkflowSkillRevision {
+  id               String        @id @default(cuid())
+  skillId          String
+  skill            WorkflowSkill @relation(fields: [skillId], references: [id], onDelete: Cascade)
+  revision         Int
+  inputSchemaJson  String        @default("{}")
+  outputSchemaJson String        @default("{}")
+  configJson       String        @default("{}")
+  createdById      String
+  createdAt        DateTime      @default(now())
+
+  @@unique([skillId, revision])
 }

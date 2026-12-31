@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Workflow } from "lucide-react";
 import { UserChip } from "@/components/ui/avatar";
 import { StatusBadge } from "@/components/ui/badge";
+import { LinkButton } from "@/components/ui/button";
 import { FilterPills, SearchInput } from "@/components/ui/common";
 import { EmptyState, Page, PageHeader, TopBar } from "@/components/ui/page";
 import { Pagination } from "@/components/ui/pagination";
@@ -46,7 +47,12 @@ export default async function WorkflowsPage({ searchParams }: PageProps<"/studio
     <>
       <TopBar
         crumbs={[{ label: "AI 协作中心", ...(can(user, "ai:use") && { href: "/studio" }) }, { label: "AI 工作流" }]}
-        actions={canCreate && <NewWorkflowButton />}
+        actions={
+          <>
+            {can(user, "workflow:manage") && <LinkButton href="/settings/workflow">连接设置</LinkButton>}
+            {canCreate && <NewWorkflowButton />}
+          </>
+        }
       />
       <Page wide>
         <PageHeader icon={<Workflow />} title="AI 工作流" description="把固定的步骤编排成流程，发布后手动或自动运行；每个流程只对所有者和成员开放" />
