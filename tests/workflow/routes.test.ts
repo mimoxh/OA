@@ -112,9 +112,9 @@ describe("源码扫描", () => {
   const hits = (re: RegExp, skip: readonly string[]) =>
     files.flatMap((f) => (skip.includes(f) ? [] : fs.readFileSync(path.join(ROOT, f), "utf8").split("\n").flatMap((line) => (re.test(line) ? [`${f}: ${line.trim()}`] : []))));
 
-  it("旧路由只出现在跳转页", () => {
+  it("旧路由只出现在跳转页与认旧通知的常量", () => {
     assert.ok(files.includes(REDIRECT));
-    assert.deepEqual(hits(/studio\\?\/workflows/, [REDIRECT]), []);
+    assert.deepEqual(hits(/studio\\?\/workflows/, [REDIRECT]), ['src/lib/workflow/href.ts: export const LEGACY_WORKFLOW_BASE = "/studio/workflows";']);
   });
 
   it("新路由的地址只在 workflowHref 里写", () => {

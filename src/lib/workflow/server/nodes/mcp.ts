@@ -5,7 +5,7 @@
 import { WorkflowMcpError } from "../../connect/mcp-client";
 import { checkMcpArgs, invokeMcpTool, usableMcpTool } from "../../connect/mcp-servers";
 import type { WorkflowDependency } from "../../publish-shared";
-import type { NodeAdapters, NodeExecution } from "../engine";
+import type { NodeAdapters, NodeExecution, NodeProblem } from "../engine";
 import { NodeError, done, evaluateArgs } from "./value";
 
 type McpDependency = Extract<WorkflowDependency, { kind: "mcp" }>;
@@ -27,6 +27,12 @@ async function toolOf({ client, node, input }: Pick<NodeExecution<McpExecution["
   const problem = checkMcpArgs(usable.tool, input as Record<string, unknown>);
   if (problem) throw new NodeError("node_failed", `MCP 工具「${node.config.toolName}」${problem}`);
   return usable;
+}
+
+/** 参数名与登记的定义是否对得上；取值运行时才有 */
+export function mcpArgsProblem({ config }: McpExecution["node"], tool: Parameters<typeof checkMcpArgs>[0]): NodeProblem | null {
+  const message = checkMcpArgs(tool, Object.fromEntries(config.args.map((a) => [a.key, null])));
+  return message ? { field: "config.args", message } : null;
 }
 
 export const mcpNode: NodeAdapters["mcp"] = {

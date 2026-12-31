@@ -77,9 +77,14 @@ export async function executeRead(x: NodeExecution<Extract<WorkflowNode, { type:
 
 /** 运行身份此刻能否使用动作；不能时区分应用停用与缺少权限 */
 export function assertAvailable(ctx: AiToolContext, name: AiActionName): void {
+  const problem = unavailableReason(ctx, name);
+  if (problem) throw new NodeError(problem);
+}
+
+export function unavailableReason(ctx: AiToolContext, name: AiActionName): "app_disabled" | "permission_denied" | null {
   const { available } = actionDef(name)!;
-  if (available(ctx)) return;
-  throw available({ ...ctx, disabledApps: new Set() }) ? new NodeError("app_disabled") : new NodeError("permission_denied");
+  if (available(ctx)) return null;
+  return available({ ...ctx, disabledApps: new Set() }) ? "app_disabled" : "permission_denied";
 }
 
 const TRIGGERS: Record<string, "manual" | "schedule"> = { MANUAL: "manual", [STEP_TRIGGER]: "manual", SCHEDULE: "schedule" };

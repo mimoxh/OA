@@ -11,7 +11,7 @@ import { registerInvoicePayment } from "@/lib/finance/service";
 import { CUSTOMER_LEVEL, CUSTOMER_STATUS, FOLLOWUP_TYPE, INVOICE_STATUS, OPPORTUNITY_STAGE, OPPORTUNITY_STAGE_PROBABILITY, SALES_STATUS } from "@/lib/labels";
 import { prepareFollowUpDraft, type FollowUpDraftPayload } from "../../drafts";
 import { defineReadAction, defineWriteAction, type ActionContext, type DiffRow } from "../types";
-import { actorOf, allowed, asDenied, clip, dateInput, dateText, inChat, iso, limitField, limitOf, names, pickOne, requireAccess, resolveUser, timeText, ToolDenied } from "./common";
+import { actorOf, allowed, asDenied, clip, dateInput, dateText, hasReceiptChannel, iso, limitField, limitOf, names, pickOne, requireAccess, resolveUser, timeText, ToolDenied } from "./common";
 
 const canView = (ctx: ActionContext) => allowed(ctx, "crm:view", "crm");
 const canWrite = (ctx: ActionContext) => allowed(ctx, "crm:write", "crm");
@@ -193,7 +193,7 @@ const upsertCustomer = defineWriteAction({
         .describe("主联系人（新建或更新现有主联系人）"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canWrite(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canWrite(ctx),
   guard: writeGuard,
   async prepare(ctx, input) {
     let existing: Customer | null = null;
@@ -284,7 +284,7 @@ const upsertOpportunity = defineWriteAction({
       owner: z.string().max(100).optional().describe("负责人姓名；新建默认自己"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canWrite(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canWrite(ctx),
   guard: writeGuard,
   async prepare(ctx, input) {
     const diff: DiffRow[] = [];
@@ -365,7 +365,7 @@ const changeStage = defineWriteAction({
       reason: z.string().max(500).optional().describe("赢输单说明；输单（LOST）必填"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canWrite(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canWrite(ctx),
   guard: writeGuard,
   async prepare(ctx, input) {
     const o = await findOpportunity(ctx, input.opportunity.trim());
@@ -427,7 +427,7 @@ const createFollowUp = defineWriteAction({
       nextAt: z.string().max(40).optional().describe("下次跟进时间 YYYY-MM-DD HH:mm（可选）"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canWrite(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canWrite(ctx),
   guard: writeGuard,
   async prepare(ctx, input) {
     const p = await prepareFollowUpDraft(ctx, input);
@@ -484,7 +484,7 @@ const createContact = defineWriteAction({
       name: contactSchemaFields.name.describe("联系人姓名"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canWrite(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canWrite(ctx),
   guard: writeGuard,
   async prepare(ctx, input) {
     const c = await findCustomer(ctx, input.customer.trim());
@@ -527,7 +527,7 @@ const updateContact = defineWriteAction({
       isPrimary: contactSchemaFields.isPrimary,
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canWrite(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canWrite(ctx),
   guard: writeGuard,
   async prepare(ctx, input) {
     const q = input.contact.trim();
@@ -607,7 +607,7 @@ const convertToOrder = defineWriteAction({
       remark: z.string().max(500).optional(),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canSell(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canSell(ctx),
   guard: sellGuard,
   async prepare(ctx, input) {
     sellGuard(ctx);
@@ -688,7 +688,7 @@ const recordPayment = defineWriteAction({
       memo: z.string().max(200).optional().describe("备注"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canCollect(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canCollect(ctx),
   guard: collectGuard,
   async prepare(ctx, input) {
     collectGuard(ctx);

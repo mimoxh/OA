@@ -18,7 +18,7 @@ import { introducerDisplayName, maskHiddenTaskAssignees } from "@/lib/orca/intro
 import { isPersonalTodoProject, PERSONAL_TODO_PROJECT_NAME } from "@/lib/pms/personal";
 import { MILESTONE_STATUS, PROJECT_STATUS, TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import { defineReadAction, defineWriteAction, type DiffRow, type TaskSnapshot } from "../types";
-import { actorOf, allowed, asDenied, clip, dateInput, dateText, inChat, iso, limitField, limitOf, names, pickOne, requireAccess, resolveUser, ToolDenied } from "./common";
+import { actorOf, allowed, asDenied, clip, dateInput, dateText, hasReceiptChannel, iso, limitField, limitOf, names, pickOne, requireAccess, resolveUser, ToolDenied } from "./common";
 import type { ActionContext } from "../types";
 
 const STATUSES = pms.TASK_STATUSES;
@@ -304,7 +304,7 @@ const createTask = defineWriteAction({
       subtasks: z.array(subtaskSchema).max(20).optional().describe("一次拆解的子任务（批量创建，需用户确认）"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canView(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canView(ctx),
   guard: need,
   async prepare(ctx, input) {
     need(ctx);
@@ -456,7 +456,7 @@ const updateTask = defineWriteAction({
       project: z.string().max(100).optional().describe("移入的项目名称 / 编号 / id；空字符串表示移出项目成为独立任务"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canView(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canView(ctx),
   guard: need,
   async prepare(ctx, input) {
     need(ctx);
@@ -570,7 +570,7 @@ const addComment = defineWriteAction({
       content: z.string().trim().min(1).max(5000).describe("评论内容，可用 @姓名 提及同事"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canView(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canView(ctx),
   guard: need,
   async prepare(ctx, input) {
     need(ctx);
@@ -625,7 +625,7 @@ const createProject = defineWriteAction({
       createDocSpace: z.boolean().optional().describe("同时创建项目文档空间"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canCreateProject(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canCreateProject(ctx),
   guard: projectGuard,
   async prepare(ctx, input) {
     projectGuard(ctx);
@@ -704,7 +704,7 @@ const createMilestone = defineWriteAction({
       dueDate: z.string().max(10).optional().describe("截止日期 YYYY-MM-DD"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canView(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canView(ctx),
   guard: need,
   async prepare(ctx, input) {
     need(ctx);
@@ -746,7 +746,7 @@ const updateMilestone = defineWriteAction({
       status: z.enum(["OPEN", "DONE"]).optional().describe("OPEN 进行中 / DONE 已完成"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canView(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canView(ctx),
   guard: need,
   async prepare(ctx, input) {
     need(ctx);
@@ -823,7 +823,7 @@ const logHours = defineWriteAction({
       note: z.string().max(500).optional().describe("工作说明"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canView(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canView(ctx),
   guard: need,
   async prepare(ctx, input) {
     need(ctx);

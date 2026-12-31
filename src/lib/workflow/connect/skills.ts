@@ -4,7 +4,7 @@
  * - 内容只有声明式配置，出现脚本字段一律拒绝。保存时换算成对应的节点（toNode），用流程自己的规则检查，运行时也交给那个节点执行。
  * - 每次修改都新建一条修订，旧修订不再变化。流程送审时固定修订（server/publish.ts），草稿没有 pin 时固定当时最新的；
  *   之后的修改只提示可升级，一键升级（upgradeSkillInDrafts）只改草稿，已发布的要重新送审。
- * - 被草稿或任一版本引用的只能停用，不能删除；停用后使用它的流程步骤会失败。
+ * - 还有引用的（server/references.ts）只能停用，不能删除；停用后使用它的流程步骤会失败。
  */
 import "server-only";
 import { z } from "zod";
@@ -21,6 +21,7 @@ import { WorkflowAccessError, assertWorkflowAccess, assertWorkflowPermission, ca
 import { listWorkflowAgents } from "../server/nodes/ai";
 import { httpNode } from "../server/nodes/http";
 import { workflowActionCatalog, workflowActionOptions } from "../server/nodes/oa-read";
+import { deletionBlocker, loadReferences, visibleWorkflows } from "../server/references";
 import { WorkflowConnectionError, methodsOf } from "./connections";
 import { CONNECTION_METHODS } from "./connections-shared";
 import { checkMcpArgs, paramsOf, usableMcpTool } from "./mcp-servers";
@@ -236,44 +237,12 @@ async function assertUsable(tx: Tx, userId: string, c: SkillContent, current: Sk
   }
 }
 
-// ───────────── 引用 ─────────────
-
-type References = { usedBy: Set<string>; /** 生效版本锁定的修订 */ live: Map<string, number> };
-
-/** 草稿与全部版本（含未通过、已归档流程的）对 Skill 的引用。给出 skillId 时只查这一个 */
-async function loadReferences(client: DbClient, skillId?: string): Promise<Map<string, References>> {
-  const contains = skillId ?? '"skillId"';
-  const [drafts, versions] = await Promise.all([
-    client.workflow.findMany({ where: { draftJson: { contains } }, select: { id: true, draftJson: true } }),
-    client.workflowVersion.findMany({ where: { definitionJson: { contains } }, select: { id: true, workflowId: true, definitionJson: true, dependenciesJson: true, workflow: { select: { publishedVersionId: true } } } }),
-  ]);
-  const found = new Map<string, References>();
-  const add = (workflowId: string, json: string, live?: string) => {
-    const parsed = parseDefinitionJson(json);
-    // 解析不了的旧内容也不能漏掉：按文本里出现过 id 处理
-    const used = parsed.ok ? parsed.definition.nodes.flatMap((n) => (n.type === "skill" ? [n.config.skillId] : [])) : skillId ? [skillId] : [];
-    for (const skill of used) {
-      const refs = found.get(skill) ?? { usedBy: new Set(), live: new Map() };
-      found.set(skill, refs);
-      refs.usedBy.add(workflowId);
-      if (live === undefined) continue;
-      const pinned = (JSON.parse(live) as { kind: string; id?: string; revision?: number }[]).find((d) => d.kind === "skill" && d.id === skill);
-      if (pinned?.revision) refs.live.set(workflowId, pinned.revision);
-    }
-  };
-  for (const w of drafts) add(w.id, w.draftJson);
-  for (const v of versions) add(v.workflowId, v.definitionJson, v.workflow.publishedVersionId === v.id ? v.dependenciesJson : undefined);
-  return found;
-}
-
 // ───────────── 展示 ─────────────
 
 export async function listWorkflowSkills(client: DbClient, userId: string): Promise<WorkflowSkillView[]> {
   await assertWorkflowPermission(client, userId, "workflow:manage");
-  const [rows, references] = await Promise.all([
-    client.workflowSkill.findMany({ include: { revisions: { orderBy: { revision: "desc" }, take: 1 } }, orderBy: [{ enabled: "desc" }, { name: "asc" }, { id: "asc" }] }),
-    loadReferences(client),
-  ]);
+  const rows = await client.workflowSkill.findMany({ include: { revisions: { orderBy: { revision: "desc" }, take: 1 } }, orderBy: [{ enabled: "desc" }, { name: "asc" }, { id: "asc" }] });
+  const references = await loadReferences(client, "skill", rows.map((s) => s.id));
   return rows.map(({ revisions: [last], ...s }) => {
     const refs = references.get(s.id);
     const revision = last?.revision ?? 0;
@@ -284,26 +253,27 @@ export async function listWorkflowSkills(client: DbClient, userId: string): Prom
       enabled: s.enabled,
       revision,
       content: last ? contentOf(s.kind, last) : null,
-      usedBy: refs?.usedBy.size ?? 0,
+      usedBy: refs?.workflows.size ?? 0,
       outdated: [...(refs?.live.values() ?? [])].filter((r) => r < revision).length,
     };
   });
 }
 
-/** 修订历史与使用它的流程。流程只给名称，属于 workflow:manage 可见的元数据 */
+/** 修订历史与使用它的流程。看不到的流程只计数 */
 export async function getWorkflowSkillHistory(client: DbClient, userId: string, skillId: string): Promise<SkillHistory> {
   await assertWorkflowPermission(client, userId, "workflow:manage");
   const skill = await client.workflowSkill.findUnique({ where: { id: skillId }, include: { revisions: { orderBy: { revision: "desc" } } } });
   if (!skill) throw notFound();
-  const refs = (await loadReferences(client, skillId)).get(skillId);
-  const [people, workflows] = await Promise.all([
+  const refs = (await loadReferences(client, "skill", [skillId])).get(skillId)!;
+  const [people, { workflows, hidden }] = await Promise.all([
     client.user.findMany({ where: { id: { in: skill.revisions.map((r) => r.createdById) } }, select: { id: true, name: true } }),
-    client.workflow.findMany({ where: { id: { in: [...(refs?.usedBy ?? [])] } }, orderBy: [{ name: "asc" }, { id: "asc" }], select: { id: true, name: true } }),
+    visibleWorkflows(client, userId, refs),
   ]);
   return {
     latest: skill.revisions[0]?.revision ?? 0,
     revisions: skill.revisions.map((r) => ({ revision: r.revision, createdAt: r.createdAt, createdBy: people.find((p) => p.id === r.createdById)?.name ?? null, content: contentOf(skill.kind, r) })),
-    usage: workflows.map((w): SkillUsage => ({ workflowId: w.id, name: w.name, revision: refs!.live.get(w.id) ?? null })),
+    usage: workflows.map((w): SkillUsage => ({ workflowId: w.id, name: w.name, revision: refs.live.get(w.id) ?? null })),
+    hiddenUsage: hidden,
   };
 }
 
@@ -324,9 +294,10 @@ export async function workflowSkillOptions(client: DbClient, userId: string): Pr
 
 // ───────────── 登记 ─────────────
 
-/** 在事务里校验权限后写入，并记审计；detail 只写名称与修订号，不写配置内容 */
-function write(client: RootClient, userId: string, action: string, fn: (tx: Tx) => Promise<{ id: string; name: string; note?: string }>): Promise<{ id: string }> {
+/** 在事务里校验权限后写入，并记审计；detail 只写名称与修订号，不写配置内容。lock 是事务的第一条语句，用来先拿到写锁 */
+function write(client: RootClient, userId: string, action: string, fn: (tx: Tx) => Promise<{ id: string; name: string; note?: string }>, lock?: (tx: Tx) => Promise<unknown>): Promise<{ id: string }> {
   return client.$transaction(async (tx) => {
+    await lock?.(tx);
     await assertWorkflowPermission(tx, userId, "workflow:manage");
     const { id: entityId, name, note } = await fn(tx);
     await audit(tx, { entityType: "workflow_skill", entityId, action, detail: note ? `${name}（${note}）` : name, userId });
@@ -371,13 +342,15 @@ export function setWorkflowSkillEnabled(client: RootClient, userId: string, skil
   });
 }
 
-export function deleteWorkflowSkill(client: RootClient, userId: string, skillId: string): Promise<{ id: string }> {
-  return write(client, userId, "delete", async (tx) => {
-    const { name } = await find(tx, skillId);
-    const used = (await loadReferences(tx, skillId)).get(skillId)?.usedBy.size;
-    if (used) throw invalid(`「${name}」正被 ${used} 个流程的草稿或版本使用，不能删除，可以停用`);
+/** 有引用时不能删除，见 deleteWorkflowConnection */
+export async function deleteWorkflowSkill(client: RootClient, userId: string, skillId: string): Promise<{ id: string }> {
+  await assertWorkflowPermission(client, userId, "workflow:manage");
+  const remove = async (tx: Tx) => {
+    const blocker = await deletionBlocker(tx, "skill", await find(tx, skillId));
+    if (blocker) throw invalid(blocker);
     return tx.workflowSkill.delete({ where: { id: skillId }, select: { id: true, name: true } });
-  });
+  };
+  return write(client, userId, "delete", remove, (tx) => tx.workflowSkill.updateMany({ where: { id: skillId }, data: { enabled: false } }));
 }
 
 // ───────────── 升级草稿 ─────────────

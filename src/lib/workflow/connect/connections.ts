@@ -11,6 +11,7 @@ import { audit } from "@/lib/services/notify";
 import { parseInput } from "@/lib/validate";
 import { parseUrlBounded } from "@/lib/url/bounded";
 import { assertWorkflowPermission } from "../server/access";
+import { countReferences, deletionBlocker, loadReferences } from "../server/references";
 import {
   CONNECTION_AUTH_KINDS,
   CONNECTION_METHODS,
@@ -161,7 +162,7 @@ export const methodsOf = (c: Pick<WorkflowConnection, "allowedMethodsJson">): Co
   return CONNECTION_METHODS.filter((m) => list.includes(m));
 };
 
-function toView(c: WorkflowConnection): WorkflowConnectionView {
+function toView(c: WorkflowConnection): Omit<WorkflowConnectionView, "usedBy"> {
   return {
     id: c.id,
     name: c.name,
@@ -179,12 +180,14 @@ function toView(c: WorkflowConnection): WorkflowConnectionView {
 export async function listWorkflowConnections(client: DbClient, userId: string): Promise<WorkflowConnectionView[]> {
   await assertWorkflowPermission(client, userId, "workflow:manage");
   const rows = await client.workflowConnection.findMany({ orderBy: [{ enabled: "desc" }, { name: "asc" }, { id: "asc" }] });
-  return rows.map(toView);
+  const references = await loadReferences(client, "connection", rows.map((c) => c.id));
+  return rows.map((c) => ({ ...toView(c), usedBy: countReferences(references.get(c.id)) }));
 }
 
-/** 在事务里校验权限后写入，并记审计；detail 只写连接名与放行内网的变化，不写地址和凭据 */
-function write<T extends { id: string; name: string }>(client: RootClient, userId: string, action: string, fn: (tx: Tx) => Promise<T & { note?: string }>): Promise<{ id: string }> {
+/** 在事务里校验权限后写入，并记审计；detail 只写连接名与放行内网的变化，不写地址和凭据。lock 是事务的第一条语句，用来先拿到写锁 */
+function write<T extends { id: string; name: string }>(client: RootClient, userId: string, action: string, fn: (tx: Tx) => Promise<T & { note?: string }>, lock?: (tx: Tx) => Promise<unknown>): Promise<{ id: string }> {
   return client.$transaction(async (tx) => {
+    await lock?.(tx);
     await assertWorkflowPermission(tx, userId, "workflow:manage");
     const { id, name, note } = await fn(tx);
     await audit(tx, { entityType: "workflow_connection", entityId: id, action, detail: note ? `${name}（${note}）` : name, userId });
@@ -224,11 +227,16 @@ export function setWorkflowConnectionEnabled(client: RootClient, userId: string,
   });
 }
 
-export function deleteWorkflowConnection(client: RootClient, userId: string, id: string): Promise<{ id: string }> {
-  return write(client, userId, "delete", async (tx) => {
-    await find(tx, id);
+/** 有引用时不能删除；与送审并发时，后拿到写锁的一方看到的是先完成一方的结果 */
+export async function deleteWorkflowConnection(client: RootClient, userId: string, id: string): Promise<{ id: string }> {
+  // 先过权限再开写事务，外人不会占用写锁
+  await assertWorkflowPermission(client, userId, "workflow:manage");
+  const remove = async (tx: Tx) => {
+    const blocker = await deletionBlocker(tx, "connection", await find(tx, id));
+    if (blocker) throw invalid(blocker);
     return tx.workflowConnection.delete({ where: { id }, select: { id: true, name: true } });
-  });
+  };
+  return write(client, userId, "delete", remove, (tx) => tx.workflowConnection.updateMany({ where: { id }, data: { enabled: false } }));
 }
 
 /** 认证请求头，含明文凭据 */
@@ -249,19 +257,49 @@ export function authHeaders(c: StoredAuth & { name: string }): Record<string, st
 
 export type ResolvedConnectionRequest = { url: string; method: ConnectionMethod; headers: Record<string, string>; allowPrivateNetwork: boolean };
 
+/** 送审检查时在路径里代替变量，见 assertConnectionScope 的 templated */
+export const PATH_VARIABLE = "\uE000";
+
+/** 路径段是否等于前缀段；含变量时只要可能相等就算 */
+function segmentMatches(segment: string, expected: string): boolean {
+  const [head, ...rest] = segment.split(PATH_VARIABLE);
+  if (!rest.length) return segment === expected;
+  const tail = rest.pop()!;
+  if (!expected.startsWith(head)) return false;
+  let at = head.length;
+  for (const part of rest) {
+    const found = expected.indexOf(part, at);
+    if (found < 0) return false;
+    at = found + part.length;
+  }
+  return expected.length - tail.length >= at && expected.endsWith(tail);
+}
+
+function underPrefix(path: string, prefix: string, templated: boolean): boolean {
+  if (prefix === "/") return true;
+  const segments = path.split("/");
+  return prefix.split("/").every((expected, i) => segments[i] !== undefined && (templated ? segmentMatches(segments[i], expected) : segments[i] === expected));
+}
+
+/**
+ * 按连接的方法与路径白名单检查，不放行时抛错。path 相对基础地址，可带查询串。
+ * templated：变量已换成 PATH_VARIABLE，只拒绝写死的部分就不可能放行的。发请求前一律用默认的精确匹配。
+ */
+export function assertConnectionScope(connection: Pick<WorkflowConnection, "name" | "allowedMethodsJson" | "allowedPathPrefixesJson">, request: { method: string; path: string }, templated = false): { method: ConnectionMethod; path: string; query: string } {
+  const method = methodsOf(connection).find((m) => m === request.method.toUpperCase());
+  if (!method) throw new WorkflowConnectionError("method_not_allowed", `连接「${connection.name}」不允许 ${request.method.slice(0, 10).toUpperCase()} 请求`);
+  const [, path, query = ""] = /^([^?#]*)(\?[^#]*)?$/.exec(request.path) ?? [];
+  if (!path || !isPlainPath(path) || !parseList(connection.allowedPathPrefixesJson).some((p) => underPrefix(path, p, templated))) throw new WorkflowConnectionError("path_not_allowed", `请求路径不在连接「${connection.name}」允许的范围内`);
+  return { method, path, query };
+}
+
 /**
  * 按连接的方法与路径白名单校验一次请求，返回完整地址与认证请求头，交给 outbound.ts 发出。
  * path 相对基础地址，可带查询串。headers 含明文凭据，不得写进节点的输入输出或日志；合并节点自己的请求头时要让这里的覆盖它们。
  */
 export function resolveConnectionRequest(connection: WorkflowConnection, request: { method: string; path: string }): ResolvedConnectionRequest {
   if (!connection.enabled) throw new WorkflowConnectionError("disabled", `连接「${connection.name}」已停用`);
-  const method = methodsOf(connection).find((m) => m === request.method.toUpperCase());
-  if (!method) throw new WorkflowConnectionError("method_not_allowed", `连接「${connection.name}」不允许 ${request.method.slice(0, 10).toUpperCase()} 请求`);
-
-  const denied = () => new WorkflowConnectionError("path_not_allowed", `请求路径不在连接「${connection.name}」允许的范围内`);
-  const [, path, query = ""] = /^([^?#]*)(\?[^#]*)?$/.exec(request.path) ?? [];
-  if (!path || !isPlainPath(path)) throw denied();
-  if (!parseList(connection.allowedPathPrefixesJson).some((p) => p === "/" || path === p || path.startsWith(`${p}/`))) throw denied();
+  const { method, path, query } = assertConnectionScope(connection, request);
 
   // 改已解析地址的属性，不拼接后重新解析：路径不可能改变协议和主机
   const url = normalizeBaseUrl(connection.baseUrl, connection.allowPrivateNetwork);

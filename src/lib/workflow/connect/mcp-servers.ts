@@ -14,6 +14,7 @@ import { audit, notify } from "@/lib/services/notify";
 import { parseInput } from "@/lib/validate";
 import type { WorkflowDependency } from "../publish-shared";
 import { assertWorkflowPermission } from "../server/access";
+import { countReferences, deletionBlocker, loadReferences } from "../server/references";
 import { WorkflowConnectionError, authColumns, authHeaders, connectionFields } from "./connections";
 import { CONNECTION_AUTH_KINDS } from "./connections-shared";
 import { WorkflowMcpError, callMcpTool, testMcpServer, type McpCallOutput, type McpHandshake, type McpOptions, type McpTarget } from "./mcp-client";
@@ -65,6 +66,7 @@ function statusOf(s: WorkflowMcpServer): McpServerStatus {
 export async function listWorkflowMcpServers(client: DbClient, userId: string): Promise<WorkflowMcpServerView[]> {
   await assertWorkflowPermission(client, userId, "workflow:manage");
   const rows = await client.workflowMcpServer.findMany({ include: { tools: { orderBy: { name: "asc" } } }, orderBy: [{ enabled: "desc" }, { name: "asc" }, { id: "asc" }] });
+  const references = await loadReferences(client, "mcp_server", rows.map((s) => s.id));
   return rows.map((s) => ({
     id: s.id,
     name: s.name,
@@ -78,14 +80,16 @@ export async function listWorkflowMcpServers(client: DbClient, userId: string): 
     protocolVersion: s.protocolVersion,
     lastError: s.lastError,
     tools: s.tools.map((t) => ({ id: t.id, name: t.name, description: t.description, params: paramsOf(t.inputSchemaJson), schemaHash: t.schemaHash, enabled: t.enabled, effect: effectOf(t), missing: !!t.missingAt })),
+    usedBy: countReferences(references.get(s.id)),
   }));
 }
 
 // ───────────── 登记 ─────────────
 
-/** 在事务里校验权限后写入，并记审计；detail 不写地址和凭据 */
-function write(client: RootClient, userId: string, action: string, fn: (tx: Tx) => Promise<{ id: string; name: string; note?: string }>): Promise<{ id: string }> {
+/** 在事务里校验权限后写入，并记审计；detail 不写地址和凭据。lock 是事务的第一条语句，用来先拿到写锁 */
+function write(client: RootClient, userId: string, action: string, fn: (tx: Tx) => Promise<{ id: string; name: string; note?: string }>, lock?: (tx: Tx) => Promise<unknown>): Promise<{ id: string }> {
   return client.$transaction(async (tx) => {
+    await lock?.(tx);
     await assertWorkflowPermission(tx, userId, "workflow:manage");
     const { id, name, note } = await fn(tx);
     await auditServer(tx, { id, name }, action, note, userId);
@@ -138,11 +142,15 @@ export function setWorkflowMcpServerEnabled(client: RootClient, userId: string, 
   });
 }
 
-export function deleteWorkflowMcpServer(client: RootClient, userId: string, id: string): Promise<{ id: string }> {
-  return write(client, userId, "delete", async (tx) => {
-    await find(tx, id);
+/** 有引用时不能删除，见 deleteWorkflowConnection */
+export async function deleteWorkflowMcpServer(client: RootClient, userId: string, id: string): Promise<{ id: string }> {
+  await assertWorkflowPermission(client, userId, "workflow:manage");
+  const remove = async (tx: Tx) => {
+    const blocker = await deletionBlocker(tx, "mcp_server", await find(tx, id));
+    if (blocker) throw invalid(blocker);
     return tx.workflowMcpServer.delete({ where: { id }, select: { id: true, name: true } });
-  });
+  };
+  return write(client, userId, "delete", remove, (tx) => tx.workflowMcpServer.updateMany({ where: { id }, data: { enabled: false } }));
 }
 
 /** 启用、停用工具或改读写标注。schemaHash 是管理员看到的那一版定义 */

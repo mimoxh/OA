@@ -116,7 +116,7 @@ async function suspend(tx: DbClient, key: BreakerKey, reason: string): Promise<v
   await audit(tx, { entityType: BREAKER_ENTITY, entityId: key.versionId, action: "auto_suspended", detail: `「${workflow.name}」：${reason}` });
   await notify(tx, {
     userIds: [workflow.ownerId],
-    type: "system",
+    type: "workflow",
     title: `工作流「${workflow.name}」已暂停自动执行`,
     body: `${reason}，之后的写操作都改为待拍板。检查流程后重新启用触发或发布新版本即可恢复。`,
     link: workflowHref(),

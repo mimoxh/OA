@@ -6,3 +6,6 @@ export function workflowHref(workflowId?: string, runId?: string): string {
 
 /** 某个流程的运行记录列表 */
 export const workflowRunsHref = (workflowId: string) => `${workflowHref(workflowId)}/runs`;
+
+/** 改路由前的地址，已存的通知里还有；只用来认出旧数据，不用来生成链接 */
+export const LEGACY_WORKFLOW_BASE = "/studio/workflows";

@@ -252,7 +252,10 @@ describe("修订锁定", () => {
     const back = await preview(workflowId, { versionId });
     assert.equal((skillDep(back.dependencies) as { revision: number }).revision, 1);
     const history = await getWorkflowSkillHistory(db, "manager", skillId);
-    assert.deepEqual([history.latest, history.revisions.map((r) => r.revision), history.usage.map((u) => u.revision)], [2, [2, 1], [2]]);
+    assert.deepEqual([history.latest, history.revisions.map((r) => r.revision), history.usage, history.hiddenUsage], [2, [2, 1], [], 1], "不是成员，只看得到数量");
+    await db.workflowMember.create({ data: { workflowId, userId: "manager", role: "VIEWER" } });
+    await db.role.update({ where: { id: "role-manager" }, data: { permissions: JSON.stringify(["workflow:manage", "workflow:view", "ai:use"]) } });
+    assert.deepEqual((await getWorkflowSkillHistory(db, "manager", skillId)).usage.map((u) => u.revision), [2]);
   });
 
   it("别人先改过时拒绝保存；类型不能改", async () => {

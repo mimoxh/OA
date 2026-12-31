@@ -6,7 +6,7 @@ import { z } from "zod";
 import { AI_ACTION_OUTPUTS, AI_PLAN_STEP_ACTIONS, type AiActionName } from "../catalog";
 import { PLAN_MAX_STEPS, PLAN_MIN_STEPS } from "../plan-shared";
 import { defineWriteAction } from "../types";
-import { inChat, ToolDenied } from "./common";
+import { ToolDenied } from "./common";
 
 const OUTPUTS_HINT = AI_PLAN_STEP_ACTIONS.filter((n) => AI_ACTION_OUTPUTS[n])
   .map((n) => `${n}: ${AI_ACTION_OUTPUTS[n]!.join("/")}`)
@@ -35,7 +35,8 @@ const proposePlan = defineWriteAction({
         .describe(`按执行顺序排列的 ${PLAN_MIN_STEPS}~${PLAN_MAX_STEPS} 个写操作步骤。各动作可被引用的产出字段：${OUTPUTS_HINT}`),
     })
     .strict(),
-  available: inChat,
+  // 计划卡只能发在聊天里
+  available: (ctx) => !!ctx.chat,
   guard: () => {},
   // 计划卡由 ../plan 生成：网关不会为元动作本身生成单步卡片
   override: async (ctx, input) => (await import("../plan")).proposeActionPlan(ctx, input),

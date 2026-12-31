@@ -16,7 +16,7 @@ import { MAX_STAGED_TASK_ATTACHMENTS, type StagedTaskUploadDTO } from "@/lib/pms
 import { queueAfterCommit } from "@/lib/realtime/buffer";
 import { findStepRefs } from "../plan-shared";
 import { defineWriteAction, type ActionContext } from "../types";
-import { actorOf, asDenied, inChat, ToolDenied } from "./common";
+import { actorOf, asDenied, hasReceiptChannel, ToolDenied } from "./common";
 import { canView, findTask, need, projectLabel, requireEdit } from "./pms";
 
 const MAX_POINTERS = 10;
@@ -83,7 +83,7 @@ const addAttachments = defineWriteAction({
       files: z.array(directFile).max(MAX_FILES, `一次最多直接给出 ${MAX_FILES} 个文件`).optional().describe("由你直接给出内容的新文件，单个不超过 10MB"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canView(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canView(ctx),
   guard: need,
   async stash(ctx, { files, uploadTokens = [], ...rest }) {
     if (findStepRefs(files).length) throw new ToolDenied("文件内容里不能引用前面步骤的产出");

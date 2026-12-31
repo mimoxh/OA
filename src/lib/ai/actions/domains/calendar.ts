@@ -9,7 +9,7 @@ import * as cal from "@/lib/oa/calendar-service";
 import { EVENT_STATUS } from "@/lib/oa/types";
 import { prepareEventDraft, type EventDraftPayload } from "../../drafts";
 import { defineReadAction, defineWriteAction, type ActionContext, type DiffRow } from "../types";
-import { actorOf, allowed, clip, inChat, iso, limitField, limitOf, names, requireAccess, resolveUser, timeInput, ToolDenied } from "./common";
+import { actorOf, allowed, clip, hasReceiptChannel, iso, limitField, limitOf, names, requireAccess, resolveUser, timeInput, ToolDenied } from "./common";
 
 const canUse = (ctx: ActionContext) => allowed(ctx, "oa:view", "oa");
 const guard = (ctx: ActionContext) => requireAccess(ctx, "oa:view", "oa", "OA 日程", "使用");
@@ -146,7 +146,7 @@ const createEvent = defineWriteAction({
       description: z.string().max(2000).optional(),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canUse(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canUse(ctx),
   guard,
   async prepare(ctx, input) {
     const p = await prepareEventDraft(ctx, input);
@@ -200,7 +200,7 @@ const updateEvent = defineWriteAction({
       cancel: z.boolean().optional().describe("true 取消（删除）该日程并通知参会人"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canUse(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canUse(ctx),
   guard,
   async prepare(ctx, input) {
     const ev = await ctx.client.calendarEvent.findFirst({
@@ -302,7 +302,7 @@ const respondEvent = defineWriteAction({
       status: z.enum(RSVP).describe("accepted 接受 / tentative 待定 / declined 拒绝"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canUse(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canUse(ctx),
   guard,
   async prepare(ctx, input) {
     const att = await ctx.client.eventAttendee.findUnique({

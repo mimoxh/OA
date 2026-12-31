@@ -1,5 +1,6 @@
 // HTTP 连接的常量、表单类型与展示类型，页面与服务端共用（只能放客户端可引用的内容）
 import type { StatusMeta } from "@/lib/labels";
+import type { ReferenceCounts } from "./references-shared";
 
 export const CONNECTION_NAME_MAX = 60;
 export const CONNECTION_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
@@ -38,4 +39,5 @@ export type WorkflowConnectionView = Omit<WorkflowConnectionInput, "secret"> & {
   enabled: boolean;
   /** 「已配置」加末 4 位；没有凭据时为 null */
   secretMask: string | null;
+  usedBy: ReferenceCounts;
 };

@@ -160,14 +160,14 @@ const theDraft = async () => {
 // ───────────── 用例 ─────────────
 
 describe("OA 写动作（定时触发，无人值守）", () => {
-  it("L1 自动执行，回执发到运行身份与助手的私聊，可撤销", async () => {
+  it("L1 自动执行，回执进运行身份的收件箱、不进会话，可撤销", async () => {
     const r = await run(flow(L1));
     assert.equal(r.status, "SUCCEEDED", r.why);
     assert.deepEqual([r.output.status, r.at("ok", "no"), await db.task.count()], ["executed", ["SUCCEEDED", "SKIPPED"], 1]);
     const draft = await theDraft();
     assert.deepEqual([draft.userId, draft.executionMode, draft.source, draft.workflowNodeRunId], ["editor", "direct", "workflow", r.w!.id]);
-    const members = await db.conversationMember.findMany({ where: { conversationId: draft.conversationId! }, select: { userId: true } });
-    assert.deepEqual(members.map((m) => m.userId).sort(), ["bot", "editor"]);
+    assert.deepEqual([draft.conversationId, draft.messageId], [null, null]);
+    assert.equal(await db.notification.count({ where: { userId: "editor", type: "workflow" } }), 1);
     await undoActionDraft(db, draft.id, "editor");
     assert.equal((await db.aiActionDraft.findUniqueOrThrow({ where: { id: draft.id } })).status, "UNDONE");
   });
@@ -275,10 +275,10 @@ describe("OA 写动作（定时触发，无人值守）", () => {
     assert.deepEqual([done.status, done.at("ok", "no")], ["SUCCEEDED", ["SKIPPED", "SUCCEEDED"]], done.why);
   });
 
-  it("提交人没有可用助手时不能发布：卡片没有地方发", async () => {
+  it("提交人没有可用助手时也能发布", async () => {
     await db.aiAgent.update({ where: { id: "helper" }, data: { enabled: false } });
     try {
-      await assert.rejects(addFlow(flow(L1)), /助手/);
+      await addFlow(flow(L1));
     } finally {
       await db.aiAgent.update({ where: { id: "helper" }, data: { enabled: true } });
     }
