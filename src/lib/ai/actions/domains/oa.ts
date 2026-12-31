@@ -13,7 +13,7 @@ import { ANNOUNCEMENT_CATEGORIES } from "@/lib/oa/types";
 import { canSeeAllApprovals, canViewApprovalInstance } from "@/lib/oa/visibility";
 import { actOnApproval, parseFormSchema, parseSteps, startApproval, withdrawApproval, type FormField } from "@/lib/services/approval";
 import { defineReadAction, defineWriteAction, type ActionContext } from "../types";
-import { allowed, asDenied, clip, inChat, iso, limitField, limitOf, names, requireAccess, resolveUser, timeText, ToolDenied } from "./common";
+import { allowed, asDenied, clip, hasReceiptChannel, iso, limitField, limitOf, names, requireAccess, resolveUser, timeText, ToolDenied } from "./common";
 
 const canUse = (ctx: ActionContext) => allowed(ctx, "oa:view", "oa");
 const guard = (ctx: ActionContext) => requireAccess(ctx, "oa:view", "oa", "OA 审批", "使用");
@@ -170,7 +170,7 @@ const submitApproval = defineWriteAction({
       formData: z.record(z.string(), z.union([z.string(), z.number()])).optional().describe("表单字段：键为字段 name 或中文名，值为填写内容（日期 YYYY-MM-DD，成员字段填姓名）"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canUse(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canUse(ctx),
   guard,
   async prepare(ctx, input) {
     const flows = await ctx.client.approvalFlow.findMany({ where: { system: false, enabled: true }, orderBy: { createdAt: "asc" }, select: { key: true, name: true, formSchema: true, steps: true } });
@@ -240,7 +240,7 @@ const withdraw = defineWriteAction({
       reason: z.string().max(500).optional().describe("撤回原因（可选，记入审计）"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canUse(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canUse(ctx),
   guard,
   async prepare(ctx, input) {
     const inst = await findInstance(ctx, input.instanceId);
@@ -285,7 +285,7 @@ const decide = defineWriteAction({
       comment: z.string().max(1000).optional().describe("审批意见；驳回时必填"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canUse(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canUse(ctx),
   guard,
   async prepare(ctx, input) {
     const inst = await findInstance(ctx, input.instanceId);
@@ -387,7 +387,7 @@ const publishAnnouncement = defineWriteAction({
       announcementId: z.string().max(100).optional().describe("更新已有公告时填公告 id"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canPublish(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canPublish(ctx),
   guard: publishGuard,
   async prepare(ctx, input) {
     publishGuard(ctx);

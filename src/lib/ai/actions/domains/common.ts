@@ -10,10 +10,10 @@ import { DocServiceError } from "@/lib/docs/service";
 import { DatabaseError } from "@/lib/docs/database/schema-json";
 import { CellInputError } from "@/lib/docs/database/typed-input";
 import { TaskAttachmentError } from "@/lib/pms/task-attachments";
-import { ToolDenied } from "../../tools/context";
+import { hasReceiptChannel, ToolDenied } from "../../tools/context";
 import type { ActionContext } from "../types";
 
-export { ToolDenied };
+export { hasReceiptChannel, ToolDenied };
 export { snippet } from "../../semantic-core";
 
 export const MAX_LIMIT = 50;
@@ -27,8 +27,6 @@ export function requireAccess(ctx: ActionContext, perm: Permission, app: ModuleK
   if (ctx.disabledApps.has(app)) throw new ToolDenied(`「${label}」应用已停用`);
   if (!hasPermission(ctx.user.permissions, perm)) throw new ToolDenied(`当前用户没有「${label}」的${verb}权限`);
 }
-
-export const inChat = (ctx: ActionContext) => !!ctx.chat;
 
 /** 业务服务层动作的执行身份：提问人本人 */
 export function actorOf(ctx: ActionContext) {

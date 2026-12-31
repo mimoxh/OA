@@ -101,7 +101,7 @@ const triage = defineWriteAction({
     .object({
       action: z.enum(["list", "mark_read"]).optional().describe("list 查询（默认，只读）/ mark_read 标记已读（直接执行，10 分钟内可撤销）"),
       ids: z.array(z.string().min(1).max(100)).max(MAX_MARK).optional().describe("mark_read：要标记的通知 id（来自 list）"),
-      type: z.string().max(30).optional().describe("按类型过滤：mention / comment / approval / task / system / announcement / order / event"),
+      type: z.string().max(30).optional().describe("按类型过滤：mention / comment / approval / task / system / announcement / order / event / workflow"),
       unreadOnly: z.boolean().optional().describe("list：只看未读，默认 true"),
       all: z.boolean().optional().describe("mark_read：把（该类型的）全部未读标记为已读"),
       limit: limitField(20),
@@ -114,7 +114,7 @@ const triage = defineWriteAction({
     const type = input.type?.trim() || undefined;
     if ((input.action ?? "list") === "list") {
       const rows = await inbox.listNotifications(ctx.client, userId, { unreadOnly: input.unreadOnly ?? true, type, limit: limitOf(input.limit, 20) });
-      const unread = await ctx.client.notification.count({ where: { userId, read: false, ...(type ? { type } : {}) } });
+      const unread = await ctx.client.notification.count({ where: { userId, read: false, ...inbox.notificationTypeWhere(type) } });
       return {
         read: {
           unread,
@@ -123,7 +123,7 @@ const triage = defineWriteAction({
         },
       };
     }
-    const where: Prisma.NotificationWhereInput = { userId, read: false, ...(type ? { type } : {}) };
+    const where: Prisma.NotificationWhereInput = { userId, read: false, ...inbox.notificationTypeWhere(type) };
     if (input.ids?.length) where.id = { in: input.ids };
     else if (!input.all && !type) throw new ToolDenied("请提供要标记的通知 ids，或设置 all=true / type 标记一类通知");
     const rows = await ctx.client.notification.findMany({ where, orderBy: { createdAt: "desc" }, take: MAX_MARK, select: { id: true, title: true } });

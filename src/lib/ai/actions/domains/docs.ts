@@ -18,7 +18,7 @@ import { searchDocsHybrid } from "../../doc-semantic-search";
 import { readDeliverableText, searchDeliverables } from "@/lib/base/server/deliverable-search";
 import { TOOL_TIMEOUT_MS } from "../../tools/limits";
 import { defineReadAction, defineWriteAction, type ActionContext } from "../types";
-import { allowed, asDenied, clip, inChat, iso, limitField, limitOf, names, requireAccess, snippet, ToolDenied } from "./common";
+import { allowed, asDenied, clip, hasReceiptChannel, iso, limitField, limitOf, names, requireAccess, snippet, ToolDenied } from "./common";
 
 const MAX_DOC_CHARS = 20_000;
 const canView = (ctx: ActionContext) => allowed(ctx, "docs:view", "docs");
@@ -270,7 +270,7 @@ const createPage = defineWriteAction({
       parentId: z.string().max(100).optional().describe("父页面 id：建为该页面的子页面（须在同一空间）"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canEdit(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canEdit(ctx),
   guard: editGuard,
   async prepare(ctx, input) {
     requireAccess(ctx, "docs:edit", "docs", "云文档", "编辑");
@@ -337,7 +337,7 @@ const patchContent = defineWriteAction({
       heading: z.string().max(200).optional().describe("replace_section 时要替换的章节标题文本"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canEdit(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canEdit(ctx),
   guard: editGuard,
   async prepare(ctx, input) {
     requireAccess(ctx, "docs:edit", "docs", "云文档", "编辑");
@@ -411,7 +411,7 @@ const moveDoc = defineWriteAction({
       spaceId: z.string().max(100).optional().describe("移到空间根目录时的目标空间 id 或名称（默认文档当前所在的空间）"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canEdit(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canEdit(ctx),
   guard: editGuard,
   async prepare(ctx, input) {
     editGuard(ctx);
@@ -465,7 +465,7 @@ const trashDoc = defineWriteAction({
   access: "write",
   mode: "external",
   schema: z.object({ documentId: z.string().min(1).max(100).describe("要移入回收站的文档 id（子页面一并移入）") }).strict(),
-  available: (ctx) => inChat(ctx) && canEdit(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canEdit(ctx),
   guard: editGuard,
   async prepare(ctx, input) {
     editGuard(ctx);
@@ -510,7 +510,7 @@ const restoreDoc = defineWriteAction({
       query: z.string().max(100).optional().describe("不知道 id 时按标题在回收站中查找"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canEdit(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canEdit(ctx),
   guard: editGuard,
   async prepare(ctx, input) {
     editGuard(ctx);
@@ -565,7 +565,7 @@ const addComment = defineWriteAction({
       replyTo: z.string().max(100).optional().describe("回复某条评论时填该评论 id"),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canView(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canView(ctx),
   guard: (ctx) => requireAccess(ctx, "docs:view", "docs", "云文档"),
   async prepare(ctx, input) {
     requireAccess(ctx, "docs:view", "docs", "云文档");

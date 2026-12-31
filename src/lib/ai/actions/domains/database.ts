@@ -21,7 +21,7 @@ import { getDatabasePayload } from "@/lib/docs/database/server";
 import { flatFilters, PROPERTY_TYPE_LABEL, VIEW_TYPE_LABEL, type DatabaseView, type PersonOption, type PropertyDefinition, type ViewFilterEntry } from "@/lib/docs/database/types";
 import { PERSONAL_SPACE_NAME } from "@/lib/docs/personal";
 import { defineReadAction, defineWriteAction, type ActionContext, type DiffRow } from "../types";
-import { allowed, asDenied, clip, inChat, limitOf, names, requireAccess, ToolDenied } from "./common";
+import { allowed, asDenied, clip, hasReceiptChannel, limitOf, names, requireAccess, ToolDenied } from "./common";
 import { visibleDocWhere } from "./docs";
 
 const MAX_ROWS = 20;
@@ -224,7 +224,7 @@ const insertRows = defineWriteAction({
       rows: z.array(VALUES).min(1).max(MAX_ROWS).describe(`要新增的 1~${MAX_ROWS} 条记录，每条为 { 字段名: 值 }：${VALUES_HINT}`),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canEdit(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canEdit(ctx),
   guard: editGuard,
   async prepare(ctx, input) {
     editGuard(ctx);
@@ -275,7 +275,7 @@ const updateRow = defineWriteAction({
       values: VALUES.describe(`要修改的字段 { 字段名: 新值 }，null 或空字符串清空该字段：${VALUES_HINT}`),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canEdit(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canEdit(ctx),
   guard: editGuard,
   async prepare(ctx, input) {
     editGuard(ctx);
@@ -333,7 +333,7 @@ const deleteRows = defineWriteAction({
       rows: z.array(z.string().min(1).max(200)).min(1).max(MAX_ROWS).describe(`要删除的记录 id 或标题（1~${MAX_ROWS} 条）`),
     })
     .strict(),
-  available: (ctx) => inChat(ctx) && canEdit(ctx),
+  available: (ctx) => hasReceiptChannel(ctx) && canEdit(ctx),
   guard: editGuard,
   async prepare(ctx, input) {
     editGuard(ctx);

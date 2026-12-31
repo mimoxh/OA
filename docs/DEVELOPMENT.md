@@ -134,6 +134,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 - 草稿改动只在画布上，保存、发布、运行都由人触发。画布「AI 生成」（`src/lib/workflow/server/generate.ts`）只返回校验过的定义，不写库；模型给的定义不合法时只列出问题，不进画布。
 - 正式版本要经审批，审批后内容固定（`contentHash`）。运行与重跑以运行身份此刻的权限执行。
 - 送审预览与提交走同一套检查（`server/publish.ts`）：逐个节点调用适配器的规则，再按连接、MCP 工具与 Skill 此刻的登记核对，回滚也一样。新增节点类型或限制时在这里接上，不能只靠前端。
+- OA 写动作不需要 `ai:use` 或 AI 助手：待确认的操作进收件箱「审批待办」，执行回执与流程通知进「工作流通知」（`ai/actions/receipt-sink.ts`、`src/lib/inbox/workflow.ts`）。只有运行身份本人能看和操作，超级管理员也不例外；通知只写流程和动作的名称，不写业务内容。
 - 连接、MCP Server、Skill 有引用时不能删除，范围见 `server/references.ts`；历史版本不算引用。引用列表里打不开的流程只给数量，不给名称，`workflow:manage` 也一样。
 - MCP 返回的内容不能进入 AI 的系统提示词（`core/untrusted.ts`）。新增会转手外部内容的节点时，要在这里标出来。
 - 未通过的节点在库里也是 `SUCCEEDED`，靠输出里的 `$rejected` 区分，清理过期输出时会留下这个标记。

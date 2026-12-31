@@ -8,7 +8,8 @@
  *   不需要再启用一次，即使内容与熔断过的旧版本相同；继续使用当前版本时，要先停用再启用触发才恢复。
  */
 import "server-only";
-import { aiActionMeta } from "@/lib/ai/actions/catalog";
+import { aiActionMeta, isAiActionName } from "@/lib/ai/actions/catalog";
+import { loadToolContext } from "@/lib/ai/tools/context";
 import type { DbClient, Tx } from "@/lib/db";
 import { parseFormData } from "@/lib/oa/form";
 import { parseSteps, startApproval, type ApprovalStep, type FormField } from "@/lib/services/approval";
@@ -39,7 +40,7 @@ import { WorkflowDefinitionError, openForChange } from "./definitions";
 import type { NodeProblem, RootClient } from "./engine";
 import { httpScopeProblem, listWorkflowAgents, mcpArgsProblem, nodeProblem, workflowActionCatalog } from "./nodes";
 import { findApprovalFlow } from "./nodes/approval";
-import { findCardAgent } from "./nodes/oa-write";
+import { unavailableReason } from "./nodes/oa-read";
 import { auditVersion, definitionHash } from "./publish-approval";
 
 export const PUBLISH_FLOW_KEY = "workflow_publish";
@@ -116,14 +117,14 @@ export function summarizeVersionSideEffects(definition: WorkflowDefinition, depe
 /**
  * 逐个检查节点配置，并固定版本引用的能力。助手按提交人（即运行身份）此刻能否使用检查；HTTP 连接须已登记且启用，
  * 方法与路径在放行范围内；MCP 工具固定此刻登记的定义，参数名要对得上；回滚时定义与来源版本不一致就拒绝，来源版本的参数是按旧定义写的。
- * 审批流程只查此刻能否发起，运行时按当时的流程；OA 写动作须有能发回执与待拍板卡的助手。
+ * 审批流程只查此刻能否发起，运行时按当时的流程；OA 写动作须是提交人此刻有权执行的。
  * Skill 固定此刻最新的修订，回滚时沿用来源版本的修订；它封装的助手、连接与工具按同样的规则一并固定。
  */
 async function resolveDependencies(client: DbClient, userId: string, definition: WorkflowDefinition, pinned: readonly WorkflowDependency[]) {
   const issues: ValidationIssue[] = [];
   const found = new Map<string, WorkflowDependency>();
   let agents: ReturnType<typeof listWorkflowAgents> | undefined;
-  let cardAgent: ReturnType<typeof findCardAgent> | undefined;
+  let submitter: ReturnType<typeof loadToolContext> | undefined;
   const skills = new Map<string, SkillContent>();
   /** 固定一个节点引用的能力，返回不能使用的原因 */
   const resolve = async (node: WorkflowNode): Promise<{ field: string; problem: string } | null> => {
@@ -174,7 +175,11 @@ async function resolveDependencies(client: DbClient, userId: string, definition:
       }
       case "action": {
         if (workflowActionCatalog().get(node.config.actionKey)?.effect === "read") return null;
-        return (await (cardAgent ??= findCardAgent(client, userId))) ? null : { field: "config.actionKey", problem: "需要一个你能使用的 AI 助手来发送回执与待拍板卡片" };
+        const { actionKey } = node.config;
+        const ctx = await (submitter ??= loadToolContext(client, userId));
+        const reason = ctx && isAiActionName(actionKey) ? unavailableReason({ ...ctx, source: "workflow" }, actionKey) : "permission_denied";
+        if (!reason) return null;
+        return { field: "config.actionKey", problem: reason === "app_disabled" ? "使用的动作所在的应用已停用" : "使用的动作你没有权限执行" };
       }
       case "approval": {
         const { flowKey, args } = node.config;

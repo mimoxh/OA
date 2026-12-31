@@ -21,7 +21,7 @@ import {
 import { isOrcaDirectAllowed, orcaAllowedConversationWhere } from "@/lib/orca/im-dm";
 import { REMOVED_ORCA_USER_WHERE } from "@/lib/orca/ownership";
 import { sendImMessageTool } from "../../agent-proactive-tools";
-import { isUnattendedContext } from "../../tools/context";
+import { hasReceiptChannel, isUnattendedContext } from "../../tools/context";
 import { defineReadAction, defineWriteAction, type ActionContext } from "../types";
 import { asDenied, clip, iso, limitField, limitOf, names, resolveUser, snippet, ToolDenied } from "./common";
 
@@ -274,7 +274,7 @@ const sendMessage = defineWriteAction({
       conversationId: z.string().max(100).optional().describe("目标会话 id（必须是你所在的会话）"),
     })
     .strict(),
-  available: (ctx) => !!ctx.chat,
+  available: hasReceiptChannel,
   guard: () => {},
   // 内置助手：沿用主动发消息工具（白名单 + 授权时直发，否则生成待确认卡片）；定时巡检（无人值守）不走直发，只生成待拍板卡
   override: async (ctx, input) =>
@@ -374,7 +374,7 @@ const createGroupAction = defineWriteAction({
       intro: z.string().trim().max(2000).optional().describe("可选：建群后由你本人发送的首条开场说明"),
     })
     .strict(),
-  available: (ctx) => !!ctx.chat,
+  available: hasReceiptChannel,
   guard: () => {},
   async prepare(ctx, input) {
     const members = await resolveMembers(ctx, input.members);
@@ -410,7 +410,7 @@ const addMembersAction = defineWriteAction({
       members: membersField.describe("要邀请的同事姓名或邮箱"),
     })
     .strict(),
-  available: (ctx) => !!ctx.chat,
+  available: hasReceiptChannel,
   guard: () => {},
   async prepare(ctx, input) {
     const g = await findGroup(ctx, input.group, true);
@@ -443,7 +443,7 @@ const updateGroupAction = defineWriteAction({
       notice: z.string().trim().max(2000).optional().describe("群公告：以你本人身份在群里发出「📢 群公告」消息"),
     })
     .strict(),
-  available: (ctx) => !!ctx.chat,
+  available: hasReceiptChannel,
   guard: () => {},
   async prepare(ctx, input) {
     const g = await findGroup(ctx, input.group, true);
@@ -481,7 +481,7 @@ const prefAction = defineWriteAction({
       muted: z.boolean().optional().describe("true 免打扰 / false 取消免打扰"),
     })
     .strict(),
-  available: (ctx) => !!ctx.chat,
+  available: hasReceiptChannel,
   guard: () => {},
   async prepare(ctx, input) {
     if (input.pinned === undefined && input.muted === undefined) throw new ToolDenied("请指定 pinned（置顶）或 muted（免打扰）");

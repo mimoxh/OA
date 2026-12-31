@@ -1,9 +1,15 @@
-import type { Notification } from "@/generated/prisma/client";
+import type { Notification, Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
+
+/** 按类型筛选。流程的运行失败、停用触发等通知仍是 system 类型，按链接归入 workflow */
+export function notificationTypeWhere(type: string | undefined): Prisma.NotificationWhereInput {
+  if (!type) return {};
+  return type === "workflow" ? { OR: [{ type }, { type: "system", link: { startsWith: "/studio/workflows" } }] } : { type };
+}
 
 export async function listNotifications(client: DbClient, userId: string, opts: { unreadOnly?: boolean; type?: string; limit?: number }): Promise<Notification[]> {
   return client.notification.findMany({
-    where: { userId, ...(opts.unreadOnly ? { read: false } : {}), ...(opts.type ? { type: opts.type } : {}) },
+    where: { userId, ...(opts.unreadOnly ? { read: false } : {}), ...notificationTypeWhere(opts.type) },
     orderBy: { createdAt: "desc" },
     ...(opts.limit ? { take: opts.limit } : {}),
   });
@@ -16,7 +22,7 @@ export async function setNotificationsRead(client: DbClient, userId: string, ids
 
 export async function markAllNotificationsRead(client: DbClient, userId: string, type?: string): Promise<{ ids: string[] }> {
   const rows = await client.notification.findMany({
-    where: { userId, read: false, ...(type ? { type } : {}) },
+    where: { userId, read: false, ...notificationTypeWhere(type) },
     select: { id: true },
   });
   const ids = rows.map((r) => r.id);

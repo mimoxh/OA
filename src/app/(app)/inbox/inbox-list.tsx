@@ -19,6 +19,7 @@ import {
   MoreHorizontal,
   Package,
   Trash2,
+  Workflow,
 } from "lucide-react";
 import { ActionSheet } from "@/components/mobile/action-sheet";
 import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
@@ -51,6 +52,7 @@ export const TYPE_ICON: Record<string, ReactNode> = {
   announcement: <Megaphone />,
   event: <CalendarDays />,
   system: <Bell />,
+  workflow: <Workflow />,
 };
 
 const TYPE_COLOR: Record<string, string> = {
@@ -62,6 +64,7 @@ const TYPE_COLOR: Record<string, string> = {
   announcement: "var(--dot-red)",
   event: "var(--dot-teal)",
   system: "var(--ink-3)",
+  workflow: "var(--dot-blue)",
 };
 
 function groupLabel(d: Date) {

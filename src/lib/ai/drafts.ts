@@ -26,6 +26,7 @@ import { appendMessage, requireMember } from "@/lib/im/service";
 import { conversationUserIds, toMessageDTO, userLiteSelect } from "@/lib/im/queries";
 import type { Card } from "@/lib/im/types";
 import { emitWorkflowEvent } from "@/lib/workflow/server/events";
+import { DRAFT_WAIT, wakeWaitingNodes } from "@/lib/workflow/server/wait";
 import { loadToolContext, ToolDenied, type AiToolContext } from "./tools/context";
 import { AI_DRAFT_KIND_LABELS, AI_DRAFT_STATUS_META, isDraftActionable, markdownPreview, type AiDraftKind, type AiDraftStatus } from "./shared";
 import {
@@ -697,6 +698,7 @@ export async function cancelDraft(client: DbClient, draftId: string, actorId: st
   if (!n.count) throw new DraftError("该草稿已处理");
   const kindLabel = AI_DRAFT_KIND_LABELS[draft.kind as AiDraftKind] ?? aiActionMeta(draft.kind)?.label ?? draft.kind;
   await audit(client, { entityType: "ai_draft", entityId: draft.id, action: "cancelled", detail: kindLabel, userId: actorId });
+  if (draft.workflowNodeRunId) await wakeWaitingNodes(client, DRAFT_WAIT, draft.id);
   const next = await client.aiActionDraft.findUniqueOrThrow({ where: { id: draft.id } });
   await refreshDraftCard(client, next);
   await publishAiPending(actorId);
