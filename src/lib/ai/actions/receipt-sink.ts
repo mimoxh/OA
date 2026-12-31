@@ -3,6 +3,7 @@
  *
  * - 聊天（IM、AI Studio、定时巡检、Hermes MCP）：在会话里发动作卡片，草稿记下会话与消息。
  * - 工作流：不需要会话、AI 助手或 ai:use。草稿本身就是待办与回执，在收件箱里按本人名下的草稿实时渲染；这里只发站内通知。
+ * - REST API：同样没有会话。草稿本身就是待办与回执，列在 AI 协作中心（/studio）；调用方从响应里得到结果，不另发通知。
  */
 import type { AiActionDraft } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
@@ -83,8 +84,20 @@ export class WorkflowReceiptSink implements ReceiptSink {
   }
 }
 
+export class ApiReceiptSink implements ReceiptSink {
+  readonly place = { conversationId: null, botUserId: null };
+
+  async assertReady() {}
+
+  async deliver(_tx: DbClient, draft: AiActionDraft) {
+    return draft;
+  }
+}
+
 /** 本次调用的回执通道；都不适用时为 null，不能执行写动作。与 hasReceiptChannel 的条件一致 */
 export function receiptSinkOf(ctx: Pick<AiToolContext, "chat" | "source" | "proactiveRun" | "workflowRun">): ReceiptSink | null {
   if (ctx.chat) return new ChatReceiptSink(ctx.chat);
-  return ctx.source === "workflow" && !ctx.proactiveRun ? new WorkflowReceiptSink(ctx.workflowRun) : null;
+  if (ctx.proactiveRun) return null;
+  if (ctx.source === "api") return new ApiReceiptSink();
+  return ctx.source === "workflow" ? new WorkflowReceiptSink(ctx.workflowRun) : null;
 }

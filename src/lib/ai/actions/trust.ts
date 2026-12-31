@@ -6,13 +6,14 @@
  * - 只能读写本人的策略（userId 一律来自登录会话 / 工具上下文，超级管理员同样不能查看或代改他人的策略）；
  * - L3 高危动作与复合计划元动作不能写入（API 层拒绝），执行层即使查到记录也强制忽略（见 activeTrustRule）；
  * - 只在交互态生效：定时巡检等无人值守上下文一律退回待拍板卡，工作流的运行（含手动）也不适用；
+ * - 操作工作流的动作（WORKFLOW_TOOL_ACTIONS）只在 OA 自己的对话里可以免确认：经 Hermes MCP 与 REST API 发起的 L2 一律待拍板；
  * - 每分钟最多 maxPerMinute 次（默认 10），超出时网关退回待确认卡并提示触发限流保护；
  * - 免确认不等于放大权限：执行前仍以本人当前身份 guard + prepare + execute 完整校验 RBAC 与数据范围。
  */
 import type { DbClient } from "@/lib/db";
 import { audit } from "@/lib/services/notify";
 import { isUnattendedContext, loadToolContext, type AiToolContext } from "../tools/context";
-import { aiActionMeta, type AiRiskLevel } from "./catalog";
+import { aiActionMeta, isWorkflowToolAction, type AiRiskLevel } from "./catalog";
 import { actionDef } from "./registry";
 import {
   clampTrustRate,
@@ -40,9 +41,10 @@ export class TrustRateLimited extends Error {
 /** 设置信任策略时的业务错误：原因直接展示给用户 */
 export class TrustPolicyError extends Error {}
 
-/** 当前调用可用的信任规则；不满足任一条件（无人值守、工作流运行、不在会话中、L3 / 不可信任的动作、未开启）返回 null */
+/** 当前调用可用的信任规则；不满足任一条件（无人值守、工作流运行、不在会话中、外部 Agent 操作工作流、L3 / 不可信任的动作、未开启）返回 null */
 export async function activeTrustRule(ctx: AiToolContext, actionName: string): Promise<TrustRule | null> {
   if (isUnattendedContext(ctx) || ctx.source === "workflow" || !ctx.chat || !isTrustableAction(actionName)) return null;
+  if (ctx.source === "mcp" && isWorkflowToolAction(actionName)) return null;
   const row = await ctx.client.aiTrustPolicy.findUnique({ where: { userId_actionName: { userId: ctx.user.id, actionName } } });
   return row?.autoApprove ? { id: row.id, maxPerMinute: clampTrustRate(row.maxPerMinute) } : null;
 }

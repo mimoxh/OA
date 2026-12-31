@@ -389,6 +389,7 @@ export const AI_ACTION_SOURCES = [
   { key: "schedule", label: "定时巡检", emoji: "⏰" },
   { key: "mcp", label: "Hermes MCP", emoji: "🟣" },
   { key: "workflow", label: "工作流", emoji: "🔀" },
+  { key: "api", label: "REST API", emoji: "🔌" },
 ] as const;
 
 export type AiActionSource = (typeof AI_ACTION_SOURCES)[number]["key"];
