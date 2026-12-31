@@ -78,8 +78,8 @@ describe("迁移 0046：AI 用量", () => {
 
   it("存量库无损升级；可空列默认为空，没有存放提示词或回答的列，流程删除后用量仍在", () => {
     withDir((dir) => {
-      const rows = (db: Database.Database) => [db.prepare(`SELECT * FROM "Workflow"`).all(), db.prepare(`SELECT * FROM "WorkflowRun"`).all()];
-      let before: unknown;
+      const rows = (db: Database.Database) => [db.prepare(`SELECT * FROM "Workflow"`).all(), db.prepare(`SELECT * FROM "WorkflowRun"`).all()] as Record<string, unknown>[][];
+      let before: Record<string, unknown>[][] = [];
       const dbFile = upgradeFrom0044(dir, (db) => {
         db.prepare(`INSERT INTO "Role" (id, key, name, permissions, permVersion, system) VALUES ('r1', 'admin', '管理员', '["admin"]', 2, 1)`).run();
         db.prepare(`INSERT INTO "User" (id, email, name, passwordHash, roleId, updatedAt) VALUES ('u1', 'u1@x.test', '张伟', 'h', 'r1', ?)`).run(now);
@@ -90,7 +90,8 @@ describe("迁移 0046：AI 用量", () => {
       assertMatchesSchema(dbFile);
       withDb(dbFile, (db) => {
         db.pragma("foreign_keys = ON");
-        assert.deepEqual(rows(db), before);
+        // 之后的迁移会加列，只比原有的列
+        assert.deepEqual(rows(db).map((t, i) => t.map((r, j) => Object.fromEntries(Object.keys(before[i][j]).map((k) => [k, r[k]])))), before);
         assert.deepEqual(
           (db.pragma(`table_info("WorkflowAiUsage")`) as { name: string }[]).map((c) => c.name),
           ["id", "workflowId", "runId", "nodeRunId", "userId", "providerId", "model", "purpose", "status", "inputTokens", "outputTokens", "durationMs", "createdAt"],

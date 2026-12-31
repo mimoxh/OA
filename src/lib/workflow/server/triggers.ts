@@ -97,7 +97,8 @@ function readConditions(event: WorkflowEventType, json: string | null): TriggerC
 }
 
 const TRIGGER_SELECT = { id: true, workflowId: true, kind: true, conditionsJson: true, fixedInputJson: true, workflow: { select: { publishedVersionId: true } } } as const satisfies Prisma.WorkflowTriggerSelect;
-type TriggerRow = Prisma.WorkflowTriggerGetPayload<{ select: typeof TRIGGER_SELECT }>;
+/** 建立运行要用到的列；入站 Webhook（webhooks.ts）没有触发器行，自己给出这些 */
+type TriggerRow = Omit<Prisma.WorkflowTriggerGetPayload<{ select: typeof TRIGGER_SELECT }>, "conditionsJson">;
 
 /** hidden：运行身份看不到，不能留下任何痕迹。hidden、unmet、duplicate 不改触发器的状态 */
 type Fired = { status: "fired" | "duplicate"; runId: string } | { status: "hidden" | "unmet" } | { status: "failed"; error: string };
@@ -107,11 +108,11 @@ type Fire = {
   key: string;
   chainDepth: number;
   requires?: readonly Permission[];
-  /** 系统传入的运行输入，优先于固定输入 */
-  input: (identity: RunIdentity) => Promise<Record<string, unknown> | "hidden" | "unmet">;
+  /** 系统传入的运行输入，优先于固定输入。抛出 NodeError 时记为触发失败 */
+  input: (identity: RunIdentity, definitionJson: string) => Promise<Record<string, unknown> | "hidden" | "unmet">;
 };
 
-async function fire(tx: Tx, trigger: TriggerRow, hooks: WorkflowHooks, { key, chainDepth, requires, input }: Fire): Promise<Fired> {
+export async function fire(tx: Tx, trigger: TriggerRow, hooks: WorkflowHooks, { key, chainDepth, requires, input }: Fire): Promise<Fired> {
   const dedupKey = `${trigger.id}:${key}`;
   const existing = await tx.workflowRun.findUnique({ where: { dedupKey }, select: { id: true } });
   if (existing) return { status: "duplicate", runId: existing.id };
@@ -125,10 +126,10 @@ async function fire(tx: Tx, trigger: TriggerRow, hooks: WorkflowHooks, { key, ch
     if (checked.scope === "run") await handleAccessFailure(tx, { ...run, id: null }, checked.code, hooks);
     return { status: "failed", error: checked.message };
   }
-  const system = await input(checked.identity);
-  if (typeof system === "string") return { status: system };
-  const value = { ...readFixedInput(trigger.fixedInputJson), ...system };
   try {
+    const system = await input(checked.identity, version.definitionJson);
+    if (typeof system === "string") return { status: system };
+    const value = { ...readFixedInput(trigger.fixedInputJson), ...system };
     const { id } = await createWorkflowRun(tx, { ...run, definitionJson: version.definitionJson, startedById: null, input: value, dedupKey, chainDepth });
     await queueRunUpdated(tx, id);
     return { status: "fired", runId: id };
@@ -139,16 +140,17 @@ async function fire(tx: Tx, trigger: TriggerRow, hooks: WorkflowHooks, { key, ch
 }
 
 /** 写历史，返回触发器上要更新的「上次」；没有要更新的为 null */
-async function settle(tx: Tx, trigger: TriggerRow, fired: Fired, at: Pick<HistoryRow, "scheduledAt" | "eventType">, now: Date): Promise<{ lastStatus: string; lastError: string | null } | null> {
+export async function settle(tx: Tx, trigger: TriggerRow, fired: Fired, at: Pick<HistoryRow, "scheduledAt" | "eventType">, now: Date): Promise<{ lastStatus: string; lastError: string | null } | null> {
   if (fired.status === "hidden") return null;
   await record(tx, trigger, { ...at, status: fired.status, ...("runId" in fired ? { runId: fired.runId } : {}), ...("error" in fired ? { detail: fired.error } : {}) }, now);
   if (fired.status === "fired") return { lastStatus: "fired", lastError: null };
   return fired.status === "failed" ? { lastStatus: "failed", lastError: fired.error } : null;
 }
 
-async function commit<T>(client: RootClient, fn: (tx: Tx) => Promise<T>): Promise<void> {
-  const { flush } = await withRealtimeBuffer(() => client.$transaction(fn, { maxWait: 15_000, timeout: 15_000 }));
+export async function commit<T>(client: RootClient, fn: (tx: Tx) => Promise<T>): Promise<T> {
+  const { result, flush } = await withRealtimeBuffer(() => client.$transaction(fn, { maxWait: 15_000, timeout: 15_000 }));
   await flush().catch((e) => console.error("[workflow] 通知下发失败", e));
+  return result;
 }
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -293,7 +295,8 @@ export async function pauseAfterLegacyDisable(client: RootClient, now: Date): Pr
     if (await tx.appSetting.findUnique({ where: { key: LEGACY_HANDLED } })) return;
     await tx.appSetting.create({ data: { key: LEGACY_HANDLED, enabled: true, updatedAt } });
 
-    const { count: triggers } = await tx.workflowTrigger.updateMany({ where: { enabled: true }, data: { enabled: false } });
+    const paused = await Promise.all([tx.workflowTrigger.updateMany({ where: { enabled: true }, data: { enabled: false } }), tx.workflowWebhook.updateMany({ where: { enabled: true }, data: { enabled: false } })]);
+    const triggers = paused[0].count + paused[1].count;
     const unfinished = { mode: "LIVE", triggerKind: { not: "MANUAL" }, status: { in: ["QUEUED", "RUNNING", "WAITING"] } } satisfies Prisma.WorkflowRunWhereInput;
     await tx.workflowNodeRun.updateMany({ where: { run: unfinished, status: { in: ["PENDING", "WAITING"] } }, data: { status: "CANCELLED", finishedAt: now } });
     const { count: runs } = await tx.workflowRun.updateMany({ where: unfinished, data: { status: "CANCELLED", finishedAt: now } });

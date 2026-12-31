@@ -33,7 +33,7 @@ export const WORKFLOW_NODE_STATUS: Record<string, StatusMeta> = {
   SKIPPED: { label: "已跳过", color: "gray" },
 };
 
-export const WORKFLOW_RUN_TRIGGER: Record<string, string> = { MANUAL: "手动", STEP: "单步", SCHEDULE: "定时", EVENT: "事件" };
+export const WORKFLOW_RUN_TRIGGER: Record<string, string> = { MANUAL: "手动", STEP: "单步", SCHEDULE: "定时", EVENT: "事件", WEBHOOK: "Webhook", SUBFLOW: "子流程" };
 
 /** 单步执行停在两个节点之间；运行本身的状态是 WAITING */
 export const RUN_PAUSED: StatusMeta = { label: "等待下一步", color: "yellow" };
@@ -108,7 +108,9 @@ export type EditorOptions = Omit<SkillOptions, "tools"> & {
 export const WORKFLOW_EVENT_LABELS = { "task.created": "任务新建", "task.status_changed": "任务状态变更", "task.assignee_changed": "任务负责人变更" } as const;
 export type WorkflowEventType = keyof typeof WORKFLOW_EVENT_LABELS;
 
-export const TRIGGER_KIND_LABELS: Record<string, string> = { SCHEDULE: "定时触发", EVENT: "事件触发" };
+export const TRIGGER_KIND_LABELS: Record<string, string> = { SCHEDULE: "定时触发", EVENT: "事件触发", WEBHOOK: "Webhook 触发" };
+/** 触发器表单里可选的；Webhook 单独管理（server/webhooks.ts） */
+export const TRIGGER_FORM_KINDS = ["SCHEDULE", "EVENT"] as const;
 
 export const TRIGGER_STATUS: Record<string, StatusMeta> = {
   fired: { label: "已触发", color: "green" },

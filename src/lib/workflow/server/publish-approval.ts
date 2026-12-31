@@ -10,6 +10,7 @@ import type { ApprovalInstance } from "@/generated/prisma/client";
 import { isUserSuperAdmin } from "@/lib/auth/access";
 import type { Tx } from "@/lib/db";
 import { audit } from "@/lib/services/notify";
+import { assertSubflowsAllowed } from "./subflow-guard";
 
 /** 键的顺序不影响结果 */
 function canonical(v: unknown): string {
@@ -43,6 +44,8 @@ export async function onWorkflowVersionApproved(tx: Tx, inst: ApprovalInstance, 
   if (definitionHash(JSON.parse(v.definitionJson)) !== v.contentHash) throw new Error("版本内容与送审时不一致，不能发布");
 
   await close(tx, v, "APPROVED");
+  // 已经写过一次，拿着写锁：互相引用的两个版本先后通过时，后一个看得到前一个
+  await assertSubflowsAllowed(tx, v.workflowId, JSON.parse(v.definitionJson), { scope: "published", dependenciesJson: v.dependenciesJson });
   await tx.workflow.update({ where: { id: v.workflowId }, data: { publishedVersionId: v.id } });
   if (selfApproved) await auditVersion(tx, v, "self_approved", v.submittedById);
   await auditVersion(tx, v, "workflow_version_published", userId);

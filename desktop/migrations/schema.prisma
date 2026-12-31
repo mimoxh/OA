@@ -3236,6 +3236,7 @@ model Workflow {
   runs               WorkflowRun[]
   triggers           WorkflowTrigger[]
   triggerHistory     WorkflowTriggerHistory[]
+  webhooks           WorkflowWebhook[]
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
 
@@ -3295,7 +3296,7 @@ model WorkflowRun {
   definitionJson String
   // TRIAL（试运行）| LIVE（正式运行）
   mode           String
-  // 触发方式，如 MANUAL
+  // 触发方式，如 MANUAL。子流程为 SUBFLOW；父运行有人在场时也记为 MANUAL
   triggerKind    String
   // 触发去重键：同一事件只产生一次运行；为空不去重
   dedupKey       String?           @unique
@@ -3311,6 +3312,12 @@ model WorkflowRun {
   chainDepth     Int               @default(0)
   // 重跑来源的 WorkflowRun.id
   retryOfId      String?
+  // 子流程的运行：父运行的 id，以及发起它的 WorkflowNodeRun.id（唯一，同一次节点执行至多一个子运行）
+  parentRunId    String?
+  parentNodeRunId String?          @unique
+  // 最外层运行的 id，子流程的 AI 调用与节点执行都计入它；自己就是最外层时为空
+  rootRunId      String?
+  // 最外层的运行含全部子流程的用量
   aiCallCount    Int               @default(0)
   nodeExecCount  Int               @default(0)
   // 只存错误类别代码，workflow:manage 可见；含业务数据的明细写 WorkflowNodeRun.error
@@ -3325,6 +3332,8 @@ model WorkflowRun {
   @@index([versionId])
   @@index([status, lockedUntil])
   @@index([startedById, createdAt])
+  @@index([parentRunId])
+  @@index([rootRunId])
 }
 
 // 单个节点的一次执行。inputJson / outputJson / error 含业务数据，读取须过 canReadRunPayload
@@ -3393,9 +3402,9 @@ model WorkflowTriggerHistory {
   id          String       @id @default(cuid())
   workflowId  String
   workflow    Workflow     @relation(fields: [workflowId], references: [id], onDelete: Cascade)
-  // WorkflowTrigger.id；触发器删除后历史仍保留，不建外键
+  // WorkflowTrigger.id 或 WorkflowWebhook.id；删除后历史仍保留，不建外键
   triggerId   String
-  // SCHEDULE | EVENT
+  // SCHEDULE | EVENT | WEBHOOK
   kind        String
   // fired | unmet（条件不成立）| missed（停机错过）| duplicate（已经触发过）| failed
   status      String
@@ -3413,6 +3422,28 @@ model WorkflowTriggerHistory {
   @@index([workflowId, createdAt])
   @@index([status, createdAt])
   @@index([runId])
+}
+
+// 入站 Webhook：外部系统带签名调用 /api/workflow/hooks/<pathToken>，触发流程的已发布版本。历史写在 WorkflowTriggerHistory
+model WorkflowWebhook {
+  id                   String    @id @default(cuid())
+  workflowId           String
+  workflow             Workflow  @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  name                 String
+  // 签名密钥的 AES-256-GCM 密文；明文只在创建与轮换时返回一次
+  secretEncrypted      String
+  // 地址里的随机串，只用来定位，不能代替签名
+  pathToken            String    @unique
+  enabled              Boolean   @default(true)
+  // 时间戳允许的前后偏差（秒），超过 300 按 300
+  allowReplayWindowSec Int       @default(300)
+  // 最近一次收到签名正确的投递，不论是否建立了运行
+  lastTriggeredAt      DateTime?
+  createdById          String
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@index([workflowId, createdAt])
 }
 
 // 业务事件 Outbox：与业务写入同一事务写入，由实时服务消费

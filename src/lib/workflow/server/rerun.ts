@@ -23,6 +23,7 @@ import { STEP_TRIGGER, createWorkflowRun, toPayload, type RootClient } from "./e
 import { checkRunIdentity } from "./identity";
 import { definitionHash } from "./publish-approval";
 import { queueRunUpdated } from "./run-events";
+import { SUBFLOW_WAIT } from "./wait";
 
 const ENDED = ["SUCCEEDED", "REJECTED", "FAILED", "CANCELLED"];
 /** 停在半路的运行才有断点 */
@@ -85,7 +86,7 @@ function latestRows(rows: readonly WorkflowNodeRun[]): Map<string, WorkflowNodeR
  * 断点重跑沿用的节点记录；没列出的由执行器重新执行。
  * - 成功的沿用。
  * - 没走完的循环恢复为执行中：已有结果的各轮照样跳过，从中断的那一轮继续。
- * - 停下时还在等外部结果的恢复为等待：单据已经提交过，不能再提交一次。
+ * - 停下时还在等外部结果的恢复为等待：单据已经提交过，不能再提交一次。等子流程的除外：子运行已随父运行取消，要重新建立。
  * - 失败或跳过的只有在同一轮的下游已经执行过时才沿用，即汇聚节点已忽略这条分支。
  */
 function carriedRows(definition: WorkflowDefinition, rows: readonly WorkflowNodeRun[], now: Date): Prisma.WorkflowNodeRunCreateManyRunInput[] {
@@ -104,7 +105,7 @@ function carriedRows(definition: WorkflowDefinition, rows: readonly WorkflowNode
     if (row.status === "SUCCEEDED") return {};
     if ((row.status === "FAILED" || row.status === "SKIPPED") && consumed(row)) return {};
     if (loops.has(row.nodeId)) return row.inputJson && row.status !== "SKIPPED" ? { status: "RUNNING", error: null, finishedAt: null } : null;
-    return row.status === "CANCELLED" && row.waitKind ? { status: "WAITING", resumeAt: now, finishedAt: null } : null;
+    return row.status === "CANCELLED" && row.waitKind && row.waitKind !== SUBFLOW_WAIT ? { status: "WAITING", resumeAt: now, finishedAt: null } : null;
   };
   return [...latest.values()].flatMap((row) => {
     const change = resumed(row);

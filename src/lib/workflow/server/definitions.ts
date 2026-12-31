@@ -25,6 +25,7 @@ import {
   type WorkflowMemberRole,
   type WorkflowRole,
 } from "./access";
+import { assertSubflowsAllowed, subflowBlocker } from "./subflow-guard";
 import { rescheduleTriggers } from "./trigger-config";
 
 type RootClient = typeof db;
@@ -219,6 +220,7 @@ export async function saveWorkflowDraft(root: RootClient, userId: string, workfl
   const draftRevision = input.baseRevision + 1;
   return root.$transaction(async (tx) => {
     await openForChange(tx, userId, workflowId, "edit");
+    await assertSubflowsAllowed(tx, workflowId, checked.definition);
     const { count } = await tx.workflow.updateMany({ where: { id: workflowId, draftRevision: input.baseRevision }, data: { draftJson: JSON.stringify(checked.definition), draftRevision } });
     if (!count) throw new WorkflowDefinitionError("draft_conflict", "草稿已被其他人更新，请刷新后再改");
     return { draftRevision };
@@ -231,6 +233,8 @@ export async function setWorkflowEnabled(root: RootClient, userId: string, workf
     const { actor, workflow } = await openForChange(tx, userId, workflowId, "toggle");
     if (workflow.enabled === enabled) return;
     if (enabled && !workflow.publishedVersionId) throw new WorkflowDefinitionError("not_published", "流程还没有发布，不能启用");
+    const blocker = enabled ? null : await subflowBlocker(tx, workflowId, "停用");
+    if (blocker) throw invalidInput(blocker);
     await tx.workflow.update({ where: { id: workflowId }, data: { enabled } });
     if (enabled) await rescheduleTriggers(tx, workflowId, new Date());
     await log(tx, actor, workflowId, enabled ? "enable" : "disable", workflow.name);
@@ -243,6 +247,8 @@ export async function setWorkflowArchived(root: RootClient, userId: string, work
     const { actor } = await assertWorkflowAccess(tx, userId, workflowId, "archive");
     const workflow = await tx.workflow.findUniqueOrThrow({ where: { id: workflowId }, select: { name: true, archivedAt: true } });
     if (!!workflow.archivedAt === archived) return;
+    const blocker = archived ? await subflowBlocker(tx, workflowId, "归档") : null;
+    if (blocker) throw invalidInput(blocker);
     await tx.workflow.update({ where: { id: workflowId }, data: archived ? { archivedAt: new Date(), enabled: false } : { archivedAt: null } });
     await log(tx, actor, workflowId, archived ? "archive" : "unarchive", workflow.name);
   });
