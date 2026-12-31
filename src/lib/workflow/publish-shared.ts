@@ -15,6 +15,7 @@ type Effect = "read" | "write";
 /** 版本引用的能力，送审时固定在 WorkflowVersion.dependenciesJson */
 export type WorkflowDependency =
   | { kind: "agent"; id: string; name: string; model: string | null }
+  | { kind: "http"; id: string; name: string; baseUrl: string }
   | { kind: "skill"; id: string; name: string; revision: number; effect: Effect }
   | { kind: "mcp"; serverId: string; serverName: string; toolName: string; schemaHash: string; effect: Effect };
 
@@ -61,7 +62,8 @@ export const sideEffectLine = (i: SideEffectItem) =>
   `${i.nodeName}：${SIDE_EFFECT_KIND[i.kind]} ${i.target}${i.risks.length ? `（${i.risks.join(" / ")}）` : ""}${i.inLoop ? "，循环内可能执行多次" : ""}。${i.handling}`;
 
 export const dependencyLabel = (d: WorkflowDependency): { name: string; detail: string } =>
-  d.kind === "agent" ? { name: `助手 ${d.name}`, detail: d.model ?? "" } : d.kind === "skill" ? { name: `Skill ${d.name}`, detail: `r${d.revision}` } : { name: `${d.serverName} · ${d.toolName}`, detail: d.schemaHash.slice(0, 8) };
+  
+  d.kind === "agent" ? { name: `助手 ${d.name}`, detail: d.model ?? "" } : d.kind === "http" ? { name: `HTTP 连接 ${d.name}`, detail: d.baseUrl } : d.kind === "skill" ? { name: `Skill ${d.name}`, detail: `r${d.revision}` } : { name: `${d.serverName} · ${d.toolName}`, detail: d.schemaHash.slice(0, 8) };
 
 type Person = { id: string; name: string; avatarColor: string };
 

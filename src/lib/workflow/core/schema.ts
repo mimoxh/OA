@@ -46,6 +46,11 @@ const node = <T extends string, C extends z.ZodType>(type: T, config: C) =>
     name: label,
     /** 所在的循环节点 */
     parentId: nodeId.optional(),
+    /**
+     * 用在并行汇聚的节点上：汇入的某个分支失败时怎么办。stop（默认）终止运行；continue 等其他分支走完，用成功的分支继续，
+     * 全部分支都失败才终止。结果不明、身份与权限问题不受它影响，一律终止。
+     */
+    onBranchFailure: z.enum(["stop", "continue"]).optional(),
     position: z.strictObject({ x: z.number(), y: z.number() }),
     /** 画布上的尺寸，循环容器用 */
     size: z.strictObject({ width: z.number().positive(), height: z.number().positive() }).optional(),
@@ -92,11 +97,21 @@ const nodeSchema = z.discriminatedUnion("type", [
   ),
   /** OA 动作。读写属性、参数与输出由动作目录决定，不写在定义里 */
   node("action", z.strictObject({ actionKey: z.string().max(200), args })),
-  // 以下为阶段 B 节点，输出类型未定，按 any 处理
+  // 以下为阶段 B 节点
+  /** 输出：status、contentType、body（JSON 响应为解析后的值） */
   node(
     "http",
-    z.strictObject({ method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]), url: template, headers: z.array(z.strictObject({ key: z.string().max(200), value: template })), body: template }),
+    z.strictObject({
+      /** 管理员登记的 HTTP 连接（WorkflowConnection.id）。草稿可以先不选，运行前必须选 */
+      connectionId: z.string().max(200).optional(),
+      method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
+      /** 以 / 开头、相对连接基础地址的路径与查询串 */
+      url: template,
+      headers: z.array(z.strictObject({ key: z.string().max(200), value: template })),
+      body: template,
+    }),
   ),
+  // 以下节点的输出类型未定，按 any 处理
   node("mcp", z.strictObject({ serverId: z.string().max(200), toolName: z.string().max(200), args })),
   node("skill", z.strictObject({ skillId: z.string().max(200), args })),
   node("approval", z.strictObject({ flowKey: z.string().max(200), title: template, args })),

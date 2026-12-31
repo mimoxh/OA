@@ -219,6 +219,18 @@ describe("状态机与图执行", () => {
   });
 });
 
+it("循环因一个分支失败而结束、其他分支还在等待：循环体里等待的节点取消，不会反复唤醒运行", async () => {
+  const waiting = (refId: string, ms: number): Handler => () => ({ status: "waiting", kind: "test", refId, resumeAt: at(ms) });
+  handlers = { w: waiting("in", 1_000), out: waiting("out", 60_000), bad: () => Promise.reject(new Error("坏了")) };
+  const id = await enqueue(
+    def([start([]), until("l", "false"), ai("w", "p", "l"), ai("bad", "p", "l"), ai("out"), { ...ai("j"), onBranchFailure: "continue" }, end()], ["start>l", "start>out", "l>j", "out>j", "j>end"]),
+  );
+  assert.deepEqual(await tick(), [{ runId: id, status: "WAITING" }]);
+  assert.deepEqual([(await nodeRun(id, "l"))?.status, (await nodeRun(id, "w", "0"))?.status], ["FAILED", "CANCELLED"]);
+  assert.deepEqual(await tick(at(2_000)), []);
+  assert.deepEqual(await tick(at(60_000)), [{ runId: id, status: "SUCCEEDED" }]);
+});
+
 describe("循环与限额", () => {
   const loopDef = (count: number, extra: RawNode[] = [], edges: string[] = []) =>
     def([start([{ key: "xs", type: { type: "array", items: { type: "number" } } }]), each("l", "nodes.start.xs", "nodes.b.v"), set("b", "loops.l.item * 10 + loops.l.index", { type: "number" }, "l"), ...extra, end("nodes.l.results")], ["start>l", "l>end", ...edges]);

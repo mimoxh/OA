@@ -80,6 +80,61 @@ it("随机图对照：枚举全部分支走法，凡判为必然执行的都成�
   assert.ok(missed / (claimed + missed) < 0.02, `漏判 ${missed} / ${claimed + missed}`);
 });
 
+it("随机图对照（含允许分支失败的汇聚）：枚举全部分支走法与失败组合，凡判为必然执行的都成功", () => {
+  let seed = 11;
+  const rand = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  let claimed = 0;
+  let missed = 0;
+  let failures = 0;
+  for (let round = 0; round < 300; round++) {
+    const conditions = rand(3);
+    const ids = ["s", ...Array.from({ length: 6 }, (_, i) => (i < conditions ? `c${i}` : `n${i}`)).sort(() => rand(3) - 1)];
+    const isCond = (id: string) => id.startsWith("c");
+    const edges = ids.slice(1).flatMap((target, i) =>
+      Array.from({ length: 1 + rand(2) }, () => {
+        const source = ids[rand(i + 1)];
+        return { source, target, handle: isCond(source) ? ["y", "n"][rand(2)] : null };
+      }),
+    );
+    const joins = new Set(ids.filter((id) => edges.filter((e) => e.target === id).length > 1 && rand(2)));
+    const r = analyzeGraph({ nodeIds: ids, edges, entries: ["s"], handlesOf: (id) => (isCond(id) ? ["y", "n"] : null), continuesOnFailure: (id) => joins.has(id) });
+    const conds = ids.filter(isCond);
+    const failable = ids.filter((id) => r.mayFail(id));
+    failures += failable.length;
+    // 每种走法：成功的节点集合，以及运行是否因全部分支失败而终止
+    const runs: { ok: Set<string>; finished: boolean }[] = [];
+    for (let bits = 0; bits < 2 ** (conds.length + failable.length); bits++) {
+      const ok = new Set<string>();
+      const failed = new Set<string>();
+      let finished = true;
+      for (const id of ids) {
+        const ins = edges.filter((e) => e.target === id);
+        const taken = id === "s" || ins.some((e) => ok.has(e.source) && (e.handle === null || e.handle === ((bits >> conds.indexOf(e.source)) & 1 ? "y" : "n")));
+        const broken = ins.some((e) => failed.has(e.source));
+        if (broken && !joins.has(id)) failed.add(id);
+        else if (broken && !taken) {
+          finished = false;
+          break;
+        } else if (taken) (failable.includes(id) && (bits >> (conds.length + failable.indexOf(id))) & 1 ? failed : ok).add(id);
+      }
+      runs.push({ ok, finished });
+    }
+    for (const target of ids) {
+      assert.ok(!r.alwaysRuns(target) || runs.every((x) => !x.finished || x.ok.has(target)), JSON.stringify({ target, edges, joins: [...joins] }));
+      for (const source of ids) {
+        if (!r.isUpstream(source, target)) continue;
+        const truth = runs.every((x) => !x.ok.has(target) || x.ok.has(source));
+        const claim = r.alwaysRunsBefore(source, target);
+        if (claim) assert.ok(truth, JSON.stringify({ source, target, edges, joins: [...joins] }));
+        if (claim) claimed++;
+        else if (truth) missed++;
+      }
+    }
+  }
+  assert.ok(claimed > 1000 && failures > 100);
+  assert.ok(missed / (claimed + missed) < 0.05, `漏判 ${missed} / ${claimed + missed}`);
+});
+
 describe("拓扑与环", () => {
   it("无环给出拓扑序", () => {
     const { order, cycle } = g("s>a s>b a>t b>t");

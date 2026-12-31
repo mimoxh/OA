@@ -2,7 +2,7 @@
  * 同一层节点（顶层，或某个循环的循环体）的图分析。
  *
  * 运行规则：节点等所有入边有结果后，只要有一条走通就执行；条件节点只走通一个出口，其他节点走通全部出边。
- * 因此并行汇聚后每条分支都已执行，条件汇聚后只执行了其中一支。普通支配关系分不出这两者（并行分支都不支配汇聚点），
+ * 因此并行汇聚后每条分支都已执行（汇聚节点允许分支失败时除外），条件汇聚后只执行了其中一支。普通支配关系分不出这两者（并行分支都不支配汇聚点），
  * 这里改为计算「某节点执行时，哪些节点必然也执行」。
  */
 export type GraphEdge = { source: string; target: string; handle: string | null };
@@ -15,6 +15,8 @@ export type GraphInput = {
   entries: readonly string[];
   /** 条件节点的全部出口，其他节点为 null */
   handlesOf: (id: string) => readonly string[] | null;
+  /** 汇入的分支失败时仍继续的汇聚节点；默认都不是 */
+  continuesOnFailure?: (id: string) => boolean;
 };
 
 export type GraphAnalysis = {
@@ -26,6 +28,8 @@ export type GraphAnalysis = {
   isUpstream(source: string, target: string): boolean;
   /** source 在 target 上游，且只要 target 执行，source 就一定执行过。有环时退化为 isUpstream */
   alwaysRunsBefore(source: string, target: string): boolean;
+  /** 失败后运行仍可继续：它的全部去向都先经过允许分支失败的汇聚节点。有环时恒为 false */
+  mayFail(id: string): boolean;
   /** 从入口出发必然执行。有环时恒为 true */
   alwaysRuns(id: string): boolean;
   /** 从 ids 沿连线能走到的节点，含自身 */
@@ -38,7 +42,7 @@ export type GraphAnalysis = {
 const NONE = BigInt(0);
 const ONE = BigInt(1);
 
-export function analyzeGraph({ nodeIds, edges, entries, handlesOf }: GraphInput): GraphAnalysis {
+export function analyzeGraph({ nodeIds, edges, entries, handlesOf, continuesOnFailure = () => false }: GraphInput): GraphAnalysis {
   const incoming = new Map<string, GraphEdge[]>(nodeIds.map((id) => [id, []]));
   const outgoing = new Map<string, GraphEdge[]>(nodeIds.map((id) => [id, []]));
   for (const e of edges) {
@@ -78,7 +82,7 @@ export function analyzeGraph({ nodeIds, edges, entries, handlesOf }: GraphInput)
       if (last?.target !== target) last = { target, upstream: walk(incoming.get(target)!.map((e) => e.source), (id) => incoming.get(id)!.map((e) => e.source)) };
       return last.upstream.has(source);
     };
-    return { order: null, cycle: path.slice(path.indexOf(at)).reverse(), isUpstream, alwaysRunsBefore: isUpstream, alwaysRuns: () => true, reachableFrom, canReach };
+    return { order: null, cycle: path.slice(path.indexOf(at)).reverse(), isUpstream, alwaysRunsBefore: isUpstream, mayFail: () => false, alwaysRuns: () => true, reachableFrom, canReach };
   }
 
   const bit = new Map(nodeIds.map((id, i) => [id, ONE << BigInt(i)]));
@@ -95,14 +99,26 @@ export function analyzeGraph({ nodeIds, edges, entries, handlesOf }: GraphInput)
     implied.set(id, bit.get(id)! | next);
   }
 
-  // certain(n)：n 执行时必然也执行的节点。至少有一条入边走通，所以对各入边的结论取交集
+  let failable = NONE;
+  for (const id of [...order].reverse()) {
+    const out = outgoing.get(id)!;
+    if (out.length && out.every((e) => continuesOnFailure(e.target) || has(failable, e.target))) failable |= bit.get(id)!;
+  }
+
+  // certain(n)：n 执行时必然也执行（且成功）的节点。至少有一条入边走通，所以对各入边的结论取交集。
+  // lost(n)：n 之前已经过允许分支失败的汇聚，因此可能没有结果的节点；只有每条入边都要求它成功时才仍算必然（shared）
   const always = union(entries.map((id) => implied.get(id)!));
   const upstream = new Map<string, bigint>();
   const certain = new Map<string, bigint>();
+  const lost = new Map<string, bigint>();
   for (const id of order) {
     const ins = incoming.get(id)!;
     upstream.set(id, union(ins.map((e) => bit.get(e.source)! | upstream.get(e.source)!)));
-    certain.set(id, always | implied.get(id)! | intersect(ins.map((e) => certain.get(e.source)! | (e.handle === null ? NONE : viaHandle(e.source, e.handle)))));
+    lost.set(id, union(ins.map((e) => lost.get(e.source)!)) | (continuesOnFailure(id) ? failable & upstream.get(id)! : NONE));
+    const expected = always | implied.get(id)! | intersect(ins.map((e) => certain.get(e.source)! | (e.handle === null ? NONE : viaHandle(e.source, e.handle))));
+    const shared = intersect(ins.map((e) => bit.get(e.source)! | (certain.get(e.source)! & upstream.get(e.source)!)));
+    // 减去 expected 里的 lost
+    certain.set(id, (expected ^ (expected & lost.get(id)!)) | shared | bit.get(id)!);
   }
 
   const isUpstream = (source: string, target: string) => has(upstream.get(target)!, source);
@@ -111,7 +127,8 @@ export function analyzeGraph({ nodeIds, edges, entries, handlesOf }: GraphInput)
     cycle: null,
     isUpstream,
     alwaysRunsBefore: (source, target) => isUpstream(source, target) && has(certain.get(target)!, source),
-    alwaysRuns: (id) => has(always, id),
+    mayFail: (id) => has(failable, id),
+    alwaysRuns: (id) => has(always, id) && (!has(failable, id) || order.some((n) => has(always, n) && !has(failable, n) && isUpstream(id, n) && has(certain.get(n)!, id))),
     reachableFrom,
     canReach,
   };

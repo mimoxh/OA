@@ -1,7 +1,7 @@
 import type { ActionCatalog, IssueCode, ValidateOptions, ValidationIssue } from "@/lib/workflow/core/types";
 import { validateDefinition } from "@/lib/workflow/core/validate";
 
-export type RawNode = { id: string; type: string; name: string; parentId?: string; position: { x: number; y: number }; config: Record<string, unknown> };
+export type RawNode = { id: string; type: string; name: string; parentId?: string; onBranchFailure?: string; position: { x: number; y: number }; config: Record<string, unknown> };
 export type RawEdge = { id: string; source: string; target: string; sourceHandle?: string };
 
 const node = (id: string, type: string, config: Record<string, unknown>, parentId?: string): RawNode => ({ id, type, name: id, position: { x: 0, y: 0 }, config, ...(parentId ? { parentId } : {}) });

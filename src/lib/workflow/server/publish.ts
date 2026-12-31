@@ -74,8 +74,12 @@ function actionHandling(actionKey: string, risks: readonly RiskLevel[]): string 
 
 function effectOf(node: WorkflowNode, deps: readonly WorkflowDependency[]): Pick<SideEffectItem, "kind" | "target" | "risks" | "handling"> | null {
   switch (node.type) {
-    case "http":
-      return node.config.method === "GET" ? null : { kind: "http", target: `${node.config.method} ${publicUrl(node.config.url)}`, risks: [], handling: AUTHORIZED };
+    case "http": {
+      const { method, url, connectionId } = node.config;
+      if (method === "GET") return null;
+      const dep = deps.find((d) => d.kind === "http" && d.id === connectionId);
+      return { kind: "http", target: `${method} ${dep?.kind === "http" ? `${dep.name} ${dep.baseUrl}` : ""}${publicUrl(url)}`, risks: [], handling: AUTHORIZED };
+    }
     case "mcp": {
       const { serverId, toolName } = node.config;
       const dep = deps.find((d) => d.kind === "mcp" && d.serverId === serverId && d.toolName === toolName);
@@ -112,13 +116,15 @@ export function summarizeVersionSideEffects(definition: WorkflowDefinition, depe
 // ───────────── 准备版本 ─────────────
 
 /**
- * 固定版本引用的能力。助手按提交人（即运行身份）此刻能否使用检查；
+ * 固定版本引用的能力。助手按提交人（即运行身份）此刻能否使用检查；HTTP 连接须已登记且启用；
  * Skill 与 MCP 工具沿用来源版本里固定的修订，没有登记的拒绝送审。它们的登记表接入后从这里读取。
  */
 async function resolveDependencies(client: DbClient, userId: string, definition: WorkflowDefinition, pinned: readonly WorkflowDependency[]) {
   const issues: ValidationIssue[] = [];
   const found = new Map<string, WorkflowDependency>();
   const agents = definition.nodes.some((n) => n.type === "ai") ? new Map((await listWorkflowAgents(client, userId)).map((a) => [a.id, a])) : null;
+  const connectionIds = definition.nodes.flatMap((n) => (n.type === "http" ? (n.config.connectionId ?? []) : []));
+  const connections = connectionIds.length ? await client.workflowConnection.findMany({ where: { id: { in: connectionIds }, enabled: true }, select: { id: true, name: true, baseUrl: true } }) : [];
   for (const node of definition.nodes) {
     const need = (key: string, dep: WorkflowDependency | undefined, field: string, message: string) => {
       if (dep) found.set(key, dep);
@@ -128,6 +134,9 @@ async function resolveDependencies(client: DbClient, userId: string, definition:
       const agent = agents?.get(node.config.agentId ?? "");
       const model = node.config.modelId || agent?.model || null;
       need(`agent:${node.config.agentId}:${model}`, agent && { kind: "agent", id: agent.id, name: agent.name, model }, "config.agentId", `「${nodeTitle(node)}」使用的助手不存在，或你无权使用`);
+    } else if (node.type === "http") {
+      const connection = connections.find((c) => c.id === node.config.connectionId);
+      need(`http:${node.config.connectionId}`, connection && { kind: "http", ...connection }, "config.connectionId", `「${nodeTitle(node)}」使用的 HTTP 连接不存在或已停用`);
     } else if (node.type === "skill") {
       const { skillId } = node.config;
       need(`skill:${skillId}`, pinned.find((d) => d.kind === "skill" && d.id === skillId), "config.skillId", `「${nodeTitle(node)}」使用的 Skill 没有登记`);
