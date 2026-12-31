@@ -4,9 +4,9 @@
  */
 import { ExpressionError, checkExpression, parseExpression, parseTemplate, type CheckIssue, type ExpressionScope, type RefResult } from "./expression";
 import { ANY, BOOLEAN, NUMBER, STRING, arrayOf, isAssignable, nullable, objectOf, typeName, typeOfDecl, type ValueType } from "./expression/value-type";
-import { REJECTED_HANDLE, canReject, isStatusPattern, isSuccessStatus } from "./exits";
+import { REJECTED_HANDLE, TIMEOUT_HANDLE, canReject, isStatusPattern, isSuccessStatus, otherExits } from "./exits";
 import { analyzeGraph, type GraphAnalysis, type GraphEdge } from "./graph";
-import { MAX_EDGES, MAX_ISSUES, MAX_LOOP_DEPTH, MAX_NODES, MAX_WHILE_ITERATIONS } from "./limits";
+import { MAX_APPROVAL_TIMEOUT_HOURS, MAX_EDGES, MAX_ISSUES, MAX_LOOP_DEPTH, MAX_NODES, MAX_WHILE_ITERATIONS } from "./limits";
 import { ELSE_HANDLE, parseDefinition } from "./schema";
 import type { ActionCatalog, IssueCode, ValidateOptions, ValidationIssue, ValidationResult, WorkflowDefinition, WorkflowNode, WorkflowNodeType } from "./types";
 import { untrustedSystemIssues } from "./untrusted";
@@ -106,7 +106,9 @@ function buildModel(definition: WorkflowDefinition, actions: ActionCatalog | und
                 ? null
                 : handle === REJECTED_HANDLE
                   ? "只有人工审批、OA 写动作与 Skill 有「未通过」出口"
-                  : "连线指定的出口不存在";
+                  : handle === TIMEOUT_HANDLE
+                    ? "只有设了到期走「超时」出口的人工审批才有这个出口"
+                    : "连线指定的出口不存在";
     const message = problem ?? (seenEdges.has(key) ? "连线重复" : null);
     edgeIds.add(e.id);
     seenEdges.add(key);
@@ -145,7 +147,7 @@ function handlesOf(node: WorkflowNode, actions: ActionCatalog | undefined): stri
   if (node.type === "condition") return [...node.config.branches.map((b) => b.id), ELSE_HANDLE];
   if (node.type === "http" && node.config.statusBranches) return [PASSED, ...node.config.statusBranches.map((b) => b.id), ELSE_HANDLE];
   if (!canReject(node.type) || (node.type === "action" && actions?.get(node.config.actionKey)?.effect === "read")) return null;
-  return [PASSED, REJECTED_HANDLE];
+  return [PASSED, ...otherExits(node)];
 }
 
 /** 由近及远的所在循环 */
@@ -495,6 +497,9 @@ function checkNodeComplete(model: Model, node: WorkflowNode, stage: "A" | "B", r
     case "approval":
       required("config.flowKey", node.config.flowKey, "审批流程");
       required("config.title", node.config.title, "审批标题");
+      if (node.config.timeoutHours === undefined && node.config.onTimeout) report("required", "请填写等待多久算超时", at("config.timeoutHours"));
+      if (node.config.timeoutHours !== undefined && !node.config.onTimeout) report("required", "请选择超时后怎么处理", at("config.onTimeout"));
+      if ((node.config.timeoutHours ?? 0) > MAX_APPROVAL_TIMEOUT_HOURS) report("out_of_range", `超时最长 30 天（${MAX_APPROVAL_TIMEOUT_HOURS} 小时）`, at("config.timeoutHours"));
       return args(node.config.args);
   }
 }

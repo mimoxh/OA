@@ -8,7 +8,7 @@
  * - 执行器中途消失时，只读节点重做；有副作用的节点标「结果不明」并停下，不自动重试。
  * - 任一节点失败，不再开始新节点，等正在执行的节点收尾后整个运行失败。
  *   例外是失败的分支汇入了 onBranchFailure 为 continue 的节点：分支余下的节点跳过，其他分支照常走完。
- * - 审批、写动作与 Skill 可能「未通过」（core/exits.ts）：只走「未通过」出口。没有接这个出口时后续跳过，
+ * - 审批、写动作与 Skill 可能「未通过」（core/exits.ts）：只走「未通过」出口，审批超时可以另走「超时」。没有接这个出口时后续跳过，
  *   其他分支走完后运行以 REJECTED 结束；循环体内只结束这一轮。
  */
 import "server-only";
@@ -17,7 +17,7 @@ import type { DbClient, Tx, db } from "@/lib/db";
 import type { Permission } from "@/lib/permissions";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { ExpressionError, evaluateExpression, parseExpression, type ExpressionContext } from "../core/expression";
-import { REJECTED_HANDLE, canReject, isRejected, statusExit } from "../core/exits";
+import { exitTaken, statusExit } from "../core/exits";
 import { analyzeGraph } from "../core/graph";
 import { MAX_ACTIVE_MS, MAX_AI_CALLS, MAX_FOREACH_ITEMS, MAX_NODE_ATTEMPTS, MAX_NODE_EXECUTIONS, MAX_NODE_PAYLOAD_BYTES, MAX_PARALLEL_NODES, MAX_WHILE_ITERATIONS, NODE_PAYLOAD_RETENTION_DAYS } from "../core/limits";
 import { parseDefinitionJson, utf8Bytes } from "../core/schema";
@@ -57,9 +57,12 @@ export type NodeExecution<N extends WorkflowNode = WorkflowNode> = {
 /** 节点配置的问题。field 是出错的字段，如 config.url */
 export type NodeProblem = { field: string; message: string };
 
+/** 判断副作用时能查的：哪次运行、固定在哪个版本 */
+export type EffectContext = { client: DbClient; run: { mode: string; versionId: string | null } };
+
 /** 节点适配器。循环由执行器处理，没有适配器 */
 export type NodeAdapter<N extends WorkflowNode = WorkflowNode> = {
-  effect(node: N): NodeEffect;
+  effect(node: N, x: EffectContext): NodeEffect | Promise<NodeEffect>;
   /** 需要的 OA 权限；对应的应用也必须启用 */
   requires?(node: N): readonly Permission[];
   /** 运行前检查配置，返回问题说明；没有问题为 null */
@@ -180,18 +183,19 @@ function adapterOf(adapters: NodeAdapters, node: WorkflowNode | undefined): Node
 }
 
 /** 节点在这次运行里的副作用；找不到节点或适配器时按有副作用处理 */
-function effectOf(adapters: NodeAdapters, node: WorkflowNode | undefined, mode: string): NodeEffect {
-  if (node?.type === "loop" || mode === "TRIAL") return "read";
-  return node ? (adapterOf(adapters, node)?.effect(node) ?? "write") : "write";
+async function effectOf(adapters: NodeAdapters, node: WorkflowNode | undefined, x: EffectContext): Promise<NodeEffect> {
+  if (node?.type === "loop" || x.run.mode === "TRIAL") return "read";
+  return (node && (await adapterOf(adapters, node)?.effect(node, x))) ?? "write";
 }
 
 /** 运行结束时给没收尾的节点定状态 */
-async function settleLeftovers(tx: Tx, run: { id: string; mode: string; definitionJson: string }, adapters: NodeAdapters, now: Date): Promise<void> {
+async function settleLeftovers(tx: Tx, run: { id: string; mode: string; versionId: string | null; definitionJson: string }, adapters: NodeAdapters, now: Date): Promise<void> {
   const open = await tx.workflowNodeRun.findMany({ where: { runId: run.id, status: { in: ["PENDING", "RUNNING", "WAITING"] } }, select: { id: true, nodeId: true, status: true } });
   if (!open.length) return;
   const parsed = parseDefinitionJson(run.definitionJson);
   const nodes = new Map(parsed.ok ? parsed.definition.nodes.map((n) => [n.id, n]) : []);
-  const unknown = open.filter((r) => r.status === "RUNNING" && effectOf(adapters, nodes.get(r.nodeId), run.mode) === "write").map((r) => r.id);
+  const unknown: string[] = [];
+  for (const r of open) if (r.status === "RUNNING" && (await effectOf(adapters, nodes.get(r.nodeId), { client: tx, run })) === "write") unknown.push(r.id);
   await tx.workflowNodeRun.updateMany({ where: { id: { in: open.map((r) => r.id).filter((id) => !unknown.includes(id)) } }, data: { status: "CANCELLED", finishedAt: now } });
   await tx.workflowNodeRun.updateMany({ where: { id: { in: unknown } }, data: { status: "FAILED", finishedAt: now, error: formatNodeError("outcome_unknown", RUN_ERROR_LABELS.outcome_unknown) } });
 }
@@ -201,7 +205,7 @@ export async function closeCancelledRun(client: RootClient, runId: string, lease
   await client.$transaction(async (tx) => {
     const { count } = await tx.workflowRun.updateMany({ where: { id: runId, leaseToken, status: "CANCELLED" }, data: { leaseToken: null, lockedUntil: null } });
     if (!count) return;
-    await settleLeftovers(tx, await tx.workflowRun.findUniqueOrThrow({ where: { id: runId }, select: { id: true, mode: true, definitionJson: true } }), opts.adapters, opts.now());
+    await settleLeftovers(tx, await tx.workflowRun.findUniqueOrThrow({ where: { id: runId }, select: { id: true, mode: true, versionId: true, definitionJson: true } }), opts.adapters, opts.now());
   }, TX);
 }
 
@@ -376,7 +380,7 @@ class RunSession {
       const adapter = adapterOf(this.opts.adapters, node);
       const problem = adapter?.validate(node);
       if (problem) return reject("invalid_definition", node.id, problem);
-      if (!adapter || (this.mode === "TRIAL" && adapter.effect(node) === "write" && !adapter.dryRun)) return reject("node_not_available", node.id, RUN_ERROR_LABELS.node_not_available);
+      if (!adapter || (this.mode === "TRIAL" && !adapter.dryRun && (await adapter.effect(node, { client: this.client, run: this.run })) === "write")) return reject("node_not_available", node.id, RUN_ERROR_LABELS.node_not_available);
     }
     return true;
   }
@@ -391,7 +395,7 @@ class RunSession {
     if (broken.length) {
       await this.transaction(true, async (tx) => {
         for (const row of broken) {
-          const error = effectOf(this.opts.adapters, this.nodes.get(row.nodeId), this.mode) === "write" ? "outcome_unknown" : row.attempt >= MAX_NODE_ATTEMPTS ? "interrupted" : null;
+          const error = (await effectOf(this.opts.adapters, this.nodes.get(row.nodeId), { client: tx, run: this.run })) === "write" ? "outcome_unknown" : row.attempt >= MAX_NODE_ATTEMPTS ? "interrupted" : null;
           if (error && !this.tolerates(row.nodeId, error)) codes.push(error);
           await this.updateRow(tx, row, error ? this.failure(new NodeError(error)) : { status: "CANCELLED", finishedAt: this.opts.now() });
         }
@@ -429,11 +433,14 @@ class RunSession {
     return status;
   }
 
-  /** 顶层有节点未通过，又没有接「未通过」出口 */
+  /** 顶层有节点未通过（含超时），又没有接它走的那个出口 */
   private endedRejected(): boolean {
     const layer = this.layers.get(null) ?? [];
-    const handled = new Set(layer.flatMap(({ incoming }) => incoming.filter((e) => e.sourceHandle === REJECTED_HANDLE).map((e) => e.source)));
-    return layer.some(({ node }) => canReject(node.type) && !handled.has(node.id) && isRejected(this.rows.get(keyOf(node.id, ""))?.output));
+    const edges = layer.flatMap(({ incoming }) => incoming);
+    return layer.some(({ node }) => {
+      const exit = exitTaken(node, this.rows.get(keyOf(node.id, ""))?.output);
+      return exit !== null && !edges.some((e) => e.source === node.id && e.sourceHandle === exit);
+    });
   }
 
   /** 所在循环已失败、但其他分支还在继续时，循环体里等待的节点不会再恢复；留着会在到期后反复唤醒运行 */
@@ -538,10 +545,10 @@ class RunSession {
 
   /** 执行过的节点是否走通这条出边 */
   private passes({ source, sourceHandle }: WorkflowEdge, output: unknown): boolean {
-    const { type, config } = this.nodes.get(source)!;
-    if (type === "http" && config.statusBranches) return statusExit(config.statusBranches, output) === (sourceHandle ?? null);
-    if (type === "condition") return (output as { branch?: unknown }).branch === sourceHandle;
-    return (canReject(type) && isRejected(output)) === (sourceHandle === REJECTED_HANDLE);
+    const node = this.nodes.get(source)!;
+    if (node.type === "http" && node.config.statusBranches) return statusExit(node.config.statusBranches, output) === (sourceHandle ?? null);
+    if (node.type === "condition") return (output as { branch?: unknown }).branch === sourceHandle;
+    return exitTaken(node, output) === (sourceHandle ?? null);
   }
 
   private walkLoop(node: LoopNode, row: Row, outer: ExpressionContext, plan: Plan): void {
@@ -616,9 +623,9 @@ class RunSession {
     if (node.type === "loop") return;
 
     const adapter = adapterOf(this.opts.adapters, node)!;
-    const effect = effectOf(this.opts.adapters, node, this.mode);
     const x = this.execution(node, row, identity!);
-    await this.settleNode(row, effect, () => (this.mode === "TRIAL" && adapter.effect(node) === "write" ? adapter.dryRun!(x) : adapter.execute(x)));
+    const effect = await effectOf(this.opts.adapters, node, x);
+    await this.settleNode(row, effect, async () => (this.mode === "TRIAL" && (await adapter.effect(node, x)) === "write" ? adapter.dryRun!(x) : adapter.execute(x)));
   }
 
   private async resumeNode(row: Row): Promise<void> {

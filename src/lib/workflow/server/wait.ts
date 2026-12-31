@@ -4,6 +4,8 @@ import type { DbClient } from "@/lib/db";
 
 /** 等人工审批的 waitKind，waitRefId 为 ApprovalInstance.id */
 export const APPROVAL_WAIT = "approval";
+/** 审批已到期、审批单已由工作流撤回。与撤回在同一个事务里写入，恢复时据此区分到期与本人撤回 */
+export const APPROVAL_TIMEOUT_WAIT = "approval_timeout";
 /** 等本人拍板的 waitKind，waitRefId 为 AiActionDraft.id */
 export const DRAFT_WAIT = "ai_draft";
 /** 人工审批节点发起的审批单；bizId 为 WorkflowNodeRun.id */

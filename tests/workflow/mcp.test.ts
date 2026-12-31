@@ -456,7 +456,7 @@ describe("MCP 节点", () => {
 
   it("试运行只模拟：不连接对方，仍检查登记与必填参数", async () => {
     const id = await registered();
-    assert.equal(adapter.effect(node(id)), "write", "写入类节点在试运行时走 dryRun");
+    assert.equal(await adapter.effect(node(id), { client: db, run: { mode: "TRIAL", versionId: null } }), "write", "写入类节点在试运行时走 dryRun");
     const x = execution(node(id), null, "TRIAL");
     const r = await adapter.dryRun!(x);
     assert.ok(r.status === "done");

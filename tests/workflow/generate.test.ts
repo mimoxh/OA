@@ -5,6 +5,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { db } from "@/lib/db";
+import { FUNCTIONS, SPECIAL_FUNCTIONS } from "@/lib/workflow/core/expression/functions";
 import { validateDefinition } from "@/lib/workflow/core/validate";
 import { GENERATE_PROMPT_MAX, type GenerateIssue } from "@/lib/workflow/generate-shared";
 import { WorkflowAccessError } from "@/lib/workflow/server/access";
@@ -95,6 +96,16 @@ async function issues(...with_: string[]): Promise<GenerateIssue[]> {
 }
 
 describe("生成草稿", () => {
+  it("提示词的函数清单来自函数表，一个不漏", async () => {
+    replies = [reply()];
+    await generate();
+    const system = calls[0].messages[0].content;
+    const names = [...FUNCTIONS.keys(), ...SPECIAL_FUNCTIONS.keys()];
+    for (const name of ["slice", "round", "floor", "ceil", "abs", "min", "max", "map", "filter", "split", "replace", "date", "parseJson", "default"]) assert.ok(names.includes(name), name);
+    const listed = system.split("\n").flatMap((line) => /^ {2}- (\w+)\(/.exec(line)?.[1] ?? []);
+    assert.deepEqual(listed.toSorted(), names.toSorted());
+  });
+
   it("合法的定义补齐版本、坐标、连线 id 与所选助手，能直接作为草稿保存；不动流程", async () => {
     replies = [reply()];
     const r = await generate();

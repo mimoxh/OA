@@ -6,7 +6,7 @@
  * 开启了状态码分支的 HTTP 节点例外：对方的报错正文会交给后续节点，它的 body 与 contentType 按外部内容处理。没开启的不变，已发布的流程不受影响。
  */
 import { ExpressionError, parseExpression, parseTemplate } from "./expression";
-import type { Expr } from "./expression/ast";
+import { childrenOf, type Expr } from "./expression/ast";
 import type { ActionCatalog, ValidationIssue, WorkflowDefinition, WorkflowNode } from "./types";
 
 export type UntrustedOptions = {
@@ -33,20 +33,7 @@ function touches(e: Expr, taints: Taints): boolean {
     const taint = owners.get(path[0]);
     return taint === true || (!!taint && (path.length === 1 ? taint.size > 0 : taint.has(path[1])));
   }
-  switch (root.type) {
-    case "index":
-      return touches(root.object, taints) || touches(root.index, taints);
-    case "call":
-      return root.args.some((a) => touches(a, taints));
-    case "unary":
-      return touches(root.arg, taints);
-    case "binary":
-      return touches(root.left, taints) || touches(root.right, taints);
-    case "ternary":
-      return [root.test, root.then, root.else].some((x) => touches(x, taints));
-    default:
-      return false;
-  }
+  return childrenOf(root).some((x) => touches(x, taints));
 }
 
 /** 语法不对的由字段检查报错 */

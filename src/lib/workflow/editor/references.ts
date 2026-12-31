@@ -1,11 +1,11 @@
 /** 表达式文本的处理：复制节点时改写引用，变量选择器生成插入内容 */
+import { findClose } from "../core/expression/template";
 import type { AvailableReference } from "../core/validate";
 import type { WorkflowNode } from "../core/types";
 
 const STRING = String.raw`"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'`;
 /** nodes.<id>、nodes["<id>"]，loops 同理；先匹配它们，再整段跳过字符串 */
 const REFERENCE = new RegExp(String.raw`(^|[^\p{L}\p{N}_."'])((?:nodes|loops)\s*)(?:(\.\s*)([\p{L}_][\p{L}\p{N}_]*)|(\[\s*["'])([^"'\\]*)(["']))|${STRING}`, "gu");
-const TEMPLATE = new RegExp(String.raw`\{\{((?:${STRING}|(?!\}\})[\s\S])*)\}\}`, "g");
 
 export type IdMap = ReadonlyMap<string, string>;
 
@@ -15,7 +15,18 @@ export const renameInExpression = (source: string, ids: IdMap): string =>
     return id !== undefined ? `${before}${root}${dot}${ids.get(id) ?? id}` : `${before}${root}${open}${ids.get(quoted!) ?? quoted}${close}`;
   });
 
-export const renameInTemplate = (source: string, ids: IdMap): string => source.replace(TEMPLATE, (_, expr: string) => `{{${renameInExpression(expr, ids)}}}`);
+/** 没有结束的 {{ 之后原样保留 */
+export function renameInTemplate(source: string, ids: IdMap): string {
+  let out = "";
+  let at = 0;
+  for (;;) {
+    const open = source.indexOf("{{", at);
+    const close = open === -1 ? -1 : findClose(source, open + 2);
+    if (close === -1) return out + source.slice(at);
+    out += source.slice(at, open + 2) + renameInExpression(source.slice(open + 2, close), ids);
+    at = close;
+  }
+}
 
 /** 改写节点配置里的全部引用 */
 export function renameReferences<N extends WorkflowNode>(node: N, ids: IdMap): N;
