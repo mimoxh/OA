@@ -5,7 +5,7 @@
  * 安全边界：
  * - 只能读写本人的策略（userId 一律来自登录会话 / 工具上下文，超级管理员同样不能查看或代改他人的策略）；
  * - L3 高危动作与复合计划元动作不能写入（API 层拒绝），执行层即使查到记录也强制忽略（见 activeTrustRule）；
- * - 只在交互态生效：定时巡检等无人值守上下文一律退回待拍板卡；
+ * - 只在交互态生效：定时巡检等无人值守上下文一律退回待拍板卡，AI 工作流的运行（含手动）也不适用；
  * - 每分钟最多 maxPerMinute 次（默认 10），超出时网关退回待确认卡并提示触发限流保护；
  * - 免确认不等于放大权限：执行前仍以本人当前身份 guard + prepare + execute 完整校验 RBAC 与数据范围。
  */
@@ -40,9 +40,9 @@ export class TrustRateLimited extends Error {
 /** 设置信任策略时的业务错误：原因直接展示给用户 */
 export class TrustPolicyError extends Error {}
 
-/** 当前调用可用的信任规则；不满足任一条件（无人值守、不在会话中、L3 / 不可信任的动作、未开启）返回 null */
+/** 当前调用可用的信任规则；不满足任一条件（无人值守、工作流运行、不在会话中、L3 / 不可信任的动作、未开启）返回 null */
 export async function activeTrustRule(ctx: AiToolContext, actionName: string): Promise<TrustRule | null> {
-  if (isUnattendedContext(ctx) || !ctx.chat || !isTrustableAction(actionName)) return null;
+  if (isUnattendedContext(ctx) || ctx.source === "workflow" || !ctx.chat || !isTrustableAction(actionName)) return null;
   const row = await ctx.client.aiTrustPolicy.findUnique({ where: { userId_actionName: { userId: ctx.user.id, actionName } } });
   return row?.autoApprove ? { id: row.id, maxPerMinute: clampTrustRate(row.maxPerMinute) } : null;
 }

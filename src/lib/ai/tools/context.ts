@@ -35,7 +35,7 @@ export type AiToolContext = {
   /**
    * 调用来源（写入动作草稿 / 计划的 source）：im = IM 对话中的内置助手，studio = AI Studio 侧栏中的内置助手，
    * mcp = Hermes 经 MCP 回调（本人会话态），schedule = 定时巡检（无人值守：写动作一律只生成待拍板卡片），
-   * workflow = AI 工作流的节点（见 workflowRun）
+   * workflow = AI 工作流的节点（见 workflowRun；定时 / 事件触发时只有标了 unattendedL1 的 L1 可以自动执行，见 ../actions/unattended）
    */
   source?: "im" | "studio" | "schedule" | "mcp" | "workflow";
   /** AI 工作流执行中：来源运行。试运行没有版本，versionId 为 null */
@@ -49,9 +49,19 @@ export type AiToolContext = {
 /** 工具层的预期错误（无权限、参数不合法等）：原因返回给模型，不记错误日志 */
 export class ToolDenied extends Error {}
 
-/** 无人值守上下文（定时巡检、非手动触发的工作流等后台任务；工作流缺少运行信息时也算）：任何写动作都只生成待拍板卡片，不直接执行，个人信任策略也不生效 */
+type WorkflowRunInfo = NonNullable<AiToolContext["workflowRun"]>;
+
+/** 运行信息齐全。试运行没有版本，versionId 另行判断 */
+export function hasWorkflowRun(run: AiToolContext["workflowRun"]): run is WorkflowRunInfo {
+  return !!run && !!run.runId && !!run.nodeRunId && !!run.workflowId && !!run.trigger;
+}
+
+/**
+ * 无人值守上下文（定时巡检、非手动触发的工作流等后台任务；工作流的运行信息不全时也算）：写动作只生成待拍板卡片，个人信任策略也不生效。
+ * 唯一的例外是定时 / 事件触发的工作流自动执行部分 L1，条件见 ../actions/unattended
+ */
 export function isUnattendedContext(ctx: Pick<AiToolContext, "source" | "proactiveRun" | "workflowRun">): boolean {
-  return ctx.source === "schedule" || !!ctx.proactiveRun || (ctx.source === "workflow" && ctx.workflowRun?.trigger !== "manual");
+  return ctx.source === "schedule" || !!ctx.proactiveRun || (ctx.source === "workflow" && !(hasWorkflowRun(ctx.workflowRun) && ctx.workflowRun.trigger === "manual"));
 }
 
 /** 以真人用户身份加载工具上下文（停用账号 / 机器人返回 null） */

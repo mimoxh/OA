@@ -31,6 +31,11 @@ export type AiActionMeta = {
   riskHint?: string;
   /** dynamic 动作可能判出的写风险等级（个人信任策略据此决定能否开启免确认，见 ./trust-shared） */
   riskRange?: readonly Exclude<AiRiskLevel, "L0">[];
+  /**
+   * 判为 L1 时，定时 / 事件触发的工作流可以不经确认自动执行（会通知他人的也算；判为 L2 / L3 的调用不受影响）。
+   * execute 必须返回 undo，并在 tests/workflow/gateway-unattended.test.ts 补用例。定时巡检不看这个标记
+   */
+  unattendedL1?: boolean;
   description: string;
   /** 被本动作取代的旧工具名：存量 Agent 的 enabledTools 与模型调用旧名时平滑映射 */
   legacyAliases: readonly string[];
@@ -56,7 +61,7 @@ export const AI_ACTION_DEFS = [
   { name: "im_create_group", domain: "im", label: "创建群聊", emoji: "🗣️", access: "write", risk: "L2", description: "以本人为群主创建项目群 / 讨论群（只能邀请在职同事），可选由本人发送首条开场说明（确认卡预览群名与成员名单）", legacyAliases: [] },
   { name: "im_add_group_members", domain: "im", label: "邀请群成员", emoji: "🙋", access: "write", risk: "L2", description: "在本人担任群主 / 管理员的群聊中邀请在职同事加入（确认后执行）", legacyAliases: [] },
   { name: "im_update_group", domain: "im", label: "修改群名称 / 群公告", emoji: "📢", access: "write", risk: "L2", description: "在本人担任群主 / 管理员的群聊中修改群名称，或以本人身份发布群公告消息（字段 Diff 确认）", legacyAliases: [] },
-  { name: "im_update_conversation_pref", domain: "im", label: "置顶 / 免打扰会话", emoji: "📌", access: "write", risk: "L1", description: "置顶或取消置顶、开启或关闭免打扰本人所在的会话（仅影响本人，直接执行，10 分钟内可撤销）", legacyAliases: [] },
+  { name: "im_update_conversation_pref", domain: "im", label: "置顶 / 免打扰会话", emoji: "📌", access: "write", risk: "L1", unattendedL1: true, description: "置顶或取消置顶、开启或关闭免打扰本人所在的会话（仅影响本人，直接执行，10 分钟内可撤销）", legacyAliases: [] },
   // ── 云文档 ──
   { name: "docs_list_spaces", domain: "docs", label: "列出文档空间", emoji: "🗂️", access: "read", risk: "L0", description: "列出我可见的文档空间（个人 / 公开 / 私有）及我的编辑权限", legacyAliases: [] },
   { name: "docs_list_tree", domain: "docs", label: "读取目录树", emoji: "🌲", access: "read", risk: "L0", description: "读取某个可见空间的页面目录树", legacyAliases: [] },
@@ -72,6 +77,7 @@ export const AI_ACTION_DEFS = [
     risk: "dynamic",
     riskHint: "个人空间 L1 直接执行（可撤销）；团队空间 L2 确认",
     riskRange: ["L1", "L2"],
+    unattendedL1: true,
     description: "在可编辑空间中新建页面或子页面（Markdown 正文）",
     legacyAliases: ["draft_cloud_doc"],
   },
@@ -84,6 +90,7 @@ export const AI_ACTION_DEFS = [
     risk: "dynamic",
     riskHint: "个人空间 L1 直接执行（版本快照一键撤销）；团队空间 L2 Diff 确认",
     riskRange: ["L1", "L2"],
+    unattendedL1: true,
     description: "以文末追加 / 文首插入 / 替换章节 / 整篇替换修订文档，协同编辑实时同步",
     legacyAliases: [],
   },
@@ -98,6 +105,7 @@ export const AI_ACTION_DEFS = [
     risk: "dynamic",
     riskHint: "个人空间的多维表格：L1 直接执行（10 分钟内一键撤回新增的行）；团队空间：L2 确认",
     riskRange: ["L1", "L2"],
+    unattendedL1: true,
     description: "一次新增 1~20 条类型化记录（按字段名填写，单选 / 多选填选项名称，人员填姓名，日期 YYYY-MM-DD）",
     legacyAliases: [],
   },
@@ -110,6 +118,7 @@ export const AI_ACTION_DEFS = [
     risk: "dynamic",
     riskHint: "个人空间的多维表格：L1 直接执行（可撤销）；团队空间：L2 字段 Diff 确认",
     riskRange: ["L1", "L2"],
+    unattendedL1: true,
     description: "修改多维表格中一条记录的标题或字段值，展示字段修改前后对比",
     legacyAliases: [],
   },
@@ -123,6 +132,7 @@ export const AI_ACTION_DEFS = [
     risk: "dynamic",
     riskHint: "个人空间内移动：L1 直接执行（可撤销，放回原位）；涉及团队空间：L2 位置 Diff 确认",
     riskRange: ["L1", "L2"],
+    unattendedL1: true,
     description: "调整文档 / 多维表格 / 上传文件在目录树中的父页面或移到空间根目录（不能移入多维表格、白板、文件下，也不能形成环路）",
     legacyAliases: [],
   },
@@ -135,6 +145,7 @@ export const AI_ACTION_DEFS = [
     risk: "dynamic",
     riskHint: "个人空间：L1 直接执行（可撤销恢复）；团队空间：L2 确认",
     riskRange: ["L1", "L2"],
+    unattendedL1: true,
     description: "把文档连同子页面移入回收站（可恢复；AI 不提供彻底删除，彻底删除只能由本人在回收站手动操作）",
     legacyAliases: [],
   },
@@ -147,6 +158,7 @@ export const AI_ACTION_DEFS = [
     risk: "dynamic",
     riskHint: "个人空间：L1 直接执行（可撤销）；团队空间：L2 确认",
     riskRange: ["L1", "L2"],
+    unattendedL1: true,
     description: "从回收站恢复文档（连同同一批删除的子页面；原父页面仍在回收站时恢复到空间根目录）",
     legacyAliases: [],
   },
@@ -159,6 +171,7 @@ export const AI_ACTION_DEFS = [
     risk: "dynamic",
     riskHint: "个人空间（只有本人可见）：L1 直接执行（可撤销）；团队空间：L2 确认（会通知文档创建者与被 @ 的同事）",
     riskRange: ["L1", "L2"],
+    unattendedL1: true,
     description: "在可查看的文档下发表评论或回复评论，可用 @姓名 提及同事",
     legacyAliases: [],
   },
@@ -167,7 +180,7 @@ export const AI_ACTION_DEFS = [
   { name: "calendar_check_availability", domain: "calendar", label: "查询同事忙闲", emoji: "🕒", access: "read", risk: "L0", description: "查询在职同事某时间段的忙碌时段（不含日程标题与详情）", legacyAliases: [] },
   { name: "calendar_create_event", domain: "calendar", label: "新建日程", emoji: "🗓️", access: "write", risk: "L2", description: "新建日程并邀请参会人，确认后创建", legacyAliases: ["draft_calendar_event"] },
   { name: "calendar_update_event", domain: "calendar", label: "修改 / 取消日程", emoji: "🔄", access: "write", risk: "L2", description: "组织者修改日程时间、地点、参会人或取消日程（字段 Diff 确认，同步会议群）", legacyAliases: [] },
-  { name: "calendar_respond_event", domain: "calendar", label: "回复日程邀请", emoji: "✋", access: "write", risk: "L1", description: "接受 / 待定 / 拒绝我收到的日程邀请（直接执行，10 分钟内可撤销）", legacyAliases: [] },
+  { name: "calendar_respond_event", domain: "calendar", label: "回复日程邀请", emoji: "✋", access: "write", risk: "L1", unattendedL1: true, description: "接受 / 待定 / 拒绝我收到的日程邀请（直接执行，10 分钟内可撤销）", legacyAliases: [] },
   // ── OA 审批 ──
   { name: "oa_list_approval_flows", domain: "oa", label: "列出审批流程", emoji: "📚", access: "read", risk: "L0", description: "列出已启用的审批模板及完整表单字段定义", legacyAliases: [] },
   { name: "oa_get_approval_detail", domain: "oa", label: "查询审批详情", emoji: "📝", access: "read", risk: "L0", description: "按条件查询可见审批单，或读取单个审批单的表单、审批步骤与评论", legacyAliases: ["query_accessible_approvals"] },
@@ -188,6 +201,7 @@ export const AI_ACTION_DEFS = [
     risk: "dynamic",
     riskHint: "未指定项目时放入本人私有「个人待办」并指派本人：L1 直接执行（可撤销）；团队项目 / 指派他人 / 批量：L2 确认",
     riskRange: ["L1", "L2"],
+    unattendedL1: true,
     description: "创建任务、子任务或批量拆解任务",
     legacyAliases: ["draft_todo_task"],
   },
@@ -200,6 +214,7 @@ export const AI_ACTION_DEFS = [
     risk: "dynamic",
     riskHint: "本人负责任务的状态 / 排期 / 优先级等：L1 直接执行（可撤销）；指派他人或修改他人任务：L2 Diff 确认",
     riskRange: ["L1", "L2"],
+    unattendedL1: true,
     description: "更新任务状态、优先级、截止日期、标题描述、里程碑或负责人",
     legacyAliases: [],
   },
@@ -215,6 +230,7 @@ export const AI_ACTION_DEFS = [
     risk: "dynamic",
     riskHint: "本人负责的任务：L1 直接执行（10 分钟内一键撤销）；其他任务：L2 确认",
     riskRange: ["L1", "L2"],
+    unattendedL1: true,
     description: "在有权编辑的任务上登记本人工时与工作说明",
     legacyAliases: [],
   },
@@ -227,6 +243,7 @@ export const AI_ACTION_DEFS = [
     risk: "dynamic",
     riskHint: "本人参与的项目：L1 直接执行（可撤销）；其他：L2 确认",
     riskRange: ["L1", "L2"],
+    unattendedL1: true,
     description: "在有权访问的任务下发表进展评论",
     legacyAliases: [],
   },
@@ -239,6 +256,7 @@ export const AI_ACTION_DEFS = [
     risk: "dynamic",
     riskHint: "本人创建、负责或协作的任务：L1 直接执行（10 分钟内一键撤销）；其他任务：L2 确认",
     riskRange: ["L1", "L2"],
+    unattendedL1: true,
     description: "把聊天里的图片 / 文件、云文档、用户上传的文件或直接给出的内容挂到指定任务，返回附件名与访问链接",
     legacyAliases: [],
   },
@@ -263,6 +281,7 @@ export const AI_ACTION_DEFS = [
     risk: "dynamic",
     riskHint: "查询为只读；标记已读 L1 直接执行，10 分钟内可撤销",
     riskRange: ["L1"],
+    unattendedL1: true,
     description: "查询我的收件箱通知，按单条或条件标记已读",
     legacyAliases: [],
   },
@@ -340,7 +359,7 @@ export const AI_ACTION_UNDO_WINDOW_MS = 10 * 60_000;
 /**
  * 动作草稿 / 复合计划的来源（AiActionDraft.source、AiActionPlan.source）：im 为 IM 对话（Phase 3 之前的内置助手记录都是 im，
  * 其中 AI Studio 侧栏会话里的按会话的 studio 标记识别）；schedule 为定时巡检（无人值守，写动作只生成待拍板卡）；
- * workflow 为 AI 工作流的节点。
+ * workflow 为 AI 工作流的节点（无人值守时只自动执行标了 unattendedL1 的 L1）。
  */
 export const AI_ACTION_SOURCES = [
   { key: "studio", label: "AI Studio 侧栏", emoji: "✨" },

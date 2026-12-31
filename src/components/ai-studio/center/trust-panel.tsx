@@ -99,7 +99,8 @@ export function TrustPanel({ view }: { view: TrustSettingsView }) {
             <div className="min-w-0 space-y-0.5 text-[12.5px] leading-relaxed text-ink-3">
               <div className="text-[14px] font-semibold text-ink">只在你本人发起的交互会话中生效</div>
               <div>IM 对话、AI Studio 侧栏与本人会话态 Hermes MCP 触发已开启的 L2 动作时，先按你的当前权限与数据范围二次校验，再免确认直接执行（支持撤销的 10 分钟内可撤销）。</div>
-              <div>定时巡检等后台无人值守任务一律只生成待拍板卡；超过每分钟上限自动退回待确认卡；信任策略绝不放大你原有的权限与数据范围。</div>
+              <div>定时巡检一律只生成待拍板卡。AI 工作流不使用信任策略：定时或事件触发时自动执行可撤销的 L1 动作（有频率上限，多次被撤销或失败会暂停），L2 与 L3 仍待你拍板。</div>
+              <div>超过每分钟上限自动退回待确认卡；信任策略绝不放大你原有的权限与数据范围。</div>
             </div>
           </div>
           <ConfirmButton

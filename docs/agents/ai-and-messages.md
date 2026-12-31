@@ -3,7 +3,7 @@
 Read this before you add an AI action, an AI entry point, or a query over conversations or messages.
 
 - An AI action never deletes for good: it moves things to the recycle bin or leaves them alone. An action that moves money, converts a document into an order or publishes without a draft state is L3.
-- A new way to run an agent goes through the gateway (`src/lib/ai/actions/gateway.ts`). Runs nobody is watching (`isUnattendedContext`) only leave PENDING cards, L1 included.
+- A new way to run an agent goes through the gateway (`src/lib/ai/actions/gateway.ts`). Runs nobody is watching (`isUnattendedContext`) only leave PENDING cards, L1 included. One exception: a published workflow version started by a schedule or an event executes an L1 action whose catalog entry says `unattendedL1`, even if it notifies other people, within the rate limits and circuit breaker in `src/lib/ai/actions/unattended.ts`. L2 and L3 always wait for the person the run acts as, incomplete run information falls back to PENDING, and trust policies never apply to workflow runs, manual ones included. Mark an action `unattendedL1` only if its L1 path returns an `undo`, and add its case to `tests/workflow/gateway-unattended.test.ts`.
 - The client sends pointers, never facts. Load titles and summaries on the server with the session user's rights, as `src/lib/ai/studio/page-context.ts` does.
 - Messages and cards store a reference, not a title; the card resolves it with the reader's rights.
 - A query over conversations or messages leaves out `studio: true` sessions and handles private Orca branches (`src/lib/orca/group-branch.ts`).
