@@ -7,13 +7,10 @@ import { Badge } from "@/components/ui/badge";
 import type { StatusMeta } from "@/lib/labels";
 import type { WorkflowNode } from "@/lib/workflow/core/types";
 import { BRANCH_ROW, LOOP_HEADER, LOOP_MIN, NODE_HEIGHT } from "@/lib/workflow/editor/geometry";
-import { nodeTitle } from "@/lib/workflow/editor/node-catalog";
-import { nextSteps } from "@/lib/workflow/editor/operations";
+import { nodeTitle, outletsOf } from "@/lib/workflow/editor/node-catalog";
 import { NodeIcon } from "../node-icon";
 
 export type FlowNode = Node<{ node: WorkflowNode; summary: string; errors: number; status: StatusMeta | null; canEdit: boolean }, "step" | "loop">;
-
-const EMPTY = { schemaVersion: 1 as const, nodes: [], edges: [] };
 
 function Status({ errors, status }: Pick<FlowNode["data"], "errors" | "status">) {
   if (!errors && !status) return null;
@@ -44,8 +41,8 @@ function useHandlesChanged(id: string, key: string) {
 
 const StepNode = memo(function StepNode({ id, data }: NodeProps<FlowNode>) {
   const { node, summary, errors, status, canEdit } = data;
-  const outlets = node.type === "condition" ? nextSteps(EMPTY, node) : [];
-  useHandlesChanged(id, outlets.map((o) => o.outlet).join());
+  const outlets = outletsOf(node).filter((o) => o.label !== null);
+  useHandlesChanged(id, outlets.map((o) => o.id).join());
   return (
     <div className="oa-wf-node" data-kind={node.type} data-invalid={errors ? "" : undefined}>
       {node.type !== "start" && <Handle type="target" position={Position.Left} isConnectable={canEdit} style={{ top: NODE_HEIGHT / 2 }} />}
@@ -58,10 +55,10 @@ const StepNode = memo(function StepNode({ id, data }: NodeProps<FlowNode>) {
           <span className="mt-0.5 block truncate text-[11.5px] leading-tight text-ink-3">{summary}</span>
         </span>
       </div>
-      {outlets.map(({ outlet, label }, i) => (
-        <div key={outlet} className="relative flex items-center justify-end border-t border-line px-3 text-[12px] text-ink-2" style={{ height: BRANCH_ROW }}>
+      {outlets.map(({ id: outlet, label }, i) => (
+        <div key={outlet ?? ""} className="relative flex items-center justify-end border-t border-line px-3 text-[12px] text-ink-2" style={{ height: BRANCH_ROW }}>
           <span className="truncate">{label}</span>
-          <Handle id={outlet!} type="source" position={Position.Right} isConnectable={canEdit} aria-label={`分支 ${label} 的出口`} data-outlet={i} />
+          <Handle id={outlet ?? undefined} type="source" position={Position.Right} isConnectable={canEdit} aria-label={`「${label}」的出口`} data-outlet={i} />
         </div>
       ))}
       {!outlets.length && node.type !== "end" && <Handle type="source" position={Position.Right} isConnectable={canEdit} />}

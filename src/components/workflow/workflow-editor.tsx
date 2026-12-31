@@ -5,7 +5,8 @@ import { useState, useSyncExternalStore } from "react";
 import { Loader2 } from "lucide-react";
 import { useIsMobileLayout } from "@/components/mobile/use-mobile-layout";
 import type { WorkflowDefinition } from "@/lib/workflow/core/types";
-import type { ActionOption, AgentOption, WorkflowStatus } from "@/lib/workflow/definitions-shared";
+import type { StartField } from "./run-input-form";
+import type { EditorOptions, WorkflowStatus } from "@/lib/workflow/definitions-shared";
 
 export type WorkflowEditorProps = {
   workflow: {
@@ -14,6 +15,10 @@ export type WorkflowEditorProps = {
     status: WorkflowStatus;
     canManageMembers: boolean;
     canPublish: boolean;
+    /** 能否启停触发 */
+    canToggle: boolean;
+    /** 手动运行当前版本要填的内容；不能运行时为 null */
+    runFields: readonly StartField[] | null;
     /** 当前生效的版本号 */
     publishedVersion: number | null;
     /** 审批中的版本，同时最多一个 */
@@ -24,9 +29,7 @@ export type WorkflowEditorProps = {
   draftRevision: number;
   /** 为 false 时能看不能改；保存仍由服务端校验 */
   canEdit: boolean;
-  actions: readonly ActionOption[];
-  /** 当前用户能用在 AI 节点里的助手 */
-  agents: readonly AgentOption[];
+  options: EditorOptions;
 };
 
 const Loading = () => (

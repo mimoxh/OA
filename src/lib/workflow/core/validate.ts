@@ -4,10 +4,12 @@
  */
 import { ExpressionError, checkExpression, parseExpression, parseTemplate, type CheckIssue, type ExpressionScope, type RefResult } from "./expression";
 import { ANY, BOOLEAN, NUMBER, STRING, arrayOf, isAssignable, nullable, objectOf, typeName, typeOfDecl, type ValueType } from "./expression/value-type";
+import { REJECTED_HANDLE, canReject } from "./exits";
 import { analyzeGraph, type GraphAnalysis, type GraphEdge } from "./graph";
 import { MAX_EDGES, MAX_ISSUES, MAX_LOOP_DEPTH, MAX_NODES, MAX_WHILE_ITERATIONS } from "./limits";
 import { ELSE_HANDLE, parseDefinition } from "./schema";
 import type { ActionCatalog, IssueCode, ValidateOptions, ValidationIssue, ValidationResult, WorkflowDefinition, WorkflowNode, WorkflowNodeType } from "./types";
+import { untrustedSystemIssues } from "./untrusted";
 
 const STAGE_A_TYPES: ReadonlySet<WorkflowNodeType> = new Set(["start", "end", "ai", "condition", "transform", "loop", "action"]);
 
@@ -27,6 +29,7 @@ export function validateDefinition(raw: unknown, options: ValidateOptions): Vali
 
   const model = buildModel(definition, options.actions, report);
   for (const node of definition.nodes) checkFields(model, node, report);
+  issues.push(...untrustedSystemIssues(definition, { actions: options.actions }));
   if (options.mode !== "draft") checkComplete(model, options, report);
   if (!issues.length) return parsed;
 
@@ -96,43 +99,53 @@ function buildModel(definition: WorkflowDefinition, actions: ActionCatalog | und
           : source.type === "end" || target.type === "start"
             ? "不能从结束节点连出，也不能连入开始节点"
             : source.type === "condition"
-              ? !handle || !handlesOf(source)!.includes(handle)
+              ? !handle || !handlesOf(source, actions)!.includes(handle)
                 ? "连线没有对应的条件分支"
                 : null
-              : handle
-                ? "只有条件节点的连线可以指定出口"
-                : null;
+              : !handle || (handle === REJECTED_HANDLE && handlesOf(source, actions))
+                ? null
+                : handle === REJECTED_HANDLE
+                  ? "只有人工审批、OA 写动作与 Skill 有「未通过」出口"
+                  : "连线指定的出口不存在";
     const message = problem ?? (seenEdges.has(key) ? "连线重复" : null);
     edgeIds.add(e.id);
     seenEdges.add(key);
     if (message) report("invalid_edge", message, { edgeId: e.id });
-    else layers.get(layerId(e.source))!.edges.push({ source: e.source, target: e.target, handle });
+    else layers.get(layerId(e.source))!.edges.push({ source: e.source, target: e.target, handle: handle ?? (handlesOf(source!, actions) ? PASSED : null) });
   }
 
   return {
     definition,
     nodes,
     parentOf: (n) => parents.get(n.id) ?? null,
-    layers: new Map([...layers].map(([id, layer]) => [id, { ...layer, graph: analyzeLayer(id, layer) }])),
+    layers: new Map([...layers].map(([id, layer]) => [id, { ...layer, graph: analyzeLayer(id, layer, actions) }])),
     actions,
     resultTypes: new Map(),
     outputTypes: new Map(),
   };
 }
 
-function analyzeLayer(id: string | null, { nodes, edges }: { nodes: WorkflowNode[]; edges: GraphEdge[] }): GraphAnalysis {
+function analyzeLayer(id: string | null, { nodes, edges }: { nodes: WorkflowNode[]; edges: GraphEdge[] }, actions: ActionCatalog | undefined): GraphAnalysis {
   const targets = new Set(edges.map((e) => e.target));
   const byId = new Map(nodes.map((n) => [n.id, n]));
   return analyzeGraph({
     nodeIds: nodes.map((n) => n.id),
     edges,
     entries: nodes.filter((n) => (id === null ? n.type === "start" : !targets.has(n.id))).map((n) => n.id),
-    handlesOf: (nodeId) => handlesOf(byId.get(nodeId)!),
+    handlesOf: (nodeId) => handlesOf(byId.get(nodeId)!, actions),
     continuesOnFailure: (nodeId) => byId.get(nodeId)!.onBranchFailure === "continue",
   });
 }
 
-const handlesOf = (node: WorkflowNode): string[] | null => (node.type === "condition" ? [...node.config.branches.map((b) => b.id), ELSE_HANDLE] : null);
+/** 图分析里给「通过」出口的名称：定义中这条连线不带 sourceHandle */
+const PASSED = "";
+
+/** 只会走通其中一个的出口；走通全部出边的节点为 null */
+function handlesOf(node: WorkflowNode, actions: ActionCatalog | undefined): string[] | null {
+  if (node.type === "condition") return [...node.config.branches.map((b) => b.id), ELSE_HANDLE];
+  if (!canReject(node.type) || (node.type === "action" && actions?.get(node.config.actionKey)?.effect === "read")) return null;
+  return [PASSED, REJECTED_HANDLE];
+}
 
 /** 由近及远的所在循环 */
 function enclosingLoops(model: Model, place: Place): NodeOf<"loop">[] {
@@ -232,6 +245,8 @@ function outputType(model: Model, node: WorkflowNode): ValueType {
     }
     case "http":
       return objectOf([["status", NUMBER], ["contentType", nullable(STRING)], ["body", ANY]]);
+    case "approval":
+      return objectOf([["status", STRING], ["approvalId", STRING], ["no", STRING], ["comment", nullable(STRING)]]);
     case "end":
       return objectOf([]);
     default:
@@ -352,7 +367,7 @@ function checkFields(model: Model, node: WorkflowNode, report: Report): void {
 
 // ───────────── 试运行 / 送审 ─────────────
 
-function checkComplete(model: Model, { stage = "A" }: ValidateOptions, report: Report): void {
+function checkComplete(model: Model, { stage = "B" }: ValidateOptions, report: Report): void {
   const { definition, layers } = model;
   if (definition.nodes.length > MAX_NODES) report("too_many_nodes", `节点不能超过 ${MAX_NODES} 个`);
   if (definition.edges.length > MAX_EDGES) report("too_many_edges", `连线不能超过 ${MAX_EDGES} 条`);

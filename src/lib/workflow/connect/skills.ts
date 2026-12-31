@@ -322,7 +322,7 @@ export async function workflowSkillOptions(client: DbClient, userId: string): Pr
     agents,
     connections: connections.map((c) => ({ id: c.id, name: c.name, baseUrl: c.baseUrl, methods: methodsOf(c) })),
     tools: tools.map((t) => ({ serverId: t.serverId, serverName: t.server.name, name: t.name, effect: t.effect === "READ" ? "READ" : "WRITE", params: paramsOf(t.inputSchemaJson) })),
-    actions: workflowActionOptions({ writes: true }),
+    actions: workflowActionOptions(),
   };
 }
 

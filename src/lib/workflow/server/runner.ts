@@ -9,7 +9,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@/generated/prisma/client";
 import { getDisabledApps } from "@/lib/apps-store";
-import { db, type DbClient } from "@/lib/db";
+import { db } from "@/lib/db";
 import { audit } from "@/lib/services/notify";
 import { MAX_CONCURRENT_RUNS, MAX_RUNS_PER_WORKFLOW } from "../core/limits";
 import { WorkflowAccessError, assertWorkflowRunRead, canCancelRun } from "./access";
@@ -143,12 +143,6 @@ export function startWorkflowRunner(opts: RunnerOptions & { client?: RootClient;
     stopped = true;
     clearInterval(timer);
   };
-}
-
-/** 外部结果已出：让等待它的节点在下一次轮询时恢复，返回唤醒的节点数 */
-export async function wakeWaitingNodes(client: DbClient, kind: string, refId: string, now = new Date()): Promise<number> {
-  const { count } = await client.workflowNodeRun.updateMany({ where: { status: "WAITING", waitKind: kind, waitRefId: refId, resumeAt: { gt: now } }, data: { resumeAt: now } });
-  return count;
 }
 
 /**

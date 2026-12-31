@@ -4,7 +4,8 @@ import { createContext, useContext, useSyncExternalStore } from "react";
 import type { ActionCatalog, ValidationIssue, WorkflowNodeType } from "@/lib/workflow/core/types";
 import type { Point } from "@/lib/workflow/editor/geometry";
 import type { EditorState, EditorStore } from "@/lib/workflow/editor/store";
-import type { ActionOption, AgentOption } from "@/lib/workflow/definitions-shared";
+import type { NodeLabels } from "@/lib/workflow/editor/node-catalog";
+import type { EditorOptions } from "@/lib/workflow/definitions-shared";
 import type { NodeStatuses } from "../run-panel";
 
 export type EditorCommands = {
@@ -24,11 +25,10 @@ export type EditorCommands = {
 export type EditorContextValue = {
   store: EditorStore;
   canEdit: boolean;
-  actions: readonly ActionOption[];
-  /** 由 actions 得到，供校验与变量推断 */
+  options: EditorOptions;
+  /** 由 options.actions 得到，供校验与变量推断 */
   catalog: ActionCatalog;
-  agents: readonly AgentOption[];
-  actionLabel: (key: string) => string;
+  labels: NodeLabels;
   /** 拦截保存的问题 */
   issues: readonly ValidationIssue[];
   /** 每个节点、连线拦截保存的问题数，键为 id */

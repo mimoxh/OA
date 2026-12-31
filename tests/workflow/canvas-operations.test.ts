@@ -5,8 +5,9 @@ import type { WorkflowDefinition, WorkflowNode } from "@/lib/workflow/core/types
 import { validateDefinition } from "@/lib/workflow/core/validate";
 import { LOOP_ORIGIN, absolutePosition, absoluteRect, indexNodes, nodeSize, overlaps } from "@/lib/workflow/editor/geometry";
 import { autoLayout, readingOrder } from "@/lib/workflow/editor/layout";
-import { addNode, addProblem, alignNodes, connect, connectProblem, copyNodes, distributeNodes, loopAt, moveNodes, outletsOf, pasteNodes, removeElements, resizeLoop, setParent, updateNode } from "@/lib/workflow/editor/operations";
-import { ai, cond, def, each, end, set, start } from "./core/helpers";
+import { addNode, addProblem, alignNodes, connect, connectProblem, copyNodes, distributeNodes, loopAt, moveNodes, nextSteps, pasteNodes, removeElements, resizeLoop, setParent, updateNode } from "@/lib/workflow/editor/operations";
+import { outletsOf } from "@/lib/workflow/editor/node-catalog";
+import { ai, cond, def, each, end, raw, set, start } from "./core/helpers";
 
 type Raw = Parameters<typeof def>[0][number];
 const at = (n: Raw, x: number, y: number): Raw => ({ ...n, position: { x, y } });
@@ -29,13 +30,25 @@ describe("新建与删除", () => {
     valid(d);
   });
 
-  it("每种阶段 A 节点新建后都能存草稿；开始只能有一个，阶段 B 不能新建", () => {
+  it("每种节点新建后都能存草稿；开始只能有一个", () => {
     let d = wf([]);
-    for (const type of ["start", "end", "ai", "condition", "transform", "loop", "action"] as const) d = addNode(d, type, { near: null }).def;
+    for (const type of ["start", "end", "ai", "condition", "transform", "loop", "action", "http", "mcp", "skill", "approval"] as const) d = addNode(d, type, { near: null }).def;
     valid(d);
     assert.match(addProblem(d, "start")!, /只能有一个/);
     assert.equal(addProblem(d, "end"), null);
-    for (const type of ["http", "mcp", "skill", "approval"] as const) assert.match(addProblem(d, type)!, /暂未开放/);
+  });
+
+  it("写动作、审批与 Skill 有「通过」「未通过」两个出口；改成只读动作时未通过的连线去掉", () => {
+    const write = raw("w", "action", { actionKey: "pms_create_task", args: [] });
+    let d = wf([write, set("a"), set("b")]);
+    d = connect(d, { source: "w", target: "a" });
+    d = connect(d, { source: "w", sourceHandle: "rejected", target: "b" });
+    assert.deepEqual(links(d), ["w>a", "w:rejected>b"]);
+    assert.deepEqual(nextSteps(d, get(d, "w")).map((s) => [s.label, s.edges.length]), [["通过", 1], ["未通过", 1]]);
+    assert.match(connectProblem(d, { source: "a", sourceHandle: "rejected", target: "b" })!, /出口/);
+    const read = { ...get(d, "w"), config: { actionKey: "pms_list_tasks", args: [] } } as WorkflowDefinition["nodes"][number];
+    assert.deepEqual(links(updateNode(d, read)), ["w>a"]);
+    for (const type of ["approval", "skill"] as const) assert.deepEqual(outletsOf(get(addNode(wf([]), type, { near: null }).def, `${type}_1`)).map((o) => o.id), [null, "rejected"]);
   });
 
   it("拖进循环时坐标换算成相对循环，循环随之撑大；结束节点留在顶层", () => {
@@ -58,7 +71,7 @@ describe("新建与删除", () => {
 
     const c = wf([cond("c"), set("a"), set("b")], ["c:yes>a", "c:else>b"]);
     const node = get(c, "c") as Extract<WorkflowNode, { type: "condition" }>;
-    assert.deepEqual(outletsOf(node), ["yes", "else"]);
+    assert.deepEqual(outletsOf(node).map((o) => o.id), ["yes", "else"]);
     assert.deepEqual(links(updateNode(c, { ...node, config: { branches: [] } })), ["c:else>b"]);
   });
 });

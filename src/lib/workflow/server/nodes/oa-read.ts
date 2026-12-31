@@ -1,15 +1,15 @@
 /**
- * OA 动作节点。阶段 A 只执行 AI 动作目录里的 L0 只读动作，以运行身份的权限与数据范围读取。
- * 写动作列在目录里只为给出明确的错误，校验与执行都会拒绝。
+ * OA 只读动作与动作目录。只读动作以运行身份的权限与数据范围读取；写动作见 oa-write.ts。
  */
 import { AI_ACTION_DEFS, AI_PLAN_ACTION, aiActionMeta, isAiActionName, type AiActionName } from "@/lib/ai/actions/catalog";
 import { runActionCall } from "@/lib/ai/actions/gateway";
 import { actionDef, actionParameters } from "@/lib/ai/actions/registry";
 import { loadToolContext, type AiToolContext } from "@/lib/ai/tools/context";
 import type { ActionOption } from "../../definitions-shared";
-import type { ActionCatalog, ActionSpec, TypeDecl } from "../../core/types";
-import { STEP_TRIGGER, type NodeAdapters, type NodeExecution } from "../engine";
-import { NodeError, done, evaluateArgs } from "./value";
+import type { ActionCatalog, ActionSpec, TypeDecl, WorkflowNode } from "../../core/types";
+import { actionRisks } from "../../publish-shared";
+import { STEP_TRIGGER, type NodeExecution, type NodeResult } from "../engine";
+import { NodeError, done } from "./value";
 
 /** 目录与实现都标明只读才算 */
 export function isReadAction(name: string): name is AiActionName {
@@ -52,33 +52,28 @@ export function workflowActionCatalog(): ActionCatalog {
   ));
 }
 
-/** 可选的动作与参数说明，默认只列只读动作（编辑器）；Skill 另可封装写动作。能否执行仍按运行身份判断 */
-export function workflowActionOptions({ writes = false }: { writes?: boolean } = {}): ActionOption[] {
+/** 可选的动作、参数说明与等级。能否执行仍按运行身份判断 */
+export function workflowActionOptions(): ActionOption[] {
   const catalog = workflowActionCatalog();
   return AI_ACTION_DEFS.flatMap((d) => {
     const spec = catalog.get(d.name);
-    if (!spec || (spec.effect !== "read" && !writes)) return [];
+    if (!spec) return [];
     const { properties = {} } = actionParameters(d.name as AiActionName);
     const describe = (key: string) => {
       const text = properties[key]?.description;
       return typeof text === "string" ? text : null;
     };
-    return [{ key: d.name, label: d.label, description: d.description, params: spec.inputs.map((i) => ({ ...i, description: describe(i.key) })) }];
+    return [{ key: d.name, label: d.label, description: d.description, effect: spec.effect, risks: actionRisks(d.name), params: spec.inputs.map((i) => ({ ...i, description: describe(i.key) })) }];
   });
 }
 
-export const oaReadNode: NodeAdapters["action"] = {
-  effect: (node) => (isReadAction(node.config.actionKey) ? "read" : "write"),
-  validate: (node) => (isReadAction(node.config.actionKey) ? null : "当前版本只能使用只读动作"),
-  resolveInput: (node, scope) => evaluateArgs(node.config.args, scope),
-  async execute(x) {
-    const name = x.node.config.actionKey;
-    if (!isReadAction(name)) throw new NodeError("node_not_available", "当前版本只能使用只读动作");
-    const ctx = await toolContext(x);
-    assertAvailable(ctx, name);
-    return done(await runActionCall(ctx, name, x.input as Record<string, unknown>));
-  },
-};
+export async function executeRead(x: NodeExecution<Extract<WorkflowNode, { type: "action" }>>): Promise<NodeResult> {
+  const name = x.node.config.actionKey;
+  if (!isReadAction(name)) throw new NodeError("node_not_available", `动作「${name}」不是只读动作`);
+  const ctx = await toolContext(x);
+  assertAvailable(ctx, name);
+  return done(await runActionCall(ctx, name, x.input as Record<string, unknown>));
+}
 
 /** 运行身份此刻能否使用动作；不能时区分应用停用与缺少权限 */
 export function assertAvailable(ctx: AiToolContext, name: AiActionName): void {

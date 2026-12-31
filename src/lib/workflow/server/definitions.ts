@@ -10,7 +10,7 @@ import { hasPermission } from "@/lib/permissions";
 import { audit } from "@/lib/services/notify";
 import { WORKFLOW_DESCRIPTION_MAX, WORKFLOW_NAME_MAX, type WorkflowListItem, type WorkflowMemberItem, type WorkflowStatus } from "../definitions-shared";
 import { SCHEMA_VERSION, parseDefinitionJson } from "../core/schema";
-import type { ValidationIssue, WorkflowDefinition } from "../core/types";
+import type { ValidationIssue, WorkflowDefinition, WorkflowNode } from "../core/types";
 import { validateDefinition } from "../core/validate";
 import {
   WORKFLOW_MEMBER_ROLES,
@@ -147,6 +147,8 @@ export type WorkflowDetail = Omit<WorkflowListItem, "version" | "lastRun" | "rol
   canPublish: boolean;
   /** 当前生效的版本号，未发布为 null */
   publishedVersion: number | null;
+  /** 手动运行当前版本要填的内容；没有权限、未发布、停用或归档时为 null */
+  runFields: StartField[] | null;
   pendingVersion: { version: number; approvalId: string | null } | null;
 };
 
@@ -157,8 +159,9 @@ export async function getWorkflow(client: DbClient, userId: string, workflowId: 
     where: { id: workflowId },
     select: { ...LIST_FIELDS, draftJson: true, draftRevision: true, members: { where: { userId: actor.id }, select: { userId: true, role: true } } },
   });
-  const versions = await client.workflowVersion.findMany({ where: { workflowId, OR: [{ status: "PENDING" }, { id: row.publishedVersionId ?? "" }] }, select: { id: true, version: true, status: true, approvalInstanceId: true } });
+  const versions = await client.workflowVersion.findMany({ where: { workflowId, OR: [{ status: "PENDING" }, { id: row.publishedVersionId ?? "" }] }, select: { id: true, version: true, status: true, approvalInstanceId: true, definitionJson: true } });
   const pending = versions.find((v) => v.status === "PENDING");
+  const published = versions.find((v) => v.id === row.publishedVersionId);
   const parsed = parseDefinitionJson(row.draftJson);
   // view 只对成员放行，role 一定存在
   return {
@@ -168,9 +171,17 @@ export async function getWorkflow(client: DbClient, userId: string, workflowId: 
     draftRevision: row.draftRevision,
     canEdit: canOnWorkflow(actor, row, "edit") && !row.archivedAt,
     canPublish: canOnWorkflow(actor, row, "publish") && !row.archivedAt,
-    publishedVersion: versions.find((v) => v.id === row.publishedVersionId)?.version ?? null,
+    publishedVersion: published?.version ?? null,
+    runFields: published && row.enabled && !row.archivedAt && canOnWorkflow(actor, row, "run") ? startFieldsOf(published.definitionJson) : null,
     pendingVersion: pending ? { version: pending.version, approvalId: pending.approvalInstanceId } : null,
   };
+}
+
+type StartField = Extract<WorkflowNode, { type: "start" }>["config"]["fields"][number];
+
+function startFieldsOf(definitionJson: string): StartField[] | null {
+  const parsed = parseDefinitionJson(definitionJson);
+  return (parsed.ok && parsed.definition.nodes.find((n) => n.type === "start")?.config.fields) || null;
 }
 
 const INITIAL_DRAFT: WorkflowDefinition = {

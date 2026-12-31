@@ -112,7 +112,7 @@ export function RunNodeView({ runId, node, definition, className }: { runId: str
       ) : (
         <div className="mt-2 grid gap-x-5 gap-y-3 md:grid-cols-3">
           <Column title="输入">{node.startedAt ? <Json value={data.input} /> : <None />}</Column>
-          <Column title="输出">{node.status === "SUCCEEDED" ? <Json value={data.output} /> : <None />}</Column>
+          <Column title="输出">{node.status === "SUCCEEDED" || node.status === "REJECTED" ? <Json value={data.output} /> : <None />}</Column>
           <Column title="变量快照">
             {data.variables.length ? (
               <dl className="space-y-2">

@@ -11,7 +11,8 @@ import { MAX_AI_CALLS, MAX_NODE_EXECUTIONS } from "@/lib/workflow/core/limits";
 import { evaluateExpression, parseExpression } from "@/lib/workflow/core/expression";
 import { RUN_ERROR_LABELS, parseNodeError } from "@/lib/workflow/run-errors";
 import { NodeError, createWorkflowRun, type NodeAdapter, type NodeAdapters, type NodeExecution, type NodeResult } from "@/lib/workflow/server/engine";
-import { LEASE_MS, cancelWorkflowRun, claimWorkflowRuns, runWorkflowTick, startWorkflowRunner, wakeWaitingNodes, type RunnerOptions } from "@/lib/workflow/server/runner";
+import { LEASE_MS, cancelWorkflowRun, claimWorkflowRuns, runWorkflowTick, startWorkflowRunner, type RunnerOptions } from "@/lib/workflow/server/runner";
+import { wakeWaitingNodes } from "@/lib/workflow/server/wait";
 import { waitUntil } from "../wait";
 import { ai, cond, def, each, end, set, start, until, type RawNode } from "./core/helpers";
 

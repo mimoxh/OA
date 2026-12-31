@@ -24,7 +24,7 @@ import { checkRunIdentity } from "./identity";
 import { definitionHash } from "./publish-approval";
 import { queueRunUpdated } from "./run-events";
 
-const ENDED = ["SUCCEEDED", "FAILED", "CANCELLED"];
+const ENDED = ["SUCCEEDED", "REJECTED", "FAILED", "CANCELLED"];
 /** 停在半路的运行才有断点 */
 const INTERRUPTED = ["FAILED", "CANCELLED"];
 const EXPIRED = "这次运行的输入输出已超过保留期，不能重跑";

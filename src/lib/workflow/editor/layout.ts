@@ -1,7 +1,7 @@
 /** 自动布局：同一层从左到右按执行先后分列，循环体先排好再当作一个整体。也给出列表视图的阅读顺序 */
 import type { WorkflowDefinition, WorkflowNode } from "../core/types";
 import { GRID, LOOP_ORIGIN, contentSize, nodeSize, type Point } from "./geometry";
-import { outletsOf } from "./operations";
+import { outletsOf } from "./node-catalog";
 
 const COLUMN_GAP = 72;
 const ROW_GAP = 32;
@@ -23,7 +23,7 @@ function columnsOf(nodes: readonly WorkflowNode[], def: WorkflowDefinition): { c
     const source = byId.get(e.source);
     if (!source || !byId.has(e.target) || e.source === e.target) continue;
     const outlets = outletsOf(source);
-    outgoing.get(e.source)!.push({ source: e.source, target: e.target, rank: outlets ? Math.max(0, outlets.indexOf(e.sourceHandle ?? "")) : 0 });
+    outgoing.get(e.source)!.push({ source: e.source, target: e.target, rank: Math.max(0, outlets.findIndex((o) => o.id === (e.sourceHandle ?? null))) });
   }
   // 深度优先得到逆拓扑序，所以兄弟节点要倒着走；指向仍在栈上的节点的是回边
   for (const list of outgoing.values()) list.sort((a, b) => a.rank - b.rank).reverse();

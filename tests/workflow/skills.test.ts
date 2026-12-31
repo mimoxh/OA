@@ -217,7 +217,7 @@ describe("OA 动作类 Skill 由网关判级", () => {
     assert.deepEqual([done.status, done.output?.status, await db.task.count(), (await drafts()).length], ["SUCCEEDED", "executed", 1, 1], done.node?.error ?? "");
   });
 
-  it("L3 只生成强确认卡；取消后节点失败，不执行", async () => {
+  it("L3 只生成强确认卡；取消后「未通过」，不执行", async () => {
     const { workflowId, versionId, sideEffects } = await published(oa("oa_publish_announcement", { title: "inputs.title", content: "inputs.title" }));
     assert.deepEqual(sideEffects[0].risks, ["L3"]);
     assert.match(sideEffects[0].handling, /待拍板/);
@@ -226,8 +226,7 @@ describe("OA 动作类 Skill 由网关判级", () => {
     assert.deepEqual([r.status, draft?.riskLevel, draft?.executionMode, await db.announcement.count()], ["WAITING", "L3", "strong", 0], r.node?.error ?? "");
     await cancelDraft(db, draft.id, "editor");
     const done = await later(r.id);
-    assert.deepEqual([done.status, await db.announcement.count()], ["FAILED", 0]);
-    assert.match(done.error!.message, /取消/);
+    assert.deepEqual([done.status, await db.announcement.count()], ["REJECTED", 0]);
   });
 });
 

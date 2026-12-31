@@ -7,9 +7,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { Prisma } from "@/generated/prisma/client";
 import { getDisabledApps } from "@/lib/apps-store";
 import type { DbClient } from "@/lib/db";
+import { WORKFLOW_EVENT_LABELS, type WorkflowEventType } from "../definitions-shared";
 
-export const WORKFLOW_EVENT_TYPES = ["task.created", "task.status_changed", "task.assignee_changed"] as const;
-export type WorkflowEventType = (typeof WORKFLOW_EVENT_TYPES)[number];
+export const WORKFLOW_EVENT_TYPES = Object.keys(WORKFLOW_EVENT_LABELS) as WorkflowEventType[];
+export type { WorkflowEventType };
 
 /** 流程触发流程最多几层：人为操作触发的运行是 0 层，它造成的事件触发的运行是 1 层，依此类推 */
 export const MAX_CHAIN_DEPTH = 3;

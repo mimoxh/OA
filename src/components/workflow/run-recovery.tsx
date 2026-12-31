@@ -117,7 +117,7 @@ export function UnknownNodes({ run, onResolved }: { run: RunDetail; onResolved: 
 
 const DECISION_TEXT: Record<UnknownDecision, { title: string; description: string; agree: string; submit: string }> = {
   effective: { title: "标记为已生效", description: "不再执行这个节点，直接继续后面的节点。", agree: "我已核对，操作确实已经生效", submit: "标记并继续" },
-  retry: { title: "确认未生效并重试", description: "重新执行这个节点，再继续后面的节点。如果操作其实已经生效，重试会造成重复。", agree: "我已核对，操作确实没有生效", submit: "重试并继续" },
+  retry: { title: "确认未生效并重试", description: "重新执行这个节点，再继续后面的节点。重跑会使用新的幂等键，请确认目标系统确实未生效，否则会造成重复。", agree: "我已核对，操作确实没有生效", submit: "重试并继续" },
 };
 
 function DecisionDialog({ run, node, decision, onClose, onResolved }: { run: RunDetail; node: UnknownNode; decision: UnknownDecision; onClose: () => void; onResolved: () => Promise<void> }) {

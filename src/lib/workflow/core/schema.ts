@@ -121,7 +121,7 @@ const edgeSchema = z.strictObject({
   id: z.string().min(1).max(200),
   source: nodeId,
   target: nodeId,
-  /** 条件节点的分支 id 或 else；其他节点不填 */
+  /** 条件节点的分支 id 或 else；审批、OA 写动作与 Skill「未通过」时走的连线为 rejected（exits.ts）；其余不填 */
   sourceHandle: z.string().max(200).nullish(),
 });
 

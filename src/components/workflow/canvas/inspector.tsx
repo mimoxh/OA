@@ -1,6 +1,7 @@
 "use client";
 
 import { Copy, Trash2, X } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button, IconButton } from "@/components/ui/button";
 import { Checkbox, Label, Select } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -9,6 +10,9 @@ import { MAX_WHILE_ITERATIONS } from "@/lib/workflow/core/limits";
 import type { WorkflowEdge, WorkflowNode, WorkflowNodeType } from "@/lib/workflow/core/types";
 import { nodeKind, nodeTitle } from "@/lib/workflow/editor/node-catalog";
 import { connect, connectProblem, nextSteps, placeProblem, removeElements, setParent, updateNode } from "@/lib/workflow/editor/operations";
+import type { ApprovalFlowOption } from "@/lib/workflow/definitions-shared";
+import { RISK_COLOR, actionHandling } from "@/lib/workflow/publish-shared";
+import { SKILL_KIND_LABELS } from "@/lib/workflow/connect/skills-shared";
 import { NodeIcon } from "../node-icon";
 import { useDefinition, useEditor, useSelection } from "./context";
 import { ExpressionField, FieldErrors, FieldNode, ListField, SelectField, TextField, TypeSelect, freshName, useFieldErrors } from "./fields";
@@ -148,6 +152,7 @@ function NodeInspector({ node }: { node: WorkflowNode }) {
         <NodeProblems />
         <TextField field="name" label="名称" value={node.name} maxLength={200} placeholder={kind.label} onChange={(name) => update({ ...node, name }, "name")} />
         <Config node={node} update={update} />
+        <BranchFailure node={node} update={update} />
       </div>
       <Wiring node={node} />
     </FieldNode.Provider>
@@ -176,8 +181,14 @@ function Config({ node, update }: { node: WorkflowNode; update: Update }) {
       return <LoopConfig node={node} update={update} />;
     case "action":
       return <ActionConfig node={node} update={update} />;
-    default:
-      return <p className="text-[13px] text-ink-3">这类节点暂未开放，配置会原样保留。</p>;
+    case "http":
+      return <HttpConfig node={node} update={update} />;
+    case "mcp":
+      return <McpConfig node={node} update={update} />;
+    case "skill":
+      return <SkillConfig node={node} update={update} />;
+    case "approval":
+      return <ApprovalConfig node={node} update={update} />;
   }
 }
 
@@ -225,7 +236,7 @@ function AiConfig({ node, update }: { node: NodeOf<"ai">; update: Update }) {
   const { config } = node;
   const { output } = config;
   const set = (patch: Partial<typeof config>, field: string) => update({ ...node, config: { ...config, ...patch } }, field);
-  const { agents } = useEditor();
+  const { agents } = useEditor().options;
   const agent = agents.find((a) => a.id === config.agentId);
   const models = agent?.models ?? [];
   const pickAgent = (agentId: string) => {
@@ -260,7 +271,7 @@ function AiConfig({ node, update }: { node: NodeOf<"ai">; update: Update }) {
           </option>
         ))}
       </SelectField>
-      <ExpressionField field="config.system" label="角色设定" template rows={3} placeholder="可不填" value={config.system ?? ""} onChange={(system) => set({ system: system || undefined }, "system")} />
+      <ExpressionField field="config.system" label="角色设定" template rows={3} placeholder="可不填" hint="不能引用 MCP 返回的内容，经其他节点转手的也不行：外部内容可能夹带指令。" value={config.system ?? ""} onChange={(system) => set({ system: system || undefined }, "system")} />
       <ExpressionField field="config.prompt" label="提示词" required template rows={7} placeholder="写清楚要做什么，用 {{ 变量 }} 引用上游的结果" value={config.prompt} onChange={(prompt) => set({ prompt }, "prompt")} />
       <SelectField
         field="config.output.mode"
@@ -391,59 +402,40 @@ function LoopConfig({ node, update }: { node: NodeOf<"loop">; update: Update }) 
   );
 }
 
-function ActionConfig({ node, update }: { node: NodeOf<"action">; update: Update }) {
-  const { actions } = useEditor();
-  const { actionKey, args } = node.config;
-  const chosen = actions.find((a) => a.key === actionKey);
-  const set = (config: Partial<typeof node.config>, field: string) => update({ ...node, config: { ...node.config, ...config } }, field);
-  /** 必填参数先占位，没填时能定位到输入框；换动作时保留同名参数 */
-  const pick = (key: string) => {
-    const params = actions.find((a) => a.key === key)?.params ?? [];
-    set({ actionKey: key, args: params.flatMap((p) => args.find((a) => a.key === p.key) ?? (p.required ? [{ key: p.key, value: "" }] : [])) }, "actionKey");
-  };
+type Arg = { key: string; value: string };
+type Param = { key: string; label?: string; required: boolean; hint?: string; placeholder?: string };
+
+/** 必填参数先占位，没填时能定位到输入框；换了对象时保留同名参数 */
+const argsFor = (params: readonly Param[], args: readonly Arg[]): Arg[] => params.flatMap((p) => args.find((a) => a.key === p.key) ?? (p.required ? [{ key: p.key, value: "" }] : []));
+
+/** 按声明逐个填写参数；声明里没有的列在最后，只能移除。params 为 null 表示还没选，或选的已不可用 */
+function ArgFields({ args, params, onChange }: { args: readonly Arg[]; params: readonly Param[] | null; onChange: (args: Arg[], field: string) => void }) {
+  const errors = useFieldErrors("config.args");
   /** 选填参数清空就是不传 */
-  const setArg = (key: string, value: string, required: boolean) => {
-    const at = args.findIndex((a) => a.key === key);
-    const next = at < 0 ? [...args, { key, value }] : args.map((a, i) => (i === at ? { ...a, value } : a));
-    set({ args: value || required ? next : args.filter((a) => a.key !== key) }, `args.${key}`);
+  const setArg = ({ key, required }: Param, value: string) => {
+    const next = args.some((a) => a.key === key) ? args.map((a) => (a.key === key ? { ...a, value } : a)) : [...args, { key, value }];
+    onChange(value || required ? next : args.filter((a) => a.key !== key), `args.${key}`);
   };
-  const unknown = args.filter((a) => !chosen?.params.some((p) => p.key === a.key));
+  const unknown = args.filter((a) => !params?.some((p) => p.key === a.key));
   return (
     <>
-      <SelectField field="config.actionKey" label="动作" required value={actionKey} hint={chosen?.description} onChange={pick}>
-        <option value="">选择动作</option>
-        {actionKey && !chosen && <option value={actionKey}>{actionKey}（不可用）</option>}
-        {actions.map((a) => (
-          <option key={a.key} value={a.key}>
-            {a.label}
-          </option>
-        ))}
-      </SelectField>
-      {chosen?.params.map((p) => {
+      {params?.map((p) => {
         const i = args.findIndex((a) => a.key === p.key);
         return (
-          <ExpressionField
-            key={p.key}
-            field={i < 0 ? `config.args.${p.key}` : `config.args.${i}.value`}
-            label={p.key}
-            required={p.required}
-            hint={[typeName(typeOfDecl(p.type)), p.description].filter(Boolean).join(" · ")}
-            placeholder={p.type.type === "string" ? '如 "本周"' : "表达式"}
-            value={args[i]?.value ?? ""}
-            onChange={(value) => setArg(p.key, value, p.required)}
-          />
+          <ExpressionField key={p.key} field={i < 0 ? `config.args.${p.key}` : `config.args.${i}.value`} label={p.label ?? p.key} required={p.required} hint={p.hint} placeholder={p.placeholder ?? "表达式"} value={args[i]?.value ?? ""} onChange={(value) => setArg(p, value)} />
         );
       })}
-      {chosen && !chosen.params.length && <p className="text-[13px] text-ink-3">这个动作不需要参数。</p>}
+      <FieldErrors errors={errors} />
+      {params && !params.length && <p className="text-[13px] text-ink-3">不需要参数。</p>}
       {unknown.length > 0 && (
         <div className="space-y-1.5" data-unknown-args>
-          <Label>{chosen ? "动作没有的参数" : "参数"}</Label>
+          <Label>{params ? "没有声明的参数" : "参数"}</Label>
           {unknown.map((a) => (
             <div key={a.key} className="flex items-center gap-1 text-[13px] text-ink-2">
               <span className="min-w-0 flex-1 break-all font-mono text-[12.5px]">
                 {a.key} = {a.value}
               </span>
-              <IconButton title={`移除 ${a.key}`} aria-label={`移除参数 ${a.key}`} onClick={() => set({ args: args.filter((x) => x !== a) }, "args")}>
+              <IconButton title={`移除 ${a.key}`} aria-label={`移除参数 ${a.key}`} onClick={() => onChange(args.filter((x) => x !== a), "args")}>
                 <X className="size-3.5" />
               </IconButton>
             </div>
@@ -451,6 +443,221 @@ function ActionConfig({ node, update }: { node: NodeOf<"action">; update: Update
         </div>
       )}
     </>
+  );
+}
+
+const TEXT_EXAMPLE = '如 "本周"';
+
+function ActionConfig({ node, update }: { node: NodeOf<"action">; update: Update }) {
+  const { actions } = useEditor().options;
+  const { actionKey, args } = node.config;
+  const chosen = actions.find((a) => a.key === actionKey);
+  const set = (config: Partial<typeof node.config>, field: string) => update({ ...node, config: { ...node.config, ...config } }, field);
+  const paramsOf = (key: string): Param[] | null =>
+    actions.find((a) => a.key === key)?.params.map((p) => ({ key: p.key, required: p.required, hint: [typeName(typeOfDecl(p.type)), p.description].filter(Boolean).join(" · "), placeholder: p.type.type === "string" ? TEXT_EXAMPLE : undefined })) ?? null;
+  return (
+    <>
+      <SelectField field="config.actionKey" label="动作" required value={actionKey} hint={chosen?.description} onChange={(key) => set({ actionKey: key, args: argsFor(paramsOf(key) ?? [], args) }, "actionKey")}>
+        <option value="">选择动作</option>
+        {actionKey && !chosen && <option value={actionKey}>{actionKey}（不可用）</option>}
+        {(["read", "write"] as const).map((effect) => (
+          <optgroup key={effect} label={effect === "read" ? "只读" : "写入"}>
+            {actions
+              .filter((a) => a.effect === effect)
+              .map((a) => (
+                <option key={a.key} value={a.key}>
+                  {a.label}
+                  {a.risks.length > 0 && `（${a.risks.join(" / ")}）`}
+                </option>
+              ))}
+          </optgroup>
+        ))}
+      </SelectField>
+      {chosen && chosen.risks.length > 0 && (
+        <div data-action-risks={chosen.risks.join()}>
+          <Label>风险等级</Label>
+          <p className="flex items-center gap-3">
+            {chosen.risks.map((r) => (
+              <Badge key={r} color={RISK_COLOR[r]}>
+                <span className="font-mono">{r}</span>
+              </Badge>
+            ))}
+          </p>
+          <p className="mt-1 text-xs text-ink-3">定时与事件触发时：{actionHandling(chosen.key)}。取消或 7 天内没有处理，走「未通过」。</p>
+        </div>
+      )}
+      <ArgFields args={args} params={paramsOf(actionKey)} onChange={(next, field) => set({ args: next }, field)} />
+    </>
+  );
+}
+
+function HttpConfig({ node, update }: { node: NodeOf<"http">; update: Update }) {
+  const { connections } = useEditor().options;
+  const { config } = node;
+  const { connectionId = "", method, headers } = config;
+  const connection = connections.find((c) => c.id === connectionId);
+  const set = (patch: Partial<typeof config>, field: string) => update({ ...node, config: { ...config, ...patch } }, field);
+  const pick = (id: string) => {
+    const allowed = connections.find((c) => c.id === id)?.methods ?? [];
+    set({ connectionId: id || undefined, ...(allowed.length && !allowed.includes(method) ? methodPatch(allowed[0]) : {}) }, "connectionId");
+  };
+  /** GET 不能带请求体 */
+  const methodPatch = (next: typeof method) => ({ method: next, ...(next === "GET" ? { body: "" } : {}) });
+  const methods = connection?.methods ?? [];
+  return (
+    <>
+      <SelectField
+        field="config.connectionId"
+        label="HTTP 连接"
+        required
+        value={connectionId}
+        hint={connection ? <span className="break-all font-mono">{connection.baseUrl}</span> : connections.length ? "地址与凭据来自管理员登记的连接。" : "还没有可用的连接，请管理员在「系统设置 → 工作流」登记并启用。"}
+        onChange={pick}
+      >
+        <option value="">选择连接</option>
+        {connectionId && !connection && <option value={connectionId}>原来的连接（已停用或删除）</option>}
+        {connections.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.name}
+          </option>
+        ))}
+      </SelectField>
+      <SelectField field="config.method" label="方法" value={method} hint={method === "GET" ? undefined : "有副作用：发布审批时逐项列出，通过后自动调用。"} onChange={(next) => set(methodPatch(next as typeof method), "method")}>
+        {!methods.includes(method) && <option value={method}>{method}</option>}
+        {methods.map((m) => (
+          <option key={m} value={m}>
+            {m}
+          </option>
+        ))}
+      </SelectField>
+      <ExpressionField field="config.url" label="路径" required template placeholder="/tickets/{{ nodes.start.id }}" hint="以 / 开头，相对连接的地址。" value={config.url} onChange={(url) => set({ url }, "url")} />
+      <ListField label="请求头" field="config.headers" items={headers} onChange={(next) => set({ headers: next }, "headers")} create={() => ({ key: "", value: "" })} addLabel="添加请求头" itemLabel={(h, i) => `请求头 ${h.key || i + 1}`}>
+        {(h, setHeader, i) => (
+          <>
+            <TextField field={`config.headers.${i}.key`} label="名称" hideLabel mono placeholder="X-Source" value={h.key} onChange={(key) => setHeader({ ...h, key })} />
+            <ExpressionField field={`config.headers.${i}.value`} label="值" template placeholder="值" value={h.value} onChange={(value) => setHeader({ ...h, value })} />
+          </>
+        )}
+      </ListField>
+      <p className="text-xs text-ink-3">不要在请求头里填写凭据，凭据配置在 HTTP 连接里。</p>
+      {method !== "GET" && (
+        <ExpressionField field="config.body" label="请求体" template rows={5} placeholder={'{"title": {{ json(nodes.start.title) }}}'} hint="JSON 里插入文字用 json()，会自动加引号并转义。" value={config.body} onChange={(body) => set({ body }, "body")} />
+      )}
+    </>
+  );
+}
+
+function McpConfig({ node, update }: { node: NodeOf<"mcp">; update: Update }) {
+  const { tools } = useEditor().options;
+  const { serverId, toolName, args } = node.config;
+  const servers = [...new Map(tools.map((t) => [t.serverId, t.serverName]))];
+  const own = tools.filter((t) => t.serverId === serverId);
+  const tool = own.find((t) => t.name === toolName);
+  const set = (config: Partial<typeof node.config>, field: string) => update({ ...node, config: { ...node.config, ...config } }, field);
+  const paramsOf = (name: string): Param[] | null => own.find((t) => t.name === name)?.params.map((p) => ({ key: p.name, required: p.required })) ?? null;
+  return (
+    <>
+      <SelectField field="config.serverId" label="MCP Server" required value={serverId} hint={servers.length ? undefined : "还没有可用的工具，请管理员在「系统设置 → 工作流」登记 Server 并启用工具。"} onChange={(id) => set({ serverId: id, toolName: "", args: [] }, "serverId")}>
+        <option value="">选择 Server</option>
+        {serverId && !servers.some(([id]) => id === serverId) && <option value={serverId}>原来的 Server（已停用或删除）</option>}
+        {servers.map(([id, name]) => (
+          <option key={id} value={id}>
+            {name}
+          </option>
+        ))}
+      </SelectField>
+      <SelectField
+        field="config.toolName"
+        label="工具"
+        required
+        value={toolName}
+        hint={tool ? (tool.effect === "READ" ? "只读。" : "会修改数据：发布审批时逐项列出，通过后自动调用。") : "只列出管理员已启用的工具。"}
+        onChange={(name) => set({ toolName: name, args: argsFor(paramsOf(name) ?? [], args) }, "toolName")}
+      >
+        <option value="">选择工具</option>
+        {toolName && !tool && <option value={toolName}>{toolName}（已停用或删除）</option>}
+        {own.map((t) => (
+          <option key={t.name} value={t.name}>
+            {t.name}
+          </option>
+        ))}
+      </SelectField>
+      <ArgFields args={args} params={paramsOf(toolName)} onChange={(next, field) => set({ args: next }, field)} />
+    </>
+  );
+}
+
+function SkillConfig({ node, update }: { node: NodeOf<"skill">; update: Update }) {
+  const { skills } = useEditor().options;
+  const { skillId, args } = node.config;
+  const skill = skills.find((s) => s.id === skillId);
+  const set = (config: Partial<typeof node.config>, field: string) => update({ ...node, config: { ...node.config, ...config } }, field);
+  const paramsOf = (id: string): Param[] | null => skills.find((s) => s.id === id)?.params.map((p) => ({ key: p.key, label: p.label?.trim() || p.key, required: p.required, hint: typeName(typeOfDecl(p.type)), placeholder: p.type.type === "string" ? TEXT_EXAMPLE : undefined })) ?? null;
+  return (
+    <>
+      <SelectField
+        field="config.skillId"
+        label="Skill"
+        required
+        value={skillId}
+        hint={skill ? [SKILL_KIND_LABELS[skill.kind], skill.description].filter(Boolean).join(" · ") : skills.length ? "发布时固定为当时的最新修订。" : "还没有可用的 Skill，请管理员在「系统设置 → 工作流」添加。"}
+        onChange={(id) => set({ skillId: id, args: argsFor(paramsOf(id) ?? [], args) }, "skillId")}
+      >
+        <option value="">选择 Skill</option>
+        {skillId && !skill && <option value={skillId}>原来的 Skill（已停用或删除）</option>}
+        {skills.map((s) => (
+          <option key={s.id} value={s.id}>
+            {s.name}
+          </option>
+        ))}
+      </SelectField>
+      <ArgFields args={args} params={paramsOf(skillId)} onChange={(next, field) => set({ args: next }, field)} />
+    </>
+  );
+}
+
+const FORM_FIELD_HINT: Record<string, string> = { number: "数字", date: '日期，如 "2026-05-01"', user: "成员的 id" };
+
+function ApprovalConfig({ node, update }: { node: NodeOf<"approval">; update: Update }) {
+  const { approvalFlows } = useEditor().options;
+  const { flowKey, title, args } = node.config;
+  const flow = approvalFlows.find((f) => f.key === flowKey);
+  const set = (config: Partial<typeof node.config>, field: string) => update({ ...node, config: { ...node.config, ...config } }, field);
+  const paramOf = (f: ApprovalFlowOption["fields"][number]): Param => ({ key: f.name, label: f.label, required: f.required, hint: f.type === "select" ? `选项：${(f.options ?? []).join("、")}` : FORM_FIELD_HINT[f.type], placeholder: f.type === "number" ? "如 nodes.start.amount" : TEXT_EXAMPLE });
+  const paramsOf = (key: string): Param[] | null => approvalFlows.find((f) => f.key === key)?.fields.map(paramOf) ?? null;
+  return (
+    <>
+      <SelectField field="config.flowKey" label="审批流程" required value={flowKey} hint="以运行身份为申请人发起。不触发业务记账：通过后只继续流程，不会记账或改动业务单据。" onChange={(key) => set({ flowKey: key, args: argsFor(paramsOf(key) ?? [], args) }, "flowKey")}>
+        <option value="">选择审批流程</option>
+        {flowKey && !flow && <option value={flowKey}>{flowKey}（不可用）</option>}
+        {approvalFlows.map((f) => (
+          <option key={f.key} value={f.key}>
+            {f.name}
+          </option>
+        ))}
+      </SelectField>
+      <ExpressionField field="config.title" label="审批标题" required template placeholder="如 确认 {{ nodes.start.topic }}" value={title} onChange={(next) => set({ title: next }, "title")} />
+      <ArgFields args={args} params={paramsOf(flowKey)} onChange={(next, field) => set({ args: next }, field)} />
+    </>
+  );
+}
+
+/** 有多条连入的汇聚节点才需要选；已经设过的即使断开了连线也要能看到 */
+function BranchFailure({ node, update }: { node: WorkflowNode; update: Update }) {
+  const definition = useDefinition();
+  if (definition.edges.filter((e) => e.target === node.id).length < 2 && !node.onBranchFailure) return null;
+  const { onBranchFailure = "stop", ...rest } = node;
+  return (
+    <SelectField
+      field="onBranchFailure"
+      label="连入的分支失败时"
+      value={onBranchFailure}
+      hint={onBranchFailure === "continue" ? "等其他分支走完，用成功的分支继续；全部失败才终止。引用可能失败的节点要用 default() 给出备用值。" : "任何一个分支失败，整个运行就失败。"}
+      onChange={(next) => update(next === "continue" ? { ...rest, onBranchFailure: next } : rest, "onBranchFailure")}
+    >
+      <option value="stop">终止运行</option>
+      <option value="continue">用其他分支继续</option>
+    </SelectField>
   );
 }
 
@@ -484,7 +691,7 @@ function Wiring({ node }: { node: WorkflowNode }) {
         </div>
       )}
       {node.type !== "end" &&
-        nextSteps(definition, node).map(({ outlet, label, edges }) => {
+        nextSteps(definition, node).map(({ id: outlet, label, edges }) => {
           const title = label ? `「${label}」的下一步` : "下一步";
           const targets = canEdit ? definition.nodes.filter((n) => !connectProblem(definition, { source: node.id, sourceHandle: outlet, target: n.id })) : [];
           return (

@@ -302,20 +302,18 @@ describe("OA 只读动作", () => {
     assert.deepEqual(catalog.get("calendar_check_availability")?.inputs[0], { key: "users", type: { type: "array", items: { type: "string" } }, required: true });
   });
 
-  it("写动作：送审校验、运行校验、节点自检都拒绝，且什么也没写", async () => {
+  it("写动作：阶段 A 的校验拒绝；目录误标为只读也按写入处理；试运行只模拟，什么也没写", async () => {
     const writes = AI_ACTION_DEFS.filter((d) => d.access === "write").map((d) => d.name);
     for (const name of writes) {
-      const issues = validateDefinition(line(action("w", name)), { mode: "publish", actions: workflowActionCatalog() }).issues;
+      const issues = validateDefinition(line(action("w", name)), { mode: "publish", stage: "A", actions: workflowActionCatalog() }).issues;
       assert.ok(issues.some((i) => i.code === (name === AI_PLAN_ACTION ? "unknown_action" : "write_not_allowed")), name);
     }
     const create = action("w", "pms_create_task", [{ key: "title", value: '"不该出现"' }]);
-    for (const mode of ["LIVE", "TRIAL"] as const) {
-      const r = await run(line(create), { mode });
-      assert.deepEqual([r.row.error, r.error("w")?.message], ["invalid_definition", "当前版本只能使用只读动作"]);
-    }
-    // 即使动作目录把写动作误标为只读，节点自己也不放行
     const forged: ActionCatalog = new Map([["pms_create_task", { effect: "read", inputs: [{ key: "title", type: { type: "string" }, required: true }] }]]);
-    assert.equal((await run(line(create), { opts: { actions: forged } })).row.error, "invalid_definition");
+    for (const opts of [{}, { actions: forged }]) {
+      const r = await run(line(create), { mode: "TRIAL", opts });
+      assert.equal(r.row.status, "SUCCEEDED", r.error("w")?.message);
+    }
     assert.equal(NODE_ADAPTERS.action!.effect(create as never), "write");
     assert.equal(await db.task.count(), 0);
     assert.equal(await db.aiActionDraft.count(), 0);

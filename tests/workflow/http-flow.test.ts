@@ -12,7 +12,6 @@ import type { WorkflowConnectionInput } from "@/lib/workflow/connect/connections
 import { validateDefinition } from "@/lib/workflow/core/validate";
 import { parseNodeError } from "@/lib/workflow/run-errors";
 import { createWorkflowRun } from "@/lib/workflow/server/engine";
-import { NODE_ADAPTERS } from "@/lib/workflow/server/nodes";
 import { LEASE_MS, runWorkflowTick } from "@/lib/workflow/server/runner";
 import { getWorkflowRunNode } from "@/lib/workflow/server/runs";
 import { waitUntil } from "../wait";
@@ -319,12 +318,6 @@ describe("HTTP 节点：凭据与试运行", () => {
     assert.deepEqual([denied.status, seen.length], ["FAILED", 0]);
     assert.equal((await run(line(call("h")), { mode: "TRIAL", triggerKind: "MANUAL" })).output("h").simulated, undefined);
     assert.equal(seen.length, 1);
-  });
-
-  it("其他阶段 B 节点还没有适配器，照旧不能运行", async () => {
-    assert.ok(NODE_ADAPTERS.http && NODE_ADAPTERS.mcp && NODE_ADAPTERS.skill);
-    assert.equal(NODE_ADAPTERS.approval, undefined);
-    assert.equal((await run(line(raw("k", "approval", { flowKey: "f", title: "t", args: [] })))).code, "node_not_available");
   });
 });
 

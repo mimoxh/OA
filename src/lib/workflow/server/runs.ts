@@ -7,6 +7,7 @@ import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import { audit } from "@/lib/services/notify";
+import { REJECTED_KEY, canReject } from "../core/exits";
 import { parseDefinitionJson } from "../core/schema";
 import type { WorkflowDefinition } from "../core/types";
 import { validateDefinition } from "../core/validate";
@@ -16,6 +17,7 @@ import { WorkflowAccessError, assertWorkflowAccess, assertWorkflowRunRead, canCa
 import { WorkflowDefinitionError } from "./definitions";
 import { STEP_TRIGGER, createWorkflowRun, isCarried, type LoopInput, type RootClient } from "./engine";
 import { AI_META_KEY, readRunInput, workflowActionCatalog, type AiNodeMeta } from "./nodes";
+import { definitionHash } from "./publish-approval";
 import { recoveryOf } from "./rerun";
 import { queueRunUpdated } from "./run-events";
 
@@ -53,6 +55,27 @@ export async function startTrialRun(root: RootClient, userId: string, workflowId
       input: value,
     });
     await audit(tx, { entityType: "workflow", entityId: workflowId, action: "trial_run", detail: `「${workflow.name}」：试运行 ${run.id}`, userId: actor.id });
+    await queueRunUpdated(tx, run.id);
+    return run;
+  });
+}
+
+/** 以本人身份手动运行已发布的版本。流程须已启用；写操作照常生效 */
+export async function startPublishedRun(root: RootClient, userId: string, workflowId: string, input: unknown): Promise<{ id: string }> {
+  return root.$transaction(async (tx) => {
+    const { actor } = await assertWorkflowAccess(tx, userId, workflowId, "run");
+    const workflow = await tx.workflow.findUniqueOrThrow({ where: { id: workflowId }, select: { name: true, enabled: true, archivedAt: true, publishedVersionId: true } });
+    if (workflow.archivedAt) throw new WorkflowDefinitionError("archived", "流程已归档，恢复后才能运行");
+    if (!workflow.publishedVersionId) throw new WorkflowDefinitionError("not_published", "流程还没有发布，不能运行");
+    if (!workflow.enabled) throw new WorkflowDefinitionError("invalid_input", "流程已停用，启用后才能运行");
+    const version = await tx.workflowVersion.findFirst({ where: { id: workflow.publishedVersionId, workflowId, status: "APPROVED" } });
+    const parsed = version && parseDefinitionJson(version.definitionJson);
+    if (!version || !parsed?.ok || definitionHash(JSON.parse(version.definitionJson)) !== version.contentHash) throw new WorkflowDefinitionError("invalid_definition", "版本不可用，或内容与审批时不一致，不能运行");
+    const start = parsed.definition.nodes.find((n) => n.type === "start")!;
+    const { value, problems } = readRunInput(start.config.fields, input);
+    if (problems.length) throw new WorkflowDefinitionError("invalid_input", `运行输入不正确：${problems.join("；")}`);
+    const run = await createWorkflowRun(tx, { workflowId, versionId: version.id, definitionJson: version.definitionJson, mode: "LIVE", triggerKind: "MANUAL", runAsUserId: actor.id, startedById: actor.id, input: value });
+    await audit(tx, { entityType: "workflow", entityId: workflowId, action: "manual_run", detail: `「${workflow.name}」v${version.version}：运行 ${run.id}`, userId: actor.id });
     await queueRunUpdated(tx, run.id);
     return run;
   });
@@ -158,7 +181,11 @@ async function contentOf(client: DbClient, run: Pick<RunRow, "id" | "retryOfId" 
     },
   });
   const parsed = parseDefinitionJson(definitionJson);
-  return { definition: parsed.ok ? parsed.definition : null, nodes: nodeRuns.sort(byStart).map(({ finishedAt, ...n }) => ({ ...n, error: parseNodeError(n.error), carried: isCarried(run, { finishedAt }) })) };
+  // 执行器把未通过也记为 SUCCEEDED（有结果），显示时区分开；输出过期清空后分不出来
+  const rejectable = parsed.ok ? parsed.definition.nodes.filter((n) => canReject(n.type)).map((n) => n.id) : [];
+  const marked = rejectable.length ? await client.workflowNodeRun.findMany({ where: { runId: run.id, nodeId: { in: rejectable }, status: "SUCCEEDED", outputJson: { contains: `"${REJECTED_KEY}":true` } }, select: { id: true } }) : [];
+  const rejected = new Set(marked.map((r) => r.id));
+  return { definition: parsed.ok ? parsed.definition : null, nodes: nodeRuns.sort(byStart).map(({ finishedAt, ...n }) => ({ ...n, status: rejected.has(n.id) ? "REJECTED" : n.status, error: parseNodeError(n.error), carried: isCarried(run, { finishedAt }) })) };
 }
 
 /** 一次节点执行的输入、输出与当时可用的变量 */
@@ -178,11 +205,13 @@ export async function getWorkflowRunNode(client: DbClient, userId: string, runId
   };
 }
 
+/** 去掉节点输出里供系统使用的标记 */
 function splitMeta(outputJson: string | null): { output: unknown; ai: AiNodeMeta | null } {
   const output: unknown = outputJson ? JSON.parse(outputJson) : null;
-  if (typeof output !== "object" || output === null || !Object.hasOwn(output, AI_META_KEY)) return { output, ai: null };
-  const { [AI_META_KEY]: ai, ...rest } = output as Record<string, unknown>;
-  return { output: rest, ai: ai as AiNodeMeta };
+  if (typeof output !== "object" || output === null || !(Object.hasOwn(output, AI_META_KEY) || Object.hasOwn(output, REJECTED_KEY))) return { output, ai: null };
+  const { [AI_META_KEY]: ai = null, ...rest } = output as Record<string, unknown>;
+  delete rest[REJECTED_KEY];
+  return { output: rest, ai: ai as AiNodeMeta | null };
 }
 
 /** 节点在那一轮能引用到的值：所在各层循环的本轮变量，以及本层与外层执行过的上游节点 */

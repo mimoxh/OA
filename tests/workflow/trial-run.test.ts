@@ -10,6 +10,7 @@ import { isWorkflowRunEvent } from "@/lib/realtime/events";
 import { WorkflowAccessError } from "@/lib/workflow/server/access";
 import { WorkflowDefinitionError, saveWorkflowDraft } from "@/lib/workflow/server/definitions";
 import { createWorkflowRun } from "@/lib/workflow/server/engine";
+import { AI_PLAN_ACTION } from "@/lib/ai/actions/catalog";
 import { AI_META_KEY, listWorkflowAgents, workflowActionOptions } from "@/lib/workflow/server/nodes";
 import { queueRunUpdated, runUpdatePublisher } from "@/lib/workflow/server/run-events";
 import { cancelWorkflowRun, runWorkflowTick, type RunnerOptions } from "@/lib/workflow/server/runner";
@@ -337,11 +338,12 @@ describe("编辑器的可选项", () => {
     assert.deepEqual(await listWorkflowAgents(db, "editor"), []);
   });
 
-  it("动作只列只读的，带参数说明", () => {
+  it("动作标出读写与等级，带参数说明；不含复合计划", () => {
     const options = workflowActionOptions();
     const names = options.map((o) => o.key);
     assert.ok(names.length > 5);
-    assert.equal(names.some((n) => /create|update|delete|plan/.test(n)), false);
+    assert.ok(options.every((o) => (o.effect === "read") === !o.risks.length));
+    assert.ok(names.includes("pms_create_task") && !names.includes(AI_PLAN_ACTION));
     assert.ok(options.some((o) => o.params.some((p) => p.description)));
   });
 });

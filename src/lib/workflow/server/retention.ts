@@ -28,7 +28,7 @@ export type RetentionOptions = { /** 只统计不清理，默认 true */ dryRun?
 /** 清空过期的节点输入输出。没结束的运行还要用上游输出，不清理 */
 export async function purgeExpiredPayloads(client: RootClient, now: Date, { dryRun = true, payloadDays = NODE_PAYLOAD_RETENTION_DAYS, metadataDays = RUN_METADATA_RETENTION_DAYS }: RetentionOptions = {}): Promise<RetentionResult> {
   const before = (days: number) => new Date(now.getTime() - days * DAY);
-  const ended = { status: { in: ["SUCCEEDED", "FAILED", "CANCELLED"] } } satisfies Prisma.WorkflowRunWhereInput;
+  const ended = { status: { in: ["SUCCEEDED", "REJECTED", "FAILED", "CANCELLED"] } } satisfies Prisma.WorkflowRunWhereInput;
   const due: Prisma.WorkflowNodeRunWhereInput = {
     AND: [
       { OR: [{ inputJson: { not: null } }, { outputJson: { not: null } }] },

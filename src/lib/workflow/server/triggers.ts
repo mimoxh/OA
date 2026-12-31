@@ -9,13 +9,15 @@ import "server-only";
 import type { Prisma, WorkflowEvent } from "@/generated/prisma/client";
 import { formatZoned } from "@/lib/ai/agent-proactive-shared";
 import { getDisabledApps } from "@/lib/apps-store";
-import type { Tx } from "@/lib/db";
+import type { DbClient, Tx } from "@/lib/db";
 import { loadHiddenOrcaVirtualUsers } from "@/lib/orca/bot-identity";
 import { loadHiddenOrcaUserProjections } from "@/lib/orca/introducer";
 import type { Permission } from "@/lib/permissions";
 import { canViewTask } from "@/lib/pms/task-access";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { audit } from "@/lib/services/notify";
+import { TRIGGER_KIND_LABELS, type WorkflowTriggerItem } from "../definitions-shared";
+import { assertWorkflowAccess } from "./access";
 import { WorkflowDefinitionError, openForChange } from "./definitions";
 import { NodeError, createWorkflowRun, type RootClient } from "./engine";
 import { MAX_CHAIN_DEPTH, TRIGGERABLE_WORKFLOW, listeningTo } from "./events";
@@ -32,8 +34,6 @@ const MAX_EVENT_ATTEMPTS = 5;
 /** 处理完（或放弃）的事件保留多久 */
 const EVENT_RETENTION_MS = 7 * 86_400_000;
 const BATCH = 50;
-
-const KIND_LABELS: Record<string, string> = { SCHEDULE: "定时触发", EVENT: "事件触发" };
 
 // ───────────── 建立运行 ─────────────
 
@@ -203,16 +203,57 @@ function firstRun(kind: string, configJson: string, now: Date): Date | null {
   return at;
 }
 
+function toConfigJson({ kind, config }: TriggerInput): string {
+  const parsed = parseTriggerConfig(kind, config);
+  if (!parsed.ok) throw invalid(parsed.message);
+  return JSON.stringify(parsed.config);
+}
+
+async function findTrigger(tx: DbClient, workflowId: string, triggerId: string) {
+  const trigger = await tx.workflowTrigger.findFirst({ where: { id: triggerId, workflowId } });
+  if (!trigger) throw invalid("触发器不存在");
+  return trigger;
+}
+
+/** 流程的触发器，先建的在前。能看流程内容的人都能看 */
+export async function listWorkflowTriggers(client: DbClient, userId: string, workflowId: string): Promise<WorkflowTriggerItem[]> {
+  await assertWorkflowAccess(client, userId, workflowId, "view");
+  const rows = await client.workflowTrigger.findMany({ where: { workflowId }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
+  return rows.map(({ id, kind, configJson, enabled, nextRunAt, lastStatus, lastError }) => {
+    const parsed = parseTriggerConfig(kind, JSON.parse(configJson));
+    return { id, kind, config: parsed.ok ? parsed.config : null, enabled, nextRunAt: enabled ? nextRunAt : null, lastStatus, lastError } as WorkflowTriggerItem;
+  });
+}
+
 /** 添加触发器，须能发布该流程。流程启用且有已发布版本时才会触发 */
 export async function createWorkflowTrigger(root: RootClient, userId: string, workflowId: string, input: TriggerInput, now = new Date()): Promise<{ id: string }> {
   return root.$transaction(async (tx) => {
     const { actor, workflow } = await openForChange(tx, userId, workflowId, "publish");
-    const parsed = parseTriggerConfig(input.kind, input.config);
-    if (!parsed.ok) throw invalid(parsed.message);
-    const configJson = JSON.stringify(parsed.config);
+    const configJson = toConfigJson(input);
     const created = await tx.workflowTrigger.create({ data: { workflowId, kind: input.kind, configJson, nextRunAt: firstRun(input.kind, configJson, now), createdById: actor.id }, select: { id: true } });
-    await audit(tx, { entityType: "workflow", entityId: workflowId, action: "trigger_created", detail: `「${workflow.name}」：${KIND_LABELS[input.kind]}`, userId: actor.id });
+    await audit(tx, { entityType: "workflow", entityId: workflowId, action: "trigger_created", detail: `「${workflow.name}」：${TRIGGER_KIND_LABELS[input.kind]}`, userId: actor.id });
     return created;
+  });
+}
+
+/** 修改触发方式与配置，启停状态不变 */
+export async function updateWorkflowTrigger(root: RootClient, userId: string, workflowId: string, triggerId: string, input: TriggerInput, now = new Date()): Promise<void> {
+  await root.$transaction(async (tx) => {
+    const { actor, workflow } = await openForChange(tx, userId, workflowId, "publish");
+    const { enabled } = await findTrigger(tx, workflowId, triggerId);
+    const configJson = toConfigJson(input);
+    await tx.workflowTrigger.update({ where: { id: triggerId }, data: { kind: input.kind, configJson, nextRunAt: enabled ? firstRun(input.kind, configJson, now) : null, lockedUntil: null, lastStatus: null, lastError: null } });
+    await audit(tx, { entityType: "workflow", entityId: workflowId, action: "trigger_updated", detail: `「${workflow.name}」：${TRIGGER_KIND_LABELS[input.kind]}`, userId: actor.id });
+  });
+}
+
+/** 删除触发器；已经排队或在执行的运行不受影响 */
+export async function deleteWorkflowTrigger(root: RootClient, userId: string, workflowId: string, triggerId: string): Promise<void> {
+  await root.$transaction(async (tx) => {
+    const { actor, workflow } = await openForChange(tx, userId, workflowId, "publish");
+    const { kind } = await findTrigger(tx, workflowId, triggerId);
+    await tx.workflowTrigger.delete({ where: { id: triggerId } });
+    await audit(tx, { entityType: "workflow", entityId: workflowId, action: "trigger_deleted", detail: `「${workflow.name}」：${TRIGGER_KIND_LABELS[kind] ?? kind}`, userId: actor.id });
   });
 }
 
@@ -223,10 +264,9 @@ export async function createWorkflowTrigger(root: RootClient, userId: string, wo
 export async function setWorkflowTriggerEnabled(root: RootClient, userId: string, workflowId: string, triggerId: string, enabled: boolean, now = new Date()): Promise<void> {
   await root.$transaction(async (tx) => {
     const { actor, workflow } = await openForChange(tx, userId, workflowId, "toggle");
-    const trigger = await tx.workflowTrigger.findFirst({ where: { id: triggerId, workflowId } });
-    if (!trigger) throw invalid("触发器不存在");
+    const trigger = await findTrigger(tx, workflowId, triggerId);
     if (trigger.enabled === enabled) return;
     await tx.workflowTrigger.update({ where: { id: triggerId }, data: enabled ? { enabled, nextRunAt: firstRun(trigger.kind, trigger.configJson, now), lockedUntil: null, lastStatus: null, lastError: null } : { enabled } });
-    await audit(tx, { entityType: "workflow", entityId: workflowId, action: enabled ? "enable" : "disable", detail: `「${workflow.name}」：${KIND_LABELS[trigger.kind] ?? trigger.kind}`, userId: actor.id });
+    await audit(tx, { entityType: "workflow", entityId: workflowId, action: enabled ? "enable" : "disable", detail: `「${workflow.name}」：${TRIGGER_KIND_LABELS[trigger.kind] ?? trigger.kind}`, userId: actor.id });
   });
 }

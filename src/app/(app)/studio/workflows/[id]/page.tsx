@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { FileWarning } from "lucide-react";
 import { StatusBadge } from "@/components/ui/badge";
 import { EmptyState, Page, TopBar } from "@/components/ui/page";
+import { PublishedRunButton } from "@/components/workflow/published-run-button";
 import { MobileRunEntry } from "@/components/workflow/run-panel";
 import { WorkflowEditor } from "@/components/workflow/workflow-editor";
 import { WorkflowReadonlyList } from "@/components/workflow/workflow-readonly-list";
@@ -11,7 +12,7 @@ import { db } from "@/lib/db";
 import { WORKFLOW_STATUS } from "@/lib/workflow/definitions-shared";
 import { WorkflowAccessError } from "@/lib/workflow/server/access";
 import { getWorkflow } from "@/lib/workflow/server/definitions";
-import { listWorkflowAgents, workflowActionOptions } from "@/lib/workflow/server/nodes";
+import { loadEditorOptions } from "@/lib/workflow/server/editor-options";
 import { listWorkflowRuns } from "@/lib/workflow/server/runs";
 
 export const metadata: Metadata = { title: "编辑流程" };
@@ -23,9 +24,8 @@ export default async function WorkflowPage({ params }: PageProps<"/studio/workfl
     if (e instanceof WorkflowAccessError) notFound();
     throw e;
   });
-  const { name, status, draft, draftRevision, canEdit, canPublish, publishedVersion, pendingVersion } = workflow;
-  const [agents, runs] = await Promise.all([listWorkflowAgents(db, user.id), listWorkflowRuns(db, user.id, id)]);
-  const actions = workflowActionOptions();
+  const { name, status, draft, draftRevision, canEdit, canPublish, publishedVersion, pendingVersion, runFields } = workflow;
+  const [options, runs] = await Promise.all([loadEditorOptions(db, user.id), listWorkflowRuns(db, user.id, id)]);
 
   return (
     <div className="flex flex-col md:h-full">
@@ -39,10 +39,10 @@ export default async function WorkflowPage({ params }: PageProps<"/studio/workfl
                 草稿 <span className="font-mono">{draftRevision}</span> · 只读
               </span>
             </div>
-            <WorkflowReadonlyList definition={draft} actions={actions} />
-            <MobileRunEntry workflowId={id} runs={runs} />
+            <WorkflowReadonlyList definition={draft} options={options} />
+            <MobileRunEntry workflowId={id} runs={runs} action={runFields && publishedVersion !== null && <PublishedRunButton workflowId={id} version={publishedVersion} fields={runFields} className="h-11" />} />
           </Page>
-          <WorkflowEditor workflow={{ id, name, status, canManageMembers: workflow.can.members && status !== "archived", canPublish, publishedVersion, pendingVersion }} definition={draft} draftRevision={draftRevision} canEdit={canEdit} actions={actions} agents={agents} />
+          <WorkflowEditor workflow={{ id, name, status, canManageMembers: workflow.can.members && status !== "archived", canPublish, canToggle: workflow.can.toggle && status !== "archived", runFields, publishedVersion, pendingVersion }} definition={draft} draftRevision={draftRevision} canEdit={canEdit} options={options} />
         </>
       ) : (
         <Page className="pt-8">

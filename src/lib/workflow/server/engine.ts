@@ -1,5 +1,5 @@
 /**
- * 执行一次运行：QUEUED → RUNNING ⇄ WAITING → SUCCEEDED / FAILED / CANCELLED。抢占与轮询见 runner.ts。
+ * 执行一次运行：QUEUED → RUNNING ⇄ WAITING → SUCCEEDED / REJECTED / FAILED / CANCELLED。抢占与轮询见 runner.ts。
  *
  * - 进度只存在 WorkflowNodeRun 里：每一步都由「流程快照 + 节点记录」推算下一步，换一个执行器接手也能继续。
  * - 每个节点分三段：短事务写「开始」并重验身份 → 事务外执行 → 短事务写结果。两次写入都核对 leaseToken，
@@ -8,6 +8,8 @@
  * - 执行器中途消失时，只读节点重做；有副作用的节点标「结果不明」并停下，不自动重试。
  * - 任一节点失败，不再开始新节点，等正在执行的节点收尾后整个运行失败。
  *   例外是失败的分支汇入了 onBranchFailure 为 continue 的节点：分支余下的节点跳过，其他分支照常走完。
+ * - 审批、写动作与 Skill 可能「未通过」（core/exits.ts）：只走「未通过」出口。没有接这个出口时后续跳过，
+ *   其他分支走完后运行以 REJECTED 结束；循环体内只结束这一轮。
  */
 import "server-only";
 import type { Prisma, WorkflowNodeRun } from "@/generated/prisma/client";
@@ -15,6 +17,7 @@ import type { DbClient, Tx, db } from "@/lib/db";
 import type { Permission } from "@/lib/permissions";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { ExpressionError, evaluateExpression, parseExpression, type ExpressionContext } from "../core/expression";
+import { REJECTED_HANDLE, canReject, isRejected } from "../core/exits";
 import { analyzeGraph } from "../core/graph";
 import { MAX_ACTIVE_MS, MAX_AI_CALLS, MAX_FOREACH_ITEMS, MAX_NODE_ATTEMPTS, MAX_NODE_EXECUTIONS, MAX_NODE_PAYLOAD_BYTES, MAX_PARALLEL_NODES, MAX_WHILE_ITERATIONS, NODE_PAYLOAD_RETENTION_DAYS } from "../core/limits";
 import { parseDefinitionJson, utf8Bytes } from "../core/schema";
@@ -135,7 +138,7 @@ export type EngineOptions = {
   onUpdate?: (runId: string) => void;
 };
 
-export type RunOutcome = { runId: string; status: "SUCCEEDED" | "FAILED" | "CANCELLED" | "WAITING" | "LEASE_LOST" };
+export type RunOutcome = { runId: string; status: "SUCCEEDED" | "REJECTED" | "FAILED" | "CANCELLED" | "WAITING" | "LEASE_LOST" };
 
 type LoopNode = Extract<WorkflowNode, { type: "loop" }>;
 type Row = Pick<WorkflowNodeRun, "id" | "nodeId" | "iterationKey" | "attempt" | "status" | "inputJson" | "waitKind" | "waitRefId" | "resumeAt" | "durationMs" | "error"> & { output?: unknown };
@@ -362,8 +365,7 @@ class RunSession {
       this.stop({ kind: "failed", code });
       return false;
     };
-    // 哪些节点能运行由适配器决定，不看阶段
-    const { issues } = validateDefinition(definition, { mode: "trial", stage: "B", actions: this.opts.actions });
+    const { issues } = validateDefinition(definition, { mode: "trial", actions: this.opts.actions });
     if (issues.length) return reject("invalid_definition", issues[0].nodeId, issues[0].message);
     for (const node of definition.nodes) {
       if (node.type === "loop") continue;
@@ -404,7 +406,7 @@ class RunSession {
       return "CANCELLED";
     }
     const code = this.halt?.kind === "failed" ? this.halt.code : null;
-    const status = code ? "FAILED" : waiting ? "WAITING" : "SUCCEEDED";
+    const status = code ? "FAILED" : waiting ? "WAITING" : this.endedRejected() ? "REJECTED" : "SUCCEEDED";
     const now = this.opts.now();
     const { flush } = await withRealtimeBuffer(() =>
       this.transaction(
@@ -421,6 +423,13 @@ class RunSession {
     this.opts.onUpdate?.(this.run.id);
     await flush().catch((e) => console.error("[workflow] 通知下发失败", this.run.id, e));
     return status;
+  }
+
+  /** 顶层有节点未通过，又没有接「未通过」出口 */
+  private endedRejected(): boolean {
+    const layer = this.layers.get(null) ?? [];
+    const handled = new Set(layer.flatMap(({ incoming }) => incoming.filter((e) => e.sourceHandle === REJECTED_HANDLE).map((e) => e.source)));
+    return layer.some(({ node }) => canReject(node.type) && !handled.has(node.id) && isRejected(this.rows.get(keyOf(node.id, ""))?.output));
   }
 
   /** 所在循环已失败、但其他分支还在继续时，循环体里等待的节点不会再恢复；留着会在到期后反复唤醒运行 */
@@ -508,7 +517,7 @@ class RunSession {
         complete = false;
         continue;
       }
-      const taken = incoming.some((e) => settled.get(e.source) === true && (!e.sourceHandle || (nodes[e.source] as { branch?: unknown }).branch === e.sourceHandle));
+      const taken = incoming.some((e) => settled.get(e.source) === true && this.passes(e, nodes[e.source]));
       const tolerant = node.onBranchFailure === "continue";
       if (failure && tolerant && !taken) throw failure;
       if (incoming.length && (!taken || (failure && !tolerant))) {
@@ -521,6 +530,13 @@ class RunSession {
       plan.ready.push({ node, iterationKey, scope });
     }
     return complete ? scope : null;
+  }
+
+  /** 执行过的节点是否走通这条出边 */
+  private passes({ source, sourceHandle }: WorkflowEdge, output: unknown): boolean {
+    const type = this.nodes.get(source)!.type;
+    if (type === "condition") return (output as { branch?: unknown }).branch === sourceHandle;
+    return (canReject(type) && isRejected(output)) === (sourceHandle === REJECTED_HANDLE);
   }
 
   private walkLoop(node: LoopNode, row: Row, outer: ExpressionContext, plan: Plan): void {

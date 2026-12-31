@@ -5,7 +5,7 @@ export type { TypeDecl, WorkflowDefinition, WorkflowEdge, WorkflowNode, Workflow
 /** draft：保存草稿；trial：试运行前；publish：送审前。后两者检查相同，写动作在试运行中如何处理由执行器决定 */
 export type ValidateMode = "draft" | "trial" | "publish";
 
-/** 当前放行到哪个阶段的节点：A 只含内部计算、AI 与只读动作；B 另含写动作、HTTP、MCP、Skill、审批 */
+/** 放行到哪个阶段的节点：A 只含内部计算、AI 与只读动作；B 另含写动作、HTTP、MCP、Skill、审批 */
 export type WorkflowStage = "A" | "B";
 
 /** 可用的 OA 动作，由服务端按权限整理后传入 */
@@ -18,7 +18,7 @@ export type ActionCatalog = ReadonlyMap<string, ActionSpec>;
 
 export type ValidateOptions = {
   mode: ValidateMode;
-  /** 默认 A */
+  /** 默认 B */
   stage?: WorkflowStage;
   /** 试运行 / 送审时不给目录，任何动作都不放行 */
   actions?: ActionCatalog;
@@ -47,6 +47,8 @@ export type IssueCode =
   | "loop_scope"
   | "nullable"
   | "type_mismatch"
+  // 安全
+  | "untrusted_system"
   // 试运行 / 送审
   | "required"
   | "missing_start"

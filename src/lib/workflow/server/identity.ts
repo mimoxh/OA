@@ -105,7 +105,7 @@ export async function handleAccessFailure(tx: Tx, run: EndedRun, code: RunErrorC
 /** 该版本最近 3 次无人值守运行（含本次）是否都因节点缺权限失败；取消的不计 */
 async function failedInARow(tx: Tx, run: EndedRun): Promise<boolean> {
   const recent = await tx.workflowRun.findMany({
-    where: { workflowId: run.workflowId, versionId: run.versionId, mode: "LIVE", triggerKind: { not: "MANUAL" }, status: { in: ["SUCCEEDED", "FAILED"] } },
+    where: { workflowId: run.workflowId, versionId: run.versionId, mode: "LIVE", triggerKind: { not: "MANUAL" }, status: { in: ["SUCCEEDED", "REJECTED", "FAILED"] } },
     orderBy: [{ finishedAt: "desc" }, { createdAt: "desc" }],
     take: FAILURES_BEFORE_DISABLE,
     select: { error: true },

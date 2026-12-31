@@ -1,33 +1,37 @@
 /** 节点库：分组、名称、说明与新建时的配置 */
-import type { WorkflowNode, WorkflowNodeType, WorkflowStage } from "../core/types";
+import { aiActionMeta } from "@/lib/ai/actions/catalog";
+import { REJECTED_HANDLE } from "../core/exits";
+import { ELSE_HANDLE } from "../core/schema";
+import type { WorkflowNode, WorkflowNodeType } from "../core/types";
+import type { EditorOptions } from "../definitions-shared";
 
-export type NodeKind = { type: WorkflowNodeType; label: string; hint: string; stage: WorkflowStage };
+export type NodeKind = { type: WorkflowNodeType; label: string; hint: string };
 
 export const NODE_GROUPS: readonly { label: string; kinds: readonly NodeKind[] }[] = [
   {
     label: "流程",
     kinds: [
-      { type: "start", label: "开始", hint: "流程的入口，定义需要填写的输入", stage: "A" },
-      { type: "end", label: "结束", hint: "流程的出口，定义输出结果", stage: "A" },
-      { type: "condition", label: "条件分支", hint: "从上到下取第一个成立的分支", stage: "A" },
-      { type: "loop", label: "循环", hint: "逐项处理列表，或满足条件时重复", stage: "A" },
+      { type: "start", label: "开始", hint: "流程的入口，定义需要填写的输入" },
+      { type: "end", label: "结束", hint: "流程的出口，定义输出结果" },
+      { type: "condition", label: "条件分支", hint: "从上到下取第一个成立的分支" },
+      { type: "loop", label: "循环", hint: "逐项处理列表，或满足条件时重复" },
     ],
   },
   {
     label: "处理",
     kinds: [
-      { type: "ai", label: "AI 调用", hint: "用提示词生成文字或结构化字段", stage: "A" },
-      { type: "transform", label: "数据转换", hint: "用表达式计算新的字段", stage: "A" },
-      { type: "action", label: "OA 动作", hint: "查询 OA 里的数据（当前只读）", stage: "A" },
-      { type: "approval", label: "人工审批", hint: "发起审批并等待结果", stage: "B" },
+      { type: "ai", label: "AI 调用", hint: "用提示词生成文字或结构化字段" },
+      { type: "transform", label: "数据转换", hint: "用表达式计算新的字段" },
+      { type: "action", label: "OA 动作", hint: "查询或修改 OA 里的数据" },
+      { type: "approval", label: "人工审批", hint: "发起审批并等待结果，不触发业务记账" },
     ],
   },
   {
     label: "能力",
     kinds: [
-      { type: "skill", label: "Skill", hint: "调用已登记的 Skill", stage: "B" },
-      { type: "mcp", label: "MCP 工具", hint: "调用外部 MCP Server 的工具", stage: "B" },
-      { type: "http", label: "HTTP 请求", hint: "请求外部接口", stage: "B" },
+      { type: "skill", label: "Skill", hint: "调用已登记的 Skill" },
+      { type: "mcp", label: "MCP 工具", hint: "调用外部 MCP Server 的工具" },
+      { type: "http", label: "HTTP 请求", hint: "请求外部接口" },
     ],
   },
 ];
@@ -36,8 +40,8 @@ const KINDS = new Map(NODE_GROUPS.flatMap((g) => g.kinds).map((k) => [k.type, k]
 export const nodeKind = (type: WorkflowNodeType): NodeKind => KINDS.get(type)!;
 export const nodeTitle = (node: WorkflowNode) => node.name.trim() || nodeKind(node.type).label;
 
-/** 当前阶段能新建的节点的初始配置；阶段 B 的节点返回 null */
-export function initialConfig(type: WorkflowNodeType): Pick<WorkflowNode, "type" | "config"> | null {
+/** 新建节点的初始配置 */
+export function initialConfig(type: WorkflowNodeType): Pick<WorkflowNode, "type" | "config"> {
   switch (type) {
     case "start":
       return { type, config: { fields: [] } };
@@ -53,13 +57,42 @@ export function initialConfig(type: WorkflowNodeType): Pick<WorkflowNode, "type"
       return { type, config: { mode: "forEach", items: "", result: "" } };
     case "action":
       return { type, config: { actionKey: "", args: [] } };
-    default:
-      return null;
+    case "http":
+      return { type, config: { method: "GET", url: "", headers: [], body: "" } };
+    case "mcp":
+      return { type, config: { serverId: "", toolName: "", args: [] } };
+    case "skill":
+      return { type, config: { skillId: "", args: [] } };
+    case "approval":
+      return { type, config: { flowKey: "", title: "", args: [] } };
   }
 }
 
+/** label 只有多个出口时才有；id 为 null 的出口，连线不带 sourceHandle */
+export type Outlet = { id: string | null; label: string | null };
+
+/** 节点的全部出口，按显示顺序 */
+export function outletsOf(node: WorkflowNode): Outlet[] {
+  if (node.type === "condition") return [...node.config.branches.map((b) => ({ id: b.id, label: b.label.trim() || b.id })), { id: ELSE_HANDLE, label: "否则" }];
+  const rejectable = node.type === "approval" || node.type === "skill" || (node.type === "action" && aiActionMeta(node.config.actionKey)?.access === "write");
+  return rejectable ? [{ id: null, label: "通过" }, { id: REJECTED_HANDLE, label: "未通过" }] : [{ id: null, label: null }];
+}
+
+/** 配置里存的是 id，显示时换成名称 */
+export type NodeLabels = (type: "action" | "http" | "skill" | "approval", key: string) => string;
+
+export function nodeLabels(o: Pick<EditorOptions, "actions" | "connections" | "skills" | "approvalFlows">): NodeLabels {
+  const names = {
+    action: new Map(o.actions.map((a) => [a.key, a.label])),
+    http: new Map(o.connections.map((c) => [c.id, c.name])),
+    skill: new Map(o.skills.map((s) => [s.id, s.name])),
+    approval: new Map(o.approvalFlows.map((f) => [f.key, f.name])),
+  };
+  return (type, key) => names[type].get(key) ?? key;
+}
+
 /** 节点卡片第二行：最能说明这一步做什么的一句话 */
-export function nodeSummary(node: WorkflowNode, actionLabel: (key: string) => string = (key) => key): string {
+export function nodeSummary(node: WorkflowNode, labels: NodeLabels = (_, key) => key): string {
   switch (node.type) {
     case "start":
       return node.config.fields.length ? `${node.config.fields.length} 个输入` : "没有输入";
@@ -74,8 +107,14 @@ export function nodeSummary(node: WorkflowNode, actionLabel: (key: string) => st
     case "loop":
       return node.config.mode === "forEach" ? `逐项处理 ${node.config.items.trim() || "（未选择列表）"}` : `重复执行，最多 ${node.config.maxIterations} 次`;
     case "action":
-      return node.config.actionKey ? actionLabel(node.config.actionKey) : "还没有选择动作";
-    default:
-      return "暂未开放";
+      return node.config.actionKey ? labels("action", node.config.actionKey) : "还没有选择动作";
+    case "http":
+      return node.config.connectionId ? `${labels("http", node.config.connectionId)} · ${node.config.method} ${node.config.url}` : "还没有选择连接";
+    case "mcp":
+      return node.config.toolName || "还没有选择工具";
+    case "skill":
+      return node.config.skillId ? labels("skill", node.config.skillId) : "还没有选择 Skill";
+    case "approval":
+      return node.config.flowKey ? `${labels("approval", node.config.flowKey)} · ${node.config.title}` : "还没有选择审批流程";
   }
 }

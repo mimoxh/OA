@@ -1,4 +1,5 @@
 /** 版本与送审的类型和文案，页面与服务端共用 */
+import { aiActionMeta } from "@/lib/ai/actions/catalog";
 import type { StatusMeta } from "@/lib/labels";
 
 export const WORKFLOW_VERSION_STATUS: Record<string, StatusMeta> = {
@@ -18,9 +19,26 @@ export type WorkflowDependency =
   | { kind: "http"; id: string; name: string; baseUrl: string }
   /** call：封装的调用有副作用时，送审单上对它的说明。封装的助手、连接、工具另列一项 */
   | { kind: "skill"; id: string; name: string; revision: number; effect: Effect; call?: Pick<SideEffectItem, "target" | "risks" | "handling"> }
+  | { kind: "approval"; key: string; name: string }
   | { kind: "mcp"; serverId: string; serverName: string; toolName: string; schemaHash: string; effect: Effect };
 
 export type RiskLevel = "L1" | "L2" | "L3";
+
+/** OA 动作可能的风险等级，只读为空 */
+export function actionRisks(actionKey: string): RiskLevel[] {
+  const meta = aiActionMeta(actionKey);
+  // 认不出的动作按最高等级列
+  if (!meta) return ["L3"];
+  if (meta.risk === "dynamic") return [...(meta.riskRange ?? (["L2"] as const))];
+  return meta.risk === "L0" ? [] : [meta.risk];
+}
+
+/** 无人值守时怎么处理。与网关的判断一致（ai/actions/unattended.ts 的 autoRunOf）：只有标了 unattendedL1 的动作判为 L1 时自动执行 */
+export function actionHandling(actionKey: string): string {
+  const risks = actionRisks(actionKey);
+  if (!risks.includes("L1") || aiActionMeta(actionKey)?.unattendedL1 !== true) return "进入待拍板，由运行身份本人确认后继续";
+  return risks.length === 1 ? "自动执行，10 分钟内可撤销" : "按目标判级：L1 自动执行，其余进入待拍板";
+}
 
 /** 版本里一个有副作用的节点 */
 export type SideEffectItem = {
@@ -62,9 +80,20 @@ export function readSideEffectItems(formData: Record<string, unknown>): SideEffe
 export const sideEffectLine = (i: SideEffectItem) =>
   `${i.nodeName}：${SIDE_EFFECT_KIND[i.kind]} ${i.target}${i.risks.length ? `（${i.risks.join(" / ")}）` : ""}${i.inLoop ? "，循环内可能执行多次" : ""}。${i.handling}`;
 
-export const dependencyLabel = (d: WorkflowDependency): { name: string; detail: string } =>
-  
-  d.kind === "agent" ? { name: `助手 ${d.name}`, detail: d.model ?? "" } : d.kind === "http" ? { name: `HTTP 连接 ${d.name}`, detail: d.baseUrl } : d.kind === "skill" ? { name: `Skill ${d.name}`, detail: `r${d.revision}` } : { name: `${d.serverName} · ${d.toolName}`, detail: d.schemaHash.slice(0, 8) };
+export const dependencyLabel = (d: WorkflowDependency): { name: string; detail: string } => {
+  switch (d.kind) {
+    case "agent":
+      return { name: `助手 ${d.name}`, detail: d.model ?? "" };
+    case "http":
+      return { name: `HTTP 连接 ${d.name}`, detail: d.baseUrl };
+    case "skill":
+      return { name: `Skill ${d.name}`, detail: `r${d.revision}` };
+    case "approval":
+      return { name: `审批流程 ${d.name}`, detail: "" };
+    case "mcp":
+      return { name: `${d.serverName} · ${d.toolName}`, detail: d.schemaHash.slice(0, 8) };
+  }
+};
 
 type Person = { id: string; name: string; avatarColor: string };
 

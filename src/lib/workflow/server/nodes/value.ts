@@ -1,4 +1,5 @@
 /** 按声明的类型检查节点数据，不做类型转换 */
+import { REJECTED_KEY } from "../../core/exits";
 import { evaluateExpression, parseExpression, type ExpressionContext } from "../../core/expression";
 import { typeName, typeOfDecl } from "../../core/expression/value-type";
 import type { TypeDecl } from "../../core/types";
@@ -7,6 +8,8 @@ import { NodeError, type NodeResult } from "../engine";
 export type FieldDecl = { key: string; type: TypeDecl };
 
 export const done = (output: unknown): NodeResult => ({ status: "done", output });
+/** 未通过：节点有结果，但走「未通过」出口 */
+export const rejected = (output: Record<string, unknown>): NodeResult => done({ ...output, [REJECTED_KEY]: true });
 
 export const evaluate = (source: string, scope: ExpressionContext) => evaluateExpression(parseExpression(source), scope);
 

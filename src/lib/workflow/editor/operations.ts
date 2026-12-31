@@ -3,10 +3,9 @@
  * 有子节点的操作都经 settle() 收尾：子节点不越过循环的标题和左边距，循环随内容撑大。
  */
 import { MAX_LOOP_DEPTH } from "../core/limits";
-import { ELSE_HANDLE } from "../core/schema";
 import type { WorkflowDefinition, WorkflowEdge, WorkflowNode, WorkflowNodeType } from "../core/types";
 import { GRID, LOOP_ORIGIN, absolutePosition, absoluteRect, ancestorsOf, contentSize, indexNodes, nodeSize, overlaps, type NodeIndex, type Point, type Rect, type Size } from "./geometry";
-import { initialConfig, nodeKind } from "./node-catalog";
+import { initialConfig, nodeKind, outletsOf, type Outlet } from "./node-catalog";
 import { renameReferences } from "./references";
 
 type Def = WorkflowDefinition;
@@ -14,8 +13,7 @@ const samePoint = (a: Point, b: Point) => a.x === b.x && a.y === b.y;
 const snap = (v: number) => Math.round(v / GRID) * GRID;
 const NODE_GAP: Size = { width: 72, height: 32 };
 
-/** 条件节点的全部出口，其他节点为 null */
-export const outletsOf = (node: WorkflowNode): string[] | null => (node.type === "condition" ? [...node.config.branches.map((b) => b.id), ELSE_HANDLE] : null);
+const hasOutlet = (node: WorkflowNode, handle: string | null | undefined) => outletsOf(node).some((o) => o.id === (handle ?? null));
 
 const depthOf = (nodes: NodeIndex, id: string) => ancestorsOf(nodes, id).length;
 
@@ -71,7 +69,6 @@ function newEdgeId(taken: ReadonlySet<string>): string {
 
 /** 不能新建时的原因，可以则为 null */
 export function addProblem(def: Def, type: WorkflowNodeType): string | null {
-  if (!initialConfig(type)) return `「${nodeKind(type).label}」暂未开放`;
   return type === "start" && def.nodes.some((n) => n.type === "start") ? "一个流程只能有一个开始节点" : null;
 }
 
@@ -111,7 +108,7 @@ function freeSpot(def: Def, parentId: string | null, at: Point, size: Size): Poi
 export function addNode(def: Def, type: WorkflowNodeType, where: { at: Point; parentId: string | null } | { near: string | null }): { def: Def; id: string } {
   const nodes = indexNodes(def);
   const id = newNodeId(new Set(nodes.keys()), type);
-  const base = { id, name: nodeKind(type).label, position: { x: 0, y: 0 }, ...initialConfig(type)! } as WorkflowNode;
+  const base = { id, name: nodeKind(type).label, position: { x: 0, y: 0 }, ...initialConfig(type) } as WorkflowNode;
   const size = nodeSize(base);
   let parentId: string | null;
   let position: Point;
@@ -141,10 +138,9 @@ export function removeElements(def: Def, nodeIds: Iterable<string>, edgeIds: Ite
   return { ...def, nodes: gone.size ? def.nodes.filter((n) => !gone.has(n.id)) : def.nodes, edges };
 }
 
-/** 替换一个节点；删掉的条件分支连同它的连线一起去掉 */
+/** 替换一个节点；不再有的出口连同它的连线一起去掉 */
 export function updateNode(def: Def, node: WorkflowNode): Def {
-  const outlets = outletsOf(node);
-  const edges = outlets ? def.edges.filter((e) => e.source !== node.id || outlets.includes(e.sourceHandle ?? "")) : def.edges;
+  const edges = def.edges.filter((e) => e.source !== node.id || hasOutlet(node, e.sourceHandle));
   return settle({ ...def, nodes: def.nodes.map((n) => (n.id === node.id ? node : n)), edges: edges.length === def.edges.length ? def.edges : edges });
 }
 
@@ -202,9 +198,8 @@ export function connectProblem(def: Def, { source, target, sourceHandle }: Conne
   if ((from.parentId ?? null) !== (to.parentId ?? null)) return "连线不能跨越循环边界";
   if (from.type === "end") return "不能从结束节点连出";
   if (to.type === "start") return "不能连入开始节点";
-  const outlets = outletsOf(from);
-  if (outlets && !outlets.includes(sourceHandle ?? "")) return "请从某个分支的出口连线";
-  if (def.edges.some((e) => e.source === source && e.target === target && (e.sourceHandle ?? null) === (outlets ? sourceHandle : null))) return "已经连过了";
+  if (!hasOutlet(from, sourceHandle)) return "请从某个分支的出口连线";
+  if (def.edges.some((e) => e.source === source && e.target === target && (e.sourceHandle ?? null) === (sourceHandle ?? null))) return "已经连过了";
   const reached = new Set([target]);
   for (const id of reached) for (const e of def.edges) if (e.source === id) reached.add(e.target);
   return reached.has(source) ? "这样会形成环，需要重复执行请用循环节点" : null;
@@ -213,12 +208,11 @@ export function connectProblem(def: Def, { source, target, sourceHandle }: Conne
 /** 连线；不允许的连线原样返回 */
 export function connect(def: Def, connection: Connection): Def {
   if (connectProblem(def, connection)) return def;
-  const from = def.nodes.find((n) => n.id === connection.source)!;
   const edge: WorkflowEdge = {
     id: newEdgeId(new Set(def.edges.map((e) => e.id))),
     source: connection.source,
     target: connection.target,
-    ...(outletsOf(from) ? { sourceHandle: connection.sourceHandle } : {}),
+    ...(connection.sourceHandle ? { sourceHandle: connection.sourceHandle } : {}),
   };
   return { ...def, edges: [...def.edges, edge] };
 }
@@ -327,10 +321,8 @@ export function distributeNodes(def: Def, ids: Iterable<string>, axis: "horizont
 
 // ───────────── 展示 ─────────────
 
-/** 节点的每个出口连到了哪些节点；label 只有条件节点有 */
-export function nextSteps(def: Def, node: WorkflowNode): { outlet: string | null; label: string | null; edges: WorkflowEdge[] }[] {
+/** 节点的每个出口连到了哪些节点 */
+export function nextSteps(def: Def, node: WorkflowNode): (Outlet & { edges: WorkflowEdge[] })[] {
   const from = def.edges.filter((e) => e.source === node.id);
-  if (node.type !== "condition") return [{ outlet: null, label: null, edges: from }];
-  const named = [...node.config.branches.map((b) => ({ outlet: b.id, label: b.label.trim() || b.id })), { outlet: ELSE_HANDLE, label: "否则" }];
-  return named.map((o) => ({ ...o, edges: from.filter((e) => e.sourceHandle === o.outlet) }));
+  return outletsOf(node).map((o) => ({ ...o, edges: from.filter((e) => (e.sourceHandle ?? null) === o.id) }));
 }

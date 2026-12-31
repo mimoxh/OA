@@ -7,7 +7,7 @@ import { IconButton } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { WorkflowDefinition } from "@/lib/workflow/core/types";
 import { readingOrder } from "@/lib/workflow/editor/layout";
-import { nodeKind, nodeSummary, nodeTitle } from "@/lib/workflow/editor/node-catalog";
+import { nodeKind, nodeSummary, nodeTitle, type NodeLabels } from "@/lib/workflow/editor/node-catalog";
 import { nextSteps } from "@/lib/workflow/editor/operations";
 import { NodeIcon } from "./node-icon";
 
@@ -32,7 +32,7 @@ function moveFocus(e: KeyboardEvent<HTMLOListElement>) {
 }
 
 /** 与画布等价的节点列表：按执行先后排列，循环体缩进。手机上只读，编辑器里可以选中、复制、删除 */
-export function NodeList({ definition, actionLabel, editing }: { definition: WorkflowDefinition; actionLabel: (key: string) => string; editing?: Editing }) {
+export function NodeList({ definition, labels, editing }: { definition: WorkflowDefinition; labels?: NodeLabels; editing?: Editing }) {
   const names = new Map(definition.nodes.map((n) => [n.id, nodeTitle(n)]));
   return (
     <ol className="divide-y divide-line" aria-label="节点列表" data-workflow-node-list onKeyDown={editing && moveFocus}>
@@ -58,9 +58,9 @@ export function NodeList({ definition, actionLabel, editing }: { definition: Wor
                   </span>
                 )}
               </span>
-              <span className="mt-0.5 line-clamp-2 break-words text-[13px] text-ink-2">{nodeSummary(node, actionLabel)}</span>
+              <span className="mt-0.5 line-clamp-2 break-words text-[13px] text-ink-2">{nodeSummary(node, labels)}</span>
               {steps.map((s) => (
-                <span key={s.outlet ?? ""} className="mt-0.5 block break-words text-[12.5px] text-ink-3">
+                <span key={s.id ?? ""} className="mt-0.5 block break-words text-[12.5px] text-ink-3">
                   {s.label ? `${s.label} → ` : "下一步 → "}
                   {s.edges.map((e) => names.get(e.target) ?? e.target).join("、")}
                 </span>

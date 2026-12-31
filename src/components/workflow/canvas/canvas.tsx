@@ -48,7 +48,7 @@ function flowNode(node: WorkflowNode, p: { selected: boolean; errors: number; st
 }
 
 export function WorkflowCanvas() {
-  const { store, canEdit, errors, statuses, actionLabel, commands } = useEditor();
+  const { store, canEdit, errors, statuses, labels, commands } = useEditor();
   const definition = useDefinition();
   const selection = useSelection();
   const flow = useReactFlow();
@@ -67,12 +67,12 @@ export function WorkflowCanvas() {
           selected: selection.nodes.has(n.id),
           errors: errors.get(n.id) ?? 0,
           status: statuses?.[n.id] ?? null,
-          summary: nodeSummary(n, actionLabel),
+          summary: nodeSummary(n, labels),
           canEdit,
           nested: depth.get(n.id)! > 0,
         }),
       );
-  }, [definition, selection, errors, statuses, actionLabel, canEdit]);
+  }, [definition, selection, errors, statuses, labels, canEdit]);
 
   const edges = useMemo(() => {
     const names = new Map(definition.nodes.map((n) => [n.id, nodeTitle(n)]));

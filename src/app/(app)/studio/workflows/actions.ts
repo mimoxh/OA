@@ -20,7 +20,9 @@ import { listWorkflowVersions, previewWorkflowPublish, rollbackWorkflowVersion, 
 import { rerunWorkflow, resolveUnknownNode } from "@/lib/workflow/server/rerun";
 import { listRunAudits } from "@/lib/workflow/server/run-audits";
 import { cancelWorkflowRun } from "@/lib/workflow/server/runner";
-import { getWorkflowRun, getWorkflowRunNode, listWorkflowRuns, startTrialRun, stepWorkflowRun } from "@/lib/workflow/server/runs";
+import { getWorkflowRun, getWorkflowRunNode, listWorkflowRuns, startPublishedRun, startTrialRun, stepWorkflowRun } from "@/lib/workflow/server/runs";
+import type { TriggerInput } from "@/lib/workflow/server/trigger-config";
+import { createWorkflowTrigger, deleteWorkflowTrigger, listWorkflowTriggers, setWorkflowTriggerEnabled, updateWorkflowTrigger } from "@/lib/workflow/server/triggers";
 
 /** 登录、插件开关与 workflow:view 由 runAction 检查；具体动作的权限点与流程角色由 definitions.ts 检查 */
 const id = z.string().min(1).max(100);
@@ -119,6 +121,39 @@ export async function listWorkflowVersionsAction(workflowId: string) {
   return runAction("workflow:view", async (user) => listWorkflowVersions(db, user.id, parseInput(id, workflowId)));
 }
 
+// ───────────── 触发：权限与配置由 triggers.ts 检查 ─────────────
+
+export async function listWorkflowTriggersAction(workflowId: string) {
+  return runAction("workflow:view", async (user) => listWorkflowTriggers(db, user.id, parseInput(id, workflowId)));
+}
+
+/** 不带 triggerId 为新建 */
+const triggerSchema = z.object({ workflowId: id, triggerId: id.nullable(), kind: z.enum(["SCHEDULE", "EVENT"]), config: z.record(z.string(), z.unknown()) });
+export async function saveWorkflowTriggerAction(input: z.input<typeof triggerSchema>) {
+  return runAction("workflow:view", async (user) => {
+    const { workflowId, triggerId, ...rest } = parseInput(triggerSchema, input);
+    const trigger = rest as TriggerInput;
+    if (triggerId) await updateWorkflowTrigger(db, user.id, workflowId, triggerId, trigger);
+    else await createWorkflowTrigger(db, user.id, workflowId, trigger);
+  });
+}
+
+const triggerRefSchema = z.object({ workflowId: id, triggerId: id });
+const triggerEnabledSchema = triggerRefSchema.extend({ enabled: z.boolean() });
+export async function setWorkflowTriggerEnabledAction(input: z.input<typeof triggerEnabledSchema>) {
+  return runAction("workflow:view", async (user) => {
+    const v = parseInput(triggerEnabledSchema, input);
+    await setWorkflowTriggerEnabled(db, user.id, v.workflowId, v.triggerId, v.enabled);
+  });
+}
+
+export async function deleteWorkflowTriggerAction(input: z.input<typeof triggerRefSchema>) {
+  return runAction("workflow:view", async (user) => {
+    const v = parseInput(triggerRefSchema, input);
+    await deleteWorkflowTrigger(db, user.id, v.workflowId, v.triggerId);
+  });
+}
+
 // ───────────── 运行：权限由 runs.ts / runner.ts 检查，节点输入输出只给发起人与运行身份本人 ─────────────
 
 const trialSchema = z.object({ workflowId: id, input: z.record(z.string(), z.unknown()), baseRevision: z.int().min(0), step: z.boolean() });
@@ -127,6 +162,15 @@ export async function startTrialRunAction(input: z.input<typeof trialSchema>) {
   return runAction("workflow:view", async (user) => {
     const { workflowId, ...trial } = parseInput(trialSchema, input);
     return startTrialRun(db, user.id, workflowId, trial);
+  });
+}
+
+const publishedRunSchema = z.object({ workflowId: id, input: z.record(z.string(), z.unknown()) });
+/** 以本人身份运行已发布的版本，写操作会真正执行 */
+export async function startPublishedRunAction(input: z.input<typeof publishedRunSchema>) {
+  return runAction("workflow:view", async (user) => {
+    const v = parseInput(publishedRunSchema, input);
+    return startPublishedRun(db, user.id, v.workflowId, v.input);
   });
 }
 

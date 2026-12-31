@@ -14,19 +14,22 @@ import { parseFormData } from "@/lib/oa/form";
 import { parseSteps, startApproval, type ApprovalStep, type FormField } from "@/lib/services/approval";
 import { APPROVAL_FLOW_TEMPLATES, approvalFlowTemplateData } from "@/lib/setup/defaults";
 import { usableMcpTool } from "../connect/mcp-servers";
-import { checkSkillArgs, resolveSkillRevision, toNode } from "../connect/skills";
+import { SKILL_INPUTS, checkSkillArgs, resolveSkillRevision, toCallNode, toNode } from "../connect/skills";
+import type { SkillContent } from "../connect/skills-shared";
 import { parseDefinitionJson } from "../core/schema";
 import type { ValidationIssue, WorkflowDefinition, WorkflowNode, WorkflowStage } from "../core/types";
+import { fieldsInTemplate, untrustedSystemIssues } from "../core/untrusted";
 import { validateDefinition } from "../core/validate";
 import { nodeTitle } from "../editor/node-catalog";
 import {
   PUBLISH_NOTE_MAX,
   SIDE_EFFECT_ITEMS_KEY,
   UNATTENDED_RULES,
+  actionHandling,
+  actionRisks,
   dependencyLabel,
   sideEffectLine,
   type PublishPreview,
-  type RiskLevel,
   type SideEffectItem,
   type WorkflowDependency,
   type WorkflowVersionItem,
@@ -35,6 +38,8 @@ import { assertWorkflowAccess, canOnWorkflow } from "./access";
 import { WorkflowDefinitionError, openForChange } from "./definitions";
 import type { RootClient } from "./engine";
 import { listWorkflowAgents, workflowActionCatalog } from "./nodes";
+import { findApprovalFlow } from "./nodes/approval";
+import { findCardAgent } from "./nodes/oa-write";
 import { auditVersion, definitionHash } from "./publish-approval";
 
 export const PUBLISH_FLOW_KEY = "workflow_publish";
@@ -43,7 +48,7 @@ export const VERSION_BIZ_TYPE = "workflow_version";
 const PERSON = { id: true, name: true, avatarColor: true } as const;
 const HISTORY = 50;
 
-/** stage 是放行到哪个阶段的节点，默认与试运行一致：执行器还不能运行的节点不能发布 */
+/** stage 是放行到哪个阶段的节点，默认全部放行 */
 export type PublishOptions = { stage?: WorkflowStage };
 /** 送审当前草稿（baseRevision 对不上说明草稿已被别人改过），或回滚到某个通过过审批的版本 */
 export type PublishTarget = { baseRevision: number } | { versionId: string };
@@ -58,20 +63,6 @@ const AUTHORIZED = "审批通过即授权，无人值守时自动调用";
 function publicUrl(url: string): string {
   const cut = [...url.matchAll(/\{\{[^]*?\}\}|\?/g)].find((m) => m[0] === "?");
   return cut ? `${url.slice(0, cut.index)}?…` : url;
-}
-
-function risksOf(actionKey: string): RiskLevel[] {
-  const meta = aiActionMeta(actionKey);
-  // 认不出的动作按最高等级列
-  if (!meta) return ["L3"];
-  if (meta.risk === "dynamic") return [...(meta.riskRange ?? (["L2"] as const))];
-  return meta.risk === "L0" ? [] : [meta.risk];
-}
-
-/** 与网关的判断一致（ai/actions/unattended.ts 的 autoRunOf）：只有标了 unattendedL1 的动作判为 L1 时自动执行 */
-function actionHandling(actionKey: string, risks: readonly RiskLevel[]): string {
-  if (!risks.includes("L1") || aiActionMeta(actionKey)?.unattendedL1 !== true) return "进入待拍板，由运行身份本人确认后继续";
-  return risks.length === 1 ? "自动执行，10 分钟内可撤销" : "按目标判级：L1 自动执行，其余进入待拍板";
 }
 
 function effectOf(node: WorkflowNode, deps: readonly WorkflowDependency[]): Pick<SideEffectItem, "kind" | "target" | "risks" | "handling"> | null {
@@ -99,11 +90,14 @@ function effectOf(node: WorkflowNode, deps: readonly WorkflowDependency[]): Pick
       const { actionKey } = node.config;
       const meta = aiActionMeta(actionKey);
       if (meta?.access === "read") return null;
-      const risks = risksOf(actionKey);
-      return { kind: "action", target: meta?.label ?? `${actionKey}（未知动作）`, risks, handling: actionHandling(actionKey, risks) };
+      const risks = actionRisks(actionKey);
+      return { kind: "action", target: meta?.label ?? `${actionKey}（未知动作）`, risks, handling: actionHandling(actionKey) };
     }
-    case "approval":
-      return { kind: "approval", target: `发起审批流程 ${node.config.flowKey}`, risks: [], handling: "自动发起，等待审批结果后继续" };
+    case "approval": {
+      const { flowKey } = node.config;
+      const dep = deps.find((d) => d.kind === "approval" && d.key === flowKey);
+      return { kind: "approval", target: `发起审批流程 ${dep?.kind === "approval" ? dep.name : flowKey}`, risks: [], handling: "自动发起，等待审批结果后继续；不触发业务记账" };
+    }
     default:
       return null;
   }
@@ -122,12 +116,15 @@ export function summarizeVersionSideEffects(definition: WorkflowDefinition, depe
 /**
  * 固定版本引用的能力。助手按提交人（即运行身份）此刻能否使用检查；HTTP 连接须已登记且启用；
  * MCP 工具固定此刻登记的定义；回滚时定义与来源版本不一致就拒绝，来源版本的参数是按旧定义写的。
+ * 审批流程只查此刻能否发起，运行时按当时的流程；OA 写动作须有能发回执与待拍板卡的助手。
  * Skill 固定此刻最新的修订，回滚时沿用来源版本的修订；它封装的助手、连接与工具按同样的规则一并固定。
  */
 async function resolveDependencies(client: DbClient, userId: string, definition: WorkflowDefinition, pinned: readonly WorkflowDependency[]) {
   const issues: ValidationIssue[] = [];
   const found = new Map<string, WorkflowDependency>();
   let agents: ReturnType<typeof listWorkflowAgents> | undefined;
+  let cardAgent: ReturnType<typeof findCardAgent> | undefined;
+  const skills = new Map<string, SkillContent>();
   /** 固定一个节点引用的能力，返回不能使用的原因 */
   const resolve = async (node: WorkflowNode): Promise<{ field: string; problem: string } | null> => {
     switch (node.type) {
@@ -159,11 +156,28 @@ async function resolveDependencies(client: DbClient, userId: string, definition:
         const problem = "problem" in skill ? skill.problem : checkSkillArgs(skill.content.params, args.map((a) => a.key));
         if ("problem" in skill || problem) return { field: "config.skillId", problem: `不能使用：${problem}` };
         const { id, name, revision } = skill;
+        skills.set(node.id, skill.content);
         const inner = toNode(skill.content);
         const blocked = await resolve(inner);
         if (blocked) return { field: "config.skillId", problem: `使用的 Skill「${name}」${blocked.problem}` };
         const effect = effectOf(inner, [...found.values()]);
         found.set(`skill:${id}`, { kind: "skill", id, name, revision, ...(effect ? { effect: "write", call: { target: effect.target, risks: effect.risks, handling: effect.handling } } : { effect: "read" }) });
+        return null;
+      }
+      case "action": {
+        if (workflowActionCatalog().get(node.config.actionKey)?.effect === "read") return null;
+        return (await (cardAgent ??= findCardAgent(client, userId))) ? null : { field: "config.actionKey", problem: "需要一个你能使用的 AI 助手来发送回执与待拍板卡片" };
+      }
+      case "approval": {
+        const { flowKey, args } = node.config;
+        const flow = await findApprovalFlow(client, flowKey);
+        if (!flow) return { field: "config.flowKey", problem: "使用的审批流程不存在、已停用，或由业务单据专用" };
+        const given = new Set(args.map((a) => a.key));
+        const extra = args.find((a) => !flow.fields.some((f) => f.name === a.key));
+        if (extra) return { field: "config.args", problem: `的审批表单没有字段「${extra.key}」` };
+        const missing = flow.fields.find((f) => f.required && !given.has(f.name));
+        if (missing) return { field: "config.args", problem: `的审批表单缺少必填的「${missing.label}」` };
+        found.set(`approval:${flow.key}`, { kind: "approval", key: flow.key, name: flow.name });
         return null;
       }
       default:
@@ -174,7 +188,19 @@ async function resolveDependencies(client: DbClient, userId: string, definition:
     const blocked = await resolve(node);
     if (blocked) issues.push({ code: "node_not_available", nodeId: node.id, field: blocked.field, message: `「${nodeTitle(node)}」${blocked.problem}` });
   }
-  return { dependencies: [...found.values()], issues };
+  return { dependencies: [...found.values()], issues: issues.length ? issues : untrustedSkillIssues(definition, skills) };
+}
+
+/** Skill 里封装的 MCP 与系统提示词，只看流程定义查不出来 */
+function untrustedSkillIssues(definition: WorkflowDefinition, skills: ReadonlyMap<string, SkillContent>): ValidationIssue[] {
+  const sources = new Set<string>();
+  const systemArgs = new Map<string, ReadonlySet<string>>();
+  for (const [nodeId, content] of skills) {
+    const call = toCallNode(content);
+    if (call.type === "mcp") sources.add(nodeId);
+    if (call.type === "ai") systemArgs.set(nodeId, fieldsInTemplate(call.config.system ?? "", SKILL_INPUTS, content.params.map((p) => p.key)));
+  }
+  return untrustedSystemIssues(definition, { actions: workflowActionCatalog(), sources, systemArgs });
 }
 
 const versionMissing = () => new WorkflowDefinitionError("invalid_input", "只能回滚到以前发布过的版本");

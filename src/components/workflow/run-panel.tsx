@@ -7,16 +7,15 @@ import { ChevronRight, ExternalLink, Play, SkipForward, Square, StepForward } fr
 import { toast } from "sonner";
 import { cancelWorkflowRunAction, listWorkflowRunsAction, startTrialRunAction, stepWorkflowRunAction } from "@/app/(app)/studio/workflows/actions";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { Field, Input, Select, Textarea } from "@/components/ui/input";
+import { Dialog } from "@/components/ui/dialog";
 import { useAction } from "@/components/ui/use-action";
 import { formatDateTime } from "@/lib/format";
 import type { StatusMeta } from "@/lib/labels";
-import type { ValidationIssue, WorkflowDefinition, WorkflowNode } from "@/lib/workflow/core/types";
+import type { ValidationIssue, WorkflowDefinition } from "@/lib/workflow/core/types";
 import { WORKFLOW_NODE_STATUS, WORKFLOW_RUN_MODE, WORKFLOW_RUN_TRIGGER, type RunDetail, type RunListItem } from "@/lib/workflow/definitions-shared";
-import { inputControl, parseInputText } from "@/lib/workflow/editor/run-input";
 import { RUN_ERROR_LABELS } from "@/lib/workflow/run-errors";
 import { RunNodeList, RunNodeView, RunStatus } from "./run-detail";
+import { RunInputForm, type StartField } from "./run-input-form";
 import { isRunActive, useWorkflowRun } from "./run-live";
 
 /** 画布上每个节点显示的运行状态，键为节点 id */
@@ -46,8 +45,6 @@ export type RunPanelContext = {
   /** 在节点上显示运行状态，传 null 清除 */
   setNodeStatuses: (statuses: NodeStatuses | null) => void;
 };
-
-type StartField = Extract<WorkflowNode, { type: "start" }>["config"]["fields"][number];
 
 type TrialRun = {
   context: RunPanelContext;
@@ -143,72 +140,13 @@ export function RunProvider({ context, children }: { context: RunPanelContext; c
     <TrialRunContext.Provider value={value}>
       {children}
       <Dialog open={!!form} onOpenChange={(open) => !open && setForm(null)}>
-        {form && <RunInputForm {...form} pending={pending} texts={texts} onTexts={setTexts} onCancel={() => setForm(null)} onSubmit={(input) => void launch(form.step, input)} />}
+        {form && <RunInputForm title={form.step ? "单步执行" : "试运行"} description={TRIAL_NOTE} fields={form.fields} pending={pending} texts={texts} onTexts={setTexts} onCancel={() => setForm(null)} onSubmit={(input) => void launch(form.step, input)} />}
       </Dialog>
     </TrialRunContext.Provider>
   );
 }
 
-function RunInputForm({ step, fields, pending, texts, onTexts, onCancel, onSubmit }: { step: boolean; fields: readonly StartField[]; pending: boolean; texts: Record<string, string>; onTexts: (t: Record<string, string>) => void; onCancel: () => void; onSubmit: (input: Record<string, unknown>) => void }) {
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const submit = () => {
-    const input: Record<string, unknown> = {};
-    const found: Record<string, string> = {};
-    for (const f of fields) {
-      const r = parseInputText(f.type, texts[f.key] ?? "");
-      if ("error" in r) found[f.key] = r.error;
-      else if (r.value !== undefined) input[f.key] = r.value;
-      else if (f.required) found[f.key] = "必填";
-    }
-    setErrors(found);
-    if (!Object.keys(found).length) onSubmit(input);
-  };
-  return (
-    <DialogContent
-      title={step ? "单步执行" : "试运行"}
-      description={TRIAL_NOTE}
-      footer={
-        <>
-          <Button onClick={onCancel}>取消</Button>
-          <Button variant="primary" type="submit" form="workflow-run-input" loading={pending}>
-            开始
-          </Button>
-        </>
-      }
-    >
-      <form
-        id="workflow-run-input"
-        className="space-y-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          submit();
-        }}
-      >
-        {fields.map((f) => {
-          const control = inputControl(f.type);
-          const props = { name: f.key, value: texts[f.key] ?? "", "aria-invalid": !!errors[f.key], onChange: (e: { target: { value: string } }) => onTexts({ ...texts, [f.key]: e.target.value }) };
-          return (
-            <Field key={f.key} label={f.label?.trim() || f.key} required={f.required} hint={errors[f.key] ? <span className="text-tag-red-ink">{errors[f.key]}</span> : control === "lines" ? "每行一项" : control === "json" ? "填写 JSON" : undefined}>
-              {control === "boolean" ? (
-                <Select {...props}>
-                  <option value="">请选择</option>
-                  <option value="true">是</option>
-                  <option value="false">否</option>
-                </Select>
-              ) : control === "text" || control === "number" ? (
-                <Input {...props} inputMode={control === "number" ? "decimal" : undefined} />
-              ) : (
-                <Textarea {...props} rows={4} spellCheck={false} className="font-mono text-[13px]" />
-              )}
-            </Field>
-          );
-        })}
-      </form>
-    </DialogContent>
-  );
-}
-
-const TRIAL_NOTE = "使用当前草稿快照，阶段 A 仅开放 L0 只读动作";
+const TRIAL_NOTE = "使用当前草稿快照，以你的身份运行。有副作用的步骤只模拟，不会真正执行";
 
 /** 顶部工具栏里的按钮 */
 export function RunToolbar() {
@@ -312,10 +250,13 @@ export function RunPanel() {
 }
 
 /** 手机只读页里的入口：最近的运行 */
-export function MobileRunEntry({ workflowId, runs }: { workflowId: string; runs: readonly RunListItem[] }) {
+export function MobileRunEntry({ workflowId, runs, action }: { workflowId: string; runs: readonly RunListItem[]; action?: ReactNode }) {
   return (
     <section aria-label="最近的运行" className="border-t border-line pt-4" data-workflow-run-panel={workflowId}>
-      <h2 className="text-[14px] font-semibold text-ink">最近的运行</h2>
+      <div className="flex min-h-8 items-center justify-between gap-3">
+        <h2 className="text-[14px] font-semibold text-ink">最近的运行</h2>
+        {action}
+      </div>
       {runs.length ? (
         <ul className="mt-1 divide-y divide-line">
           {runs.map((r) => (

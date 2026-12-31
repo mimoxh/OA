@@ -75,7 +75,7 @@ export default async function Page({ searchParams }: PageProps<"/crm/customers">
 - 涉及库存、记账、审批、跨模块单据流转时，**必须**在 `db.$transaction(async (tx) => ...)` 内调用 `src/lib/services/*` 中的函数，不要自行改库存或写凭证：
   - `inventory.ts`：`moveStock` / `reserveStock` / `releaseStock` / `transferStock` / `adjustStock`
   - `ledger.ts`：`postJournal`、`ACCOUNT` 科目常量
-  - `approval.ts`：`startApproval` / `actOnApproval` / `withdrawApproval`；审批结束回调在 `approval-hooks.ts`，在审批事务内执行，只改状态、不发网络请求。流程没有步骤时 `startApproval` 会直接通过，不允许免审的业务要自己检查（见 `src/lib/workflow/server/publish.ts`）
+  - `approval.ts`：`startApproval` / `actOnApproval` / `withdrawApproval`；审批结束回调在 `approval-hooks.ts`，在审批事务内执行，只改状态、不发网络请求。流程没有步骤时 `startApproval` 会直接通过，不允许免审的业务要自己检查（见 `src/lib/workflow/server/publish.ts`）。AI 工作流的人工审批用 `bizType = "workflow_node"`：回调只唤醒等待的节点，不触发流程原本的业务记账
   - `flows.ts`：采购审批通过 → 入库 → 应付；商机 → 销售订单 → 确认预占 → 出库 → 运输 → 签收 → 应收 → 收款
   - `notify.ts`：`notify(tx, {...})` 发站内通知，`audit(tx, {...})` 写操作日志
   - `src/lib/workflow/server/events.ts`：直接写任务状态或负责人的代码，写入后在同一事务、同一语句块里调用 `emitWorkflowEvent(tx, {...})`，AI 工作流的事件触发依赖它；漏掉的由 `tests/workflow/task-write-points.test.ts` 拦住

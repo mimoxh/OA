@@ -1,6 +1,8 @@
 /** 流程列表与成员管理的常量和类型，页面与服务端共用 */
 import type { StatusMeta } from "@/lib/labels";
 import type { TypeDecl, WorkflowDefinition } from "./core/types";
+import type { SkillKind, SkillOptions, SkillParam } from "./connect/skills-shared";
+import type { RiskLevel } from "./publish-shared";
 import type { RunErrorCode } from "./run-errors";
 
 /** draft：从未发布；enabled / disabled：已发布，触发开启 / 关闭 */
@@ -18,6 +20,7 @@ export const WORKFLOW_RUN_STATUS: Record<string, StatusMeta> = {
   RUNNING: { label: "运行中", color: "blue" },
   WAITING: { label: "等待中", color: "yellow" },
   SUCCEEDED: { label: "成功", color: "green" },
+  REJECTED: { label: "未通过", color: "yellow" },
   FAILED: { label: "失败", color: "red" },
   CANCELLED: { label: "已取消", color: "gray" },
 };
@@ -84,7 +87,37 @@ export type AgentOption = {
 };
 
 /** OA 动作节点可选的动作 */
-export type ActionOption = { key: string; label: string; description: string; params: { key: string; type: TypeDecl; required: boolean; description: string | null }[] };
+export type ActionOption = { key: string; label: string; description: string; effect: "read" | "write"; /** 可能的风险等级，只读为空 */ risks: RiskLevel[]; params: { key: string; type: TypeDecl; required: boolean; description: string | null }[] };
+
+/** 人工审批节点可选的流程与它的表单字段 */
+export type ApprovalFlowOption = { key: string; name: string; fields: { name: string; label: string; type: string; required: boolean; options?: string[] }[] };
+
+export type EditorOptions = SkillOptions & {
+  /** 内容取最新修订；发布时固定 */
+  skills: { id: string; name: string; description: string | null; kind: SkillKind; params: SkillParam[] }[];
+  approvalFlows: ApprovalFlowOption[];
+};
+
+// ───────────── 触发 ─────────────
+
+/** 可以监听的事件 */
+export const WORKFLOW_EVENT_LABELS = { "task.created": "任务新建", "task.status_changed": "任务状态变更", "task.assignee_changed": "任务负责人变更" } as const;
+export type WorkflowEventType = keyof typeof WORKFLOW_EVENT_LABELS;
+
+export const TRIGGER_KIND_LABELS: Record<string, string> = { SCHEDULE: "定时触发", EVENT: "事件触发" };
+
+export const TRIGGER_STATUS: Record<string, StatusMeta> = {
+  fired: { label: "已触发", color: "green" },
+  missed: { label: "已错过", color: "yellow" },
+  failed: { label: "触发失败", color: "red" },
+};
+
+/** 配置已按触发方式解析；无法识别时为 null */
+export type WorkflowTriggerItem = { id: string; enabled: boolean; nextRunAt: Date | null; lastStatus: string | null; lastError: string | null } & (
+  | { kind: "SCHEDULE"; config: WorkflowSchedule | null }
+  | { kind: "EVENT"; config: { event: WorkflowEventType } | null }
+);
+export type WorkflowSchedule = { timezone: string } & ({ schedule: "ONCE"; runAt: string } | { schedule: "DAILY"; timeOfDay: string } | { schedule: "WEEKLY"; timeOfDay: string; weekdays: number[] } | { schedule: "INTERVAL"; intervalMinutes: number });
 
 // ───────────── 运行 ─────────────
 

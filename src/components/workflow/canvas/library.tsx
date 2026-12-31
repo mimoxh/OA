@@ -41,7 +41,6 @@ export function NodeLibrary() {
               >
                 <NodeIcon type={kind.type} className={cn("size-4 shrink-0", !problem && "text-ink-2")} />
                 <span className="min-w-0 flex-1 truncate">{kind.label}</span>
-                {kind.stage === "B" && <span className="shrink-0 text-[11px]">未开放</span>}
               </button>
             );
           })}

@@ -236,15 +236,15 @@ describe("试运行与送审", () => {
     assert.deepEqual(both(d), ["w|config.agentId|required", "w|config.prompt|required", `x|${F}|required`, "c|config.branches.0.when|required", "l|config.items|required", "l||empty_loop", "u|config.continueWhen|required", "u||empty_loop", "q|config.actionKey|required", "e|config.outputs.0.value|required"]);
   });
 
-  it("阶段 A 不放行写动作与 B 阶段节点；阶段 B 放行；草稿期都可摆放", () => {
+  it("阶段 A 不放行写动作与 B 阶段节点；默认（阶段 B）放行；草稿期都可摆放", () => {
     const write = def([start(), action("q", "task.create"), end()], ["start>q", "q>end"]);
     assert.deepEqual(brief(write), []);
-    assert.deepEqual(both(write), ["q|config.actionKey|write_not_allowed"]);
-    assert.deepEqual(both(write, { stage: "B" }), []);
+    assert.deepEqual(both(write, { stage: "A" }), ["q|config.actionKey|write_not_allowed"]);
+    assert.deepEqual(both(write), []);
     const http = def([start(), raw("h", "http", { connectionId: "c1", method: "GET", url: "/x/{{ nodes.start.topic }}", headers: [], body: "" }), end()], ["start>h", "h>end"]);
     assert.deepEqual(brief(http), []);
-    assert.deepEqual(both(http), ["h|type|node_not_available"]);
-    assert.deepEqual(both(http, { stage: "B" }), []);
+    assert.deepEqual(both(http, { stage: "A" }), ["h|type|node_not_available"]);
+    assert.deepEqual(both(http), []);
   });
 
   it("动作目录：未知动作、没给目录时一律不放行；缺必填参数、多余参数", () => {

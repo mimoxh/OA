@@ -5,7 +5,7 @@ import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } f
 import { ReactFlowProvider, useReactFlow } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import "./canvas.css";
-import { CloudUpload, History, Send, Users } from "lucide-react";
+import { CloudUpload, History, Send, Users, Zap } from "lucide-react";
 import { toast } from "sonner";
 import { saveWorkflowDraftAction } from "@/app/(app)/studio/workflows/actions";
 import { Badge, StatusBadge } from "@/components/ui/badge";
@@ -20,14 +20,17 @@ import { validateDefinition } from "@/lib/workflow/core/validate";
 import { WORKFLOW_STATUS } from "@/lib/workflow/definitions-shared";
 import { GRID, absoluteRect, indexNodes } from "@/lib/workflow/editor/geometry";
 import { autoLayout } from "@/lib/workflow/editor/layout";
+import { nodeLabels } from "@/lib/workflow/editor/node-catalog";
 import { addNode, addProblem, copyNodes, loopAt, outermost, pasteNodes, removeElements } from "@/lib/workflow/editor/operations";
 import { createEditorStore, isDirty } from "@/lib/workflow/editor/store";
 import { NodeList } from "../node-list";
 import { PublishDialog } from "../publish-dialog";
+import { PublishedRunButton } from "../published-run-button";
 import { RunProvider, RunToolbar, type NodeStatuses, type RunPanelContext } from "../run-panel";
 import { VersionHistoryDrawer } from "../version-history-drawer";
 import type { WorkflowEditorProps } from "../workflow-editor";
 import { WorkflowMembersDrawer } from "../workflow-members-drawer";
+import { WorkflowTriggersDrawer } from "../workflow-triggers-drawer";
 import { BottomPanel, type PanelTab } from "./bottom-panel";
 import { WorkflowCanvas } from "./canvas";
 import { EditorContext, useStoreState, type EditorCommands, type EditorContextValue } from "./context";
@@ -77,7 +80,7 @@ export default function WorkflowEditorCanvas(props: WorkflowEditorProps) {
   );
 }
 
-function Editor({ workflow, definition: initial, draftRevision, canEdit, actions, agents }: WorkflowEditorProps) {
+function Editor({ workflow, definition: initial, draftRevision, canEdit, options }: WorkflowEditorProps) {
   const { id: workflowId, name, canPublish, publishedVersion, pendingVersion } = workflow;
   const [{ store, recovered }] = useState(() => {
     const recovered = canEdit ? readRecovery(workflowId, draftRevision) : null;
@@ -95,14 +98,14 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, actions
   const [conflict, setConflict] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [triggersOpen, setTriggersOpen] = useState(false);
   /** 正在送审的草稿修订号 */
   const [publishing, setPublishing] = useState<number | null>(null);
   const [statuses, setNodeStatuses] = useState<NodeStatuses | null>(null);
   const [canPaste, setCanPaste] = useState(() => !!readStored(CLIPBOARD_KEY));
 
-  const actionNames = useMemo(() => new Map(actions.map((a) => [a.key, a.label])), [actions]);
-  const catalog = useMemo((): ActionCatalog => new Map(actions.map((a) => [a.key, { effect: "read" as const, inputs: a.params }])), [actions]);
-  const actionLabel = useCallback((key: string) => actionNames.get(key) ?? key, [actionNames]);
+  const catalog = useMemo((): ActionCatalog => new Map(options.actions.map((a) => [a.key, { effect: a.effect, inputs: a.params }])), [options]);
+  const labels = useMemo(() => nodeLabels(options), [options]);
 
   // 拖动时每帧都有新定义，校验让位给绘制
   const checked = useDeferredValue(definition);
@@ -286,8 +289,8 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, actions
   }, [store, commands, canEdit, save]);
 
   const context = useMemo(
-    (): EditorContextValue => ({ store, canEdit, actions, catalog, agents, actionLabel, issues, errors, statuses, canPaste, commands }),
-    [store, canEdit, actions, catalog, agents, actionLabel, issues, errors, statuses, canPaste, commands],
+    (): EditorContextValue => ({ store, canEdit, options, catalog, labels, issues, errors, statuses, canPaste, commands }),
+    [store, canEdit, options, catalog, labels, issues, errors, statuses, canPaste, commands],
   );
   const runContext: RunPanelContext = {
     workflowId,
@@ -358,6 +361,14 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, actions
               </Button>
               <VersionHistoryDrawer workflowId={workflowId} name={name} />
             </Dialog>
+            <Dialog open={triggersOpen} onOpenChange={setTriggersOpen}>
+              <Button onClick={() => setTriggersOpen(true)}>
+                <Zap className="size-3.5" />
+                触发
+              </Button>
+              <WorkflowTriggersDrawer workflowId={workflowId} name={name} status={workflow.status} canPublish={canPublish} canToggle={workflow.canToggle} />
+            </Dialog>
+            {workflow.runFields && publishedVersion !== null && <PublishedRunButton workflowId={workflowId} version={publishedVersion} fields={workflow.runFields} />}
             <RunToolbar />
             {canEdit && (
               <Button variant={canPublish ? "default" : "primary"} loading={saving} disabled={!dirty} title="保存草稿（Ctrl+S）" onClick={() => void save()}>
@@ -403,7 +414,7 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, actions
                 <div className="h-full overflow-y-auto px-4 py-2">
                   <NodeList
                     definition={definition}
-                    actionLabel={actionLabel}
+                    labels={labels}
                     editing={{
                       selected: selection.nodes,
                       errors,

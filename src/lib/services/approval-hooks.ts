@@ -2,9 +2,13 @@ import type { Tx } from "@/lib/db";
 import type { ApprovalInstance } from "@/generated/prisma/client";
 import { ACCOUNT, postJournal } from "@/lib/services/ledger";
 import { onPurchaseApproved } from "@/lib/services/flows";
+import { APPROVAL_BIZ_TYPE, APPROVAL_WAIT, wakeWaitingNodes } from "@/lib/workflow/server/wait";
 import { onWorkflowVersionApproved, onWorkflowVersionRejected, onWorkflowVersionWithdrawn } from "@/lib/workflow/server/publish-approval";
 
 type Hook = (tx: Tx, instance: ApprovalInstance, userId: string) => Promise<unknown>;
+
+/** 工作流的人工审批节点：只唤醒，节点恢复时自己读取审批结果 */
+const wakeApprovalNode: Hook = (tx, inst) => wakeWaitingNodes(tx, APPROVAL_WAIT, inst.id);
 
 /**
  * 审批结束后的业务回调。键为 instance.bizType，没有 bizType 时为流程 key。
@@ -41,4 +45,5 @@ export const approvalHooks: Record<string, { onApproved?: Hook; onRejected?: Hoo
     onRejected: onWorkflowVersionRejected,
     onWithdrawn: onWorkflowVersionWithdrawn,
   },
+  [APPROVAL_BIZ_TYPE]: { onApproved: wakeApprovalNode, onRejected: wakeApprovalNode, onWithdrawn: wakeApprovalNode },
 };
