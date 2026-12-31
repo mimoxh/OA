@@ -2,6 +2,7 @@
 import type { StatusMeta } from "@/lib/labels";
 import type { TypeDecl, WorkflowDefinition } from "./core/types";
 import type { SkillKind, SkillOptions, SkillParam } from "./connect/skills-shared";
+import type { ParamField } from "./editor/param-fields";
 import type { RiskLevel } from "./publish-shared";
 import type { RunErrorCode } from "./run-errors";
 
@@ -87,7 +88,7 @@ export type AgentOption = {
 };
 
 /** OA 动作节点可选的动作 */
-export type ActionOption = { key: string; label: string; description: string; effect: "read" | "write"; /** 可能的风险等级，只读为空 */ risks: RiskLevel[]; params: { key: string; type: TypeDecl; required: boolean; description: string | null }[] };
+export type ActionOption = { key: string; label: string; description: string; effect: "read" | "write"; /** 可能的风险等级，只读为空 */ risks: RiskLevel[]; params: { key: string; type: TypeDecl; required: boolean; description: string | null }[]; /** 与 params 一一对应，带上填写用的控件 */ fields: ParamField[] };
 
 /** 人工审批节点可选的流程与它的表单字段 */
 export type ApprovalFlowOption = { key: string; name: string; fields: { name: string; label: string; type: string; required: boolean; options?: string[] }[] };

@@ -36,6 +36,7 @@ import {
 } from "../publish-shared";
 import { assertWorkflowAccess, canOnWorkflow } from "./access";
 import { WorkflowDefinitionError, openForChange } from "./definitions";
+import { unreachableParamIssues } from "./editor-options";
 import type { RootClient } from "./engine";
 import { listWorkflowAgents, workflowActionCatalog } from "./nodes";
 import { findApprovalFlow } from "./nodes/approval";
@@ -116,7 +117,7 @@ export function summarizeVersionSideEffects(definition: WorkflowDefinition, depe
 /**
  * 固定版本引用的能力。助手按提交人（即运行身份）此刻能否使用检查；HTTP 连接须已登记且启用；
  * MCP 工具固定此刻登记的定义；回滚时定义与来源版本不一致就拒绝，来源版本的参数是按旧定义写的。
- * 审批流程只查此刻能否发起，运行时按当时的流程；OA 写动作须有能发回执与待拍板卡的助手。
+ * 参数里选定的人员、项目与文档同样按运行身份检查。审批流程只查此刻能否发起，运行时按当时的流程；OA 写动作须有能发回执与待拍板卡的助手。
  * Skill 固定此刻最新的修订，回滚时沿用来源版本的修订；它封装的助手、连接与工具按同样的规则一并固定。
  */
 async function resolveDependencies(client: DbClient, userId: string, definition: WorkflowDefinition, pinned: readonly WorkflowDependency[]) {
@@ -188,6 +189,7 @@ async function resolveDependencies(client: DbClient, userId: string, definition:
     const blocked = await resolve(node);
     if (blocked) issues.push({ code: "node_not_available", nodeId: node.id, field: blocked.field, message: `「${nodeTitle(node)}」${blocked.problem}` });
   }
+  issues.push(...(await unreachableParamIssues(client, userId, definition)));
   return { dependencies: [...found.values()], issues: issues.length ? issues : untrustedSkillIssues(definition, skills) };
 }
 

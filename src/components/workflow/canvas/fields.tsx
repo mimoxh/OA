@@ -12,6 +12,7 @@ import { availableReferences } from "@/lib/workflow/core/validate";
 import { nodeTitle } from "@/lib/workflow/editor/node-catalog";
 import { referenceText } from "@/lib/workflow/editor/references";
 import { useDefinition, useEditor } from "./context";
+import { FunctionReference } from "./param-form/function-reference";
 
 /** 当前正在配置的节点 id；下面的控件按「节点 + 字段路径」找自己的错误 */
 export const FieldNode = createContext("");
@@ -35,7 +36,7 @@ export function FieldErrors({ id, errors }: { id?: string; errors: readonly stri
 const INVALID = "border-danger focus:border-danger focus:ring-danger/15";
 
 /** 控件共用的属性：定位用的 data-wf-field、错误状态与说明的关联 */
-function useFieldControl(field: string) {
+export function useFieldControl(field: string) {
   const id = useId();
   const errors = useFieldErrors(field);
   const errorId = `${id}-error`;
@@ -50,7 +51,7 @@ function useFieldControl(field: string) {
 
 type Common = { field: string; label: string; hideLabel?: boolean; required?: boolean; hint?: ReactNode; className?: string };
 
-function Frame({ id, label, hideLabel, required, hint, className, action, errorId, errors, children }: Omit<Common, "field"> & { id: string; action?: ReactNode; errorId: string; errors: readonly string[]; children: ReactNode }) {
+export function Frame({ id, label, hideLabel, required, hint, className, action, errorId, errors, children }: Omit<Common, "field"> & { id: string; action?: ReactNode; errorId: string; errors: readonly string[]; children: ReactNode }) {
   return (
     <div className={cn("min-w-0", className)}>
       <div className={cn("flex items-end justify-between gap-2", hideLabel && !action && "sr-only")}>
@@ -86,8 +87,8 @@ export function SelectField({ field, value, onChange, children, ...frame }: Comm
   );
 }
 
-/** 表达式，或夹着 {{ 表达式 }} 的文字；「变量」按钮列出这里能引用的变量，插到光标处 */
-export function ExpressionField({ field, value, onChange, template = false, rows = 1, placeholder, ...frame }: Common & { value: string; onChange: (v: string) => void; template?: boolean; rows?: number; placeholder?: string }) {
+/** 表达式，或夹着 {{ 表达式 }} 的文字；「变量」按钮列出这里能引用的变量，插到光标处。modeSwitch 为参数表单的「固定值 / 变量」切换 */
+export function ExpressionField({ field, value, onChange, template = false, rows = 1, placeholder, modeSwitch, ...frame }: Common & { value: string; onChange: (v: string) => void; template?: boolean; rows?: number; placeholder?: string; modeSwitch?: ReactNode }) {
   const c = useFieldControl(field);
   const ref = useRef<HTMLTextAreaElement>(null);
   const insert = (text: string) => {
@@ -99,8 +100,15 @@ export function ExpressionField({ field, value, onChange, template = false, rows
       el.setSelectionRange(from + text.length, from + text.length);
     });
   };
+  const action = (
+    <div className="flex shrink-0 items-center gap-0.5">
+      {modeSwitch}
+      <VariablePicker field={field} label={frame.label} template={template} compact={!!modeSwitch} onPick={insert} />
+      <FunctionReference label={frame.label} />
+    </div>
+  );
   return (
-    <Frame id={c.id} errorId={c.errorId} errors={c.errors} action={<VariablePicker field={field} label={frame.label} template={template} onPick={insert} />} {...frame}>
+    <Frame id={c.id} errorId={c.errorId} errors={c.errors} action={action} {...frame}>
       <Textarea
         ref={ref}
         {...c.props}
@@ -115,15 +123,16 @@ export function ExpressionField({ field, value, onChange, template = false, rows
   );
 }
 
-function VariablePicker({ field, label, template, onPick }: { field: string; label: string; template: boolean; onPick: (text: string) => void }) {
+/** compact：旁边已有「变量」字样时只显示图标 */
+function VariablePicker({ field, label, template, compact, onPick }: { field: string; label: string; template: boolean; compact: boolean; onPick: (text: string) => void }) {
   const [open, setOpen] = useState(false);
   const picked = useRef(false);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="xs" className="mb-0.5 text-ink-3" aria-label={`为「${label}」插入变量`}>
+        <Button variant="ghost" size="xs" className="text-ink-3" title="插入变量" aria-label={`为「${label}」插入变量`}>
           <Braces className="size-3" />
-          变量
+          {!compact && "变量"}
         </Button>
       </PopoverTrigger>
       <PopoverContent

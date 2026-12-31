@@ -292,8 +292,8 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, options
   }, [store, commands, canEdit, save]);
 
   const context = useMemo(
-    (): EditorContextValue => ({ store, canEdit, options, catalog, labels, issues, errors, statuses, canPaste, commands }),
-    [store, canEdit, options, catalog, labels, issues, errors, statuses, canPaste, commands],
+    (): EditorContextValue => ({ workflowId, store, canEdit, options, catalog, labels, issues, errors, statuses, canPaste, commands }),
+    [workflowId, store, canEdit, options, catalog, labels, issues, errors, statuses, canPaste, commands],
   );
   const runContext: RunPanelContext = {
     workflowId,

@@ -25,6 +25,7 @@ export type EditorCommands = {
 };
 
 export type EditorContextValue = {
+  workflowId: string;
   store: EditorStore;
   canEdit: boolean;
   options: EditorOptions;
