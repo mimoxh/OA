@@ -1,5 +1,6 @@
 /** 流程列表与成员管理的常量和类型，页面与服务端共用 */
-import type { StatusMeta } from "@/lib/labels";
+import { describeSchedule } from "@/lib/ai/agent-proactive-shared";
+import { TASK_PRIORITY, TASK_STATUS, type StatusMeta } from "@/lib/labels";
 import type { TypeDecl, WorkflowDefinition } from "./core/types";
 import type { SkillKind, SkillOptions, SkillParam } from "./connect/skills-shared";
 import type { RiskLevel } from "./publish-shared";
@@ -108,16 +109,92 @@ export const TRIGGER_KIND_LABELS: Record<string, string> = { SCHEDULE: "定时�
 
 export const TRIGGER_STATUS: Record<string, StatusMeta> = {
   fired: { label: "已触发", color: "green" },
+  unmet: { label: "条件不成立", color: "gray" },
   missed: { label: "已错过", color: "yellow" },
+  duplicate: { label: "重复", color: "gray" },
   failed: { label: "触发失败", color: "red" },
 };
 
-/** 配置已按触发方式解析；无法识别时为 null */
-export type WorkflowTriggerItem = { id: string; enabled: boolean; nextRunAt: Date | null; lastStatus: string | null; lastError: string | null } & (
-  | { kind: "SCHEDULE"; config: WorkflowSchedule | null }
-  | { kind: "EVENT"; config: { event: WorkflowEventType } | null }
+/** 配置已按触发方式解析；配置或条件无法识别时为 null */
+export type WorkflowTriggerItem = {
+  id: string;
+  enabled: boolean;
+  nextRunAt: Date | null;
+  lastStatus: string | null;
+  lastError: string | null;
+  fixedInput: Record<string, unknown> | null;
+  /** 固定输入与系统字段不满足当前版本开始节点的地方 */
+  inputProblems: string[];
+} & ({ kind: "SCHEDULE"; config: WorkflowSchedule | null } | { kind: "EVENT"; config: { event: WorkflowEventType } | null; conditions: TriggerCondition[] });
+export type WorkflowSchedule = { timezone: string } & (
+  | { schedule: "ONCE"; runAt: string }
+  | { schedule: "DAILY"; timeOfDay: string }
+  | { schedule: "WEEKLY"; timeOfDay: string; weekdays: number[] }
+  | { schedule: "MONTHLY"; timeOfDay: string; day: number | "last" }
+  | { schedule: "CRON"; expression: string }
+  | { schedule: "INTERVAL"; intervalMinutes: number }
 );
-export type WorkflowSchedule = { timezone: string } & ({ schedule: "ONCE"; runAt: string } | { schedule: "DAILY"; timeOfDay: string } | { schedule: "WEEKLY"; timeOfDay: string; weekdays: number[] } | { schedule: "INTERVAL"; intervalMinutes: number });
+export const SCHEDULE_LABELS: Record<WorkflowSchedule["schedule"], string> = { ONCE: "一次", DAILY: "每天", WEEKLY: "每周", MONTHLY: "每月", INTERVAL: "间隔", CRON: "cron 表达式" };
+
+export function describeTriggerSchedule(c: WorkflowSchedule): string {
+  if (c.schedule === "MONTHLY") return describeSchedule({ scheduleKind: "DAILY", runAt: null, timeOfDay: c.timeOfDay, weekdays: [], intervalMinutes: null, timezone: c.timezone }).replace("每天", c.day === "last" ? "每月最后一天" : `每月 ${c.day} 日`);
+  if (c.schedule === "CRON") return `cron ${c.expression}`;
+  const { schedule, ...rest } = { timeOfDay: null, weekdays: [], intervalMinutes: null, runAt: null, ...c };
+  return describeSchedule({ ...rest, scheduleKind: schedule });
+}
+
+/** 触发时由系统传入的运行输入，固定输入不能使用同名字段 */
+export function systemInputKeys(kind: "SCHEDULE" | "EVENT", event?: WorkflowEventType): string[] {
+  if (kind === "SCHEDULE") return ["scheduledAt"];
+  return event === "task.created" ? ["event", "taskId"] : ["event", "taskId", "from", "to"];
+}
+/** 不论哪种触发方式都不能由固定输入填写 */
+export const RESERVED_INPUT_KEYS = ["event", "taskId", "scheduledAt"];
+
+// 事件条件：只有「字段、关系、值」，全部成立才触发。字段取处理事件时任务的现值，from / to 为变更前后的值
+
+export const CONDITION_OPS = { eq: "等于", neq: "不等于", contains: "包含", not_contains: "不包含", empty: "为空", not_empty: "不为空" } as const;
+export type ConditionOp = keyof typeof CONDITION_OPS;
+export type ConditionField = "from" | "to" | "status" | "priority" | "projectId" | "assigneeId" | "title";
+type ConditionValueKind = "status" | "priority" | "project" | "member" | "text";
+export type TriggerCondition = { field: ConditionField; op: ConditionOp; /** 为空、不为空时没有 */ value?: string };
+export const MAX_CONDITIONS = 10;
+export const CONDITION_VALUE_MAX = 200;
+
+export const OPS_OF_KIND: Record<ConditionValueKind, readonly ConditionOp[]> = {
+  status: ["eq", "neq"],
+  priority: ["eq", "neq"],
+  project: ["eq", "neq", "empty", "not_empty"],
+  member: ["eq", "neq", "empty", "not_empty"],
+  text: ["contains", "not_contains", "eq", "neq"],
+};
+export const opNeedsValue = (op: ConditionOp) => op !== "empty" && op !== "not_empty";
+/** 固定几种取值的字段 */
+export const CONDITION_ENUMS: Partial<Record<ConditionValueKind, Record<string, StatusMeta>>> = { status: TASK_STATUS, priority: TASK_PRIORITY };
+
+/** 某类事件可以用的条件字段 */
+export function conditionFields(event: WorkflowEventType): { key: ConditionField; label: string; kind: ConditionValueKind }[] {
+  const change = (label: string, kind: ConditionValueKind) => [{ key: "from" as const, label: `变更前${label}`, kind }, { key: "to" as const, label: `变更后${label}`, kind }];
+  return [
+    ...(event === "task.status_changed" ? change("状态", "status") : event === "task.assignee_changed" ? change("负责人", "member") : []),
+    { key: "projectId", label: "项目", kind: "project" },
+    { key: "title", label: "标题", kind: "text" },
+    { key: "priority", label: "优先级", kind: "priority" },
+    ...(event === "task.status_changed" ? [] : [{ key: "status" as const, label: "状态", kind: "status" as const }]),
+    ...(event === "task.assignee_changed" ? [] : [{ key: "assigneeId" as const, label: "负责人", kind: "member" as const }]),
+  ];
+}
+
+/** 触发表单的可选项 */
+export type TriggerFormOptions = {
+  projects: { id: string; name: string }[];
+  members: { id: string; name: string }[];
+  /** 触发时所用版本的开始节点输入 */
+  fields: { key: string; label: string | null; type: string; required: boolean }[];
+};
+
+export type TriggerHistoryItem = { id: string; kind: string; status: string; runId: string | null; scheduledAt: Date | null; eventType: string | null; detail: string | null; createdAt: Date };
+export type TriggerHistoryPage = { items: TriggerHistoryItem[]; nextCursor: string | null };
 
 // ───────────── 运行 ─────────────
 

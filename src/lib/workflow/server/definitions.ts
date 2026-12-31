@@ -179,7 +179,7 @@ export async function getWorkflow(client: DbClient, userId: string, workflowId: 
 
 type StartField = Extract<WorkflowNode, { type: "start" }>["config"]["fields"][number];
 
-function startFieldsOf(definitionJson: string): StartField[] | null {
+export function startFieldsOf(definitionJson: string): StartField[] | null {
   const parsed = parseDefinitionJson(definitionJson);
   return (parsed.ok && parsed.definition.nodes.find((n) => n.type === "start")?.config.fields) || null;
 }

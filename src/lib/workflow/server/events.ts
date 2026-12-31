@@ -20,8 +20,14 @@ type NewEvent = { entityId: string; actorId: string | null } & ({ type: "task.cr
 /** 流程此刻可以被触发 */
 export const TRIGGERABLE_WORKFLOW = { enabled: true, archivedAt: null, publishedVersionId: { not: null } } as const satisfies Prisma.WorkflowWhereInput;
 
-/** 在听某类事件的触发器。configJson 由 trigger-config.ts 写入，事件触发器只有 event 一个字段 */
-export const listeningTo = (type: string) => ({ kind: "EVENT", enabled: true, configJson: JSON.stringify({ event: type }), workflow: TRIGGERABLE_WORKFLOW }) satisfies Prisma.WorkflowTriggerWhereInput;
+/** 在听某类事件的触发器。eventType 为空的是 0047 之前建的，configJson 里只有 event 一个字段。条件由 triggers.ts 判断 */
+export const listeningTo = (type: string) =>
+  ({
+    kind: "EVENT",
+    enabled: true,
+    OR: [{ eventType: type }, { eventType: null, configJson: JSON.stringify({ event: type }) }],
+    workflow: TRIGGERABLE_WORKFLOW,
+  }) satisfies Prisma.WorkflowTriggerWhereInput;
 
 const origin = new AsyncLocalStorage<string>();
 
