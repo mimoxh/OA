@@ -38,7 +38,7 @@ function toColumns(raw: WorkflowMcpServerInput, current: WorkflowMcpServer | nul
 
 // ───────────── 展示 ─────────────
 
-function paramsOf(schemaJson: string): WorkflowMcpToolView["params"] {
+export function paramsOf(schemaJson: string): WorkflowMcpToolView["params"] {
   const { names, required } = topLevelParams(schemaJson);
   return [...required.map((name) => ({ name, required: true })), ...names.filter((n) => !required.includes(n)).map((name) => ({ name, required: false }))];
 }

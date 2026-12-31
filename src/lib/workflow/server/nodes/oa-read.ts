@@ -12,7 +12,7 @@ import { STEP_TRIGGER, type NodeAdapters, type NodeExecution } from "../engine";
 import { NodeError, done, evaluateArgs } from "./value";
 
 /** 目录与实现都标明只读才算 */
-function isReadAction(name: string): name is AiActionName {
+export function isReadAction(name: string): name is AiActionName {
   const meta = aiActionMeta(name);
   return isAiActionName(name) && meta?.access === "read" && meta.risk === "L0" && actionDef(name)?.access === "read";
 }
@@ -52,12 +52,12 @@ export function workflowActionCatalog(): ActionCatalog {
   ));
 }
 
-/** 编辑器里可选的动作与参数说明：只列只读动作。能否执行仍按运行身份判断 */
-export function workflowActionOptions(): ActionOption[] {
+/** 可选的动作与参数说明，默认只列只读动作（编辑器）；Skill 另可封装写动作。能否执行仍按运行身份判断 */
+export function workflowActionOptions({ writes = false }: { writes?: boolean } = {}): ActionOption[] {
   const catalog = workflowActionCatalog();
   return AI_ACTION_DEFS.flatMap((d) => {
     const spec = catalog.get(d.name);
-    if (spec?.effect !== "read") return [];
+    if (!spec || (spec.effect !== "read" && !writes)) return [];
     const { properties = {} } = actionParameters(d.name as AiActionName);
     const describe = (key: string) => {
       const text = properties[key]?.description;
@@ -75,18 +75,21 @@ export const oaReadNode: NodeAdapters["action"] = {
     const name = x.node.config.actionKey;
     if (!isReadAction(name)) throw new NodeError("node_not_available", "当前版本只能使用只读动作");
     const ctx = await toolContext(x);
-    const { available } = actionDef(name)!;
-    if (!available(ctx)) {
-      const appOff = available({ ...ctx, disabledApps: new Set() });
-      throw appOff ? new NodeError("app_disabled") : new NodeError("permission_denied");
-    }
+    assertAvailable(ctx, name);
     return done(await runActionCall(ctx, name, x.input as Record<string, unknown>));
   },
 };
 
+/** 运行身份此刻能否使用动作；不能时区分应用停用与缺少权限 */
+export function assertAvailable(ctx: AiToolContext, name: AiActionName): void {
+  const { available } = actionDef(name)!;
+  if (available(ctx)) return;
+  throw available({ ...ctx, disabledApps: new Set() }) ? new NodeError("app_disabled") : new NodeError("permission_denied");
+}
+
 const TRIGGERS: Record<string, "manual" | "schedule"> = { MANUAL: "manual", [STEP_TRIGGER]: "manual", SCHEDULE: "schedule" };
 
-async function toolContext({ client, identity, run, nodeRunId, now }: NodeExecution): Promise<AiToolContext> {
+export async function toolContext({ client, identity, run, nodeRunId, now }: NodeExecution): Promise<AiToolContext> {
   const ctx = await loadToolContext(client, identity.userId);
   if (!ctx) throw new NodeError("permission_denied", "运行身份的账号不可用");
   return {

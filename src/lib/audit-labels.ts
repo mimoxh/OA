@@ -24,6 +24,7 @@ export const AUDIT_ENTITY_LABELS: Record<string, string> = {
   workflow_version: "AI 工作流版本",
   workflow_mcp_server: "工作流 MCP Server",
   workflow_retention: "工作流运行保留期",
+  workflow_skill: "工作流 Skill",
   document: "文档",
   approval: "审批",
   approval_flow: "审批流程",

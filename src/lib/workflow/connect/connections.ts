@@ -156,7 +156,7 @@ function parseList(json: string): string[] {
   }
 }
 
-const methodsOf = (c: Pick<WorkflowConnection, "allowedMethodsJson">): ConnectionMethod[] => {
+export const methodsOf = (c: Pick<WorkflowConnection, "allowedMethodsJson">): ConnectionMethod[] => {
   const list = parseList(c.allowedMethodsJson);
   return CONNECTION_METHODS.filter((m) => list.includes(m));
 };
