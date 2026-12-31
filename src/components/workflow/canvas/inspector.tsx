@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, IconButton } from "@/components/ui/button";
 import { Checkbox, Label, Select } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { aiModeOf, switchAiMode, type AiMode } from "@/lib/workflow/core/ai-mode";
 import { typeName, typeOfDecl } from "@/lib/workflow/core/expression/value-type";
 import { MAX_APPROVAL_TIMEOUT_HOURS, MAX_WHILE_ITERATIONS } from "@/lib/workflow/core/limits";
 import type { WorkflowEdge, WorkflowNode, WorkflowNodeType } from "@/lib/workflow/core/types";
@@ -14,6 +15,7 @@ import { approvalParamFields } from "@/lib/workflow/editor/param-fields";
 import { RISK_COLOR, actionHandling } from "@/lib/workflow/publish-shared";
 import { SKILL_KIND_LABELS } from "@/lib/workflow/connect/skills-shared";
 import { NodeIcon } from "../node-icon";
+import { AiTuningFields } from "./ai-tuning-fields";
 import { useDefinition, useEditor, useSelection } from "./context";
 import { ExpressionField, FieldErrors, FieldNode, ListField, SelectField, TextField, TypeSelect, freshName, useFieldErrors } from "./fields";
 import { HttpBranchFields } from "./http-branch-fields";
@@ -240,35 +242,65 @@ function AiConfig({ node, update }: { node: NodeOf<"ai">; update: Update }) {
   const { config } = node;
   const { output } = config;
   const set = (patch: Partial<typeof config>, field: string) => update({ ...node, config: { ...config, ...patch } }, field);
-  const { agents } = useEditor().options;
+  const { agents, providers } = useEditor().options;
+  const mode = aiModeOf(config);
   const agent = agents.find((a) => a.id === config.agentId);
-  const models = agent?.models ?? [];
-  const pickAgent = (agentId: string) => {
-    // 换了助手，原来指定的模型不一定还能用
-    const keep = config.modelId && agents.find((a) => a.id === agentId)?.models.includes(config.modelId);
-    set({ agentId: agentId || undefined, modelId: keep ? config.modelId : undefined }, "agentId");
-  };
+  const provider = providers.find((p) => p.id === config.providerId);
+  const source = mode === "direct" ? provider : agent;
+  const owner = mode === "direct" ? "服务" : "助手";
+  const models = source?.models ?? [];
+  // 换了助手或服务，原来指定的模型不一定还能用
+  const keepModel = (next: { models: string[] } | undefined) => (config.modelId && next?.models.includes(config.modelId) ? config.modelId : undefined);
   return (
     <>
       <SelectField
-        field="config.agentId"
-        label="助手"
-        required
-        value={config.agentId ?? ""}
-        hint={agents.length ? "使用助手的模型服务、系统提示词和温度。运行时按运行身份判断能否使用。" : "你还没有可用的助手，可以在「AI 协作中心」创建，或请管理员共享。暂不支持 Hermes 助手。"}
-        onChange={pickAgent}
+        field="config.mode"
+        label="模型来源"
+        value={mode}
+        hint={mode === "direct" ? "只发送这里填写的内容，不带任何助手的提示词和温度。" : "使用助手的模型服务、系统提示词和温度。"}
+        onChange={(next) => update({ ...node, config: switchAiMode(config, next as AiMode) }, "mode")}
       >
-        <option value="">选择助手</option>
-        {config.agentId && !agent && <option value={config.agentId}>你无权使用或已停用的助手</option>}
-        {agents.map((a) => (
-          <option key={a.id} value={a.id}>
-            {a.name}
-          </option>
-        ))}
+        <option value="agent">复用内置助手</option>
+        <option value="direct">直选模型服务</option>
       </SelectField>
-      <SelectField field="config.modelId" label="模型" hint="留空时使用助手的默认模型。" value={config.modelId ?? ""} onChange={(modelId) => set({ modelId: modelId || undefined }, "modelId")}>
-        <option value="">{agent?.model ? `助手默认模型（${agent.model}）` : "助手默认模型"}</option>
-        {config.modelId && !models.includes(config.modelId) && <option value={config.modelId}>{config.modelId}（不在助手的模型列表中）</option>}
+      {mode === "direct" ? (
+        <SelectField
+          field="config.providerId"
+          label="模型服务"
+          required
+          value={config.providerId ?? ""}
+          hint={providers.length ? "运行时按运行身份判断能否使用。" : "没有可用的模型服务，请联系管理员添加。暂不支持 Hermes 服务。"}
+          onChange={(id) => set({ providerId: id || undefined, modelId: keepModel(providers.find((p) => p.id === id)) }, "providerId")}
+        >
+          <option value="">选择模型服务</option>
+          {config.providerId && !provider && <option value={config.providerId}>你无权使用或已停用的模型服务</option>}
+          {providers.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </SelectField>
+      ) : (
+        <SelectField
+          field="config.agentId"
+          label="助手"
+          required
+          value={config.agentId ?? ""}
+          hint={agents.length ? "运行时按运行身份判断能否使用。" : "你还没有可用的助手，可以在「AI 协作中心」创建，或请管理员共享。暂不支持 Hermes 助手。"}
+          onChange={(id) => set({ agentId: id || undefined, modelId: keepModel(agents.find((a) => a.id === id)) }, "agentId")}
+        >
+          <option value="">选择助手</option>
+          {config.agentId && !agent && <option value={config.agentId}>你无权使用或已停用的助手</option>}
+          {agents.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name}
+            </option>
+          ))}
+        </SelectField>
+      )}
+      <SelectField field="config.modelId" label="模型" hint={`留空时使用${owner}的默认模型。`} value={config.modelId ?? ""} onChange={(modelId) => set({ modelId: modelId || undefined }, "modelId")}>
+        <option value="">{source?.model ? `${owner}默认模型（${source.model}）` : `${owner}默认模型`}</option>
+        {config.modelId && !models.includes(config.modelId) && <option value={config.modelId}>{config.modelId}（不在{owner}的模型列表中）</option>}
         {models.map((m) => (
           <option key={m} value={m}>
             {m}
@@ -307,6 +339,7 @@ function AiConfig({ node, update }: { node: NodeOf<"ai">; update: Update }) {
           )}
         </ListField>
       )}
+      <AiTuningFields config={config} model={config.modelId ?? source?.model ?? null} onChange={set} />
     </>
   );
 }

@@ -25,6 +25,7 @@ import {
   type WorkflowMemberRole,
   type WorkflowRole,
 } from "./access";
+import { providerIssues } from "./model-providers";
 import { rescheduleTriggers } from "./trigger-config";
 
 type RootClient = typeof db;
@@ -210,15 +211,20 @@ export async function createWorkflow(root: RootClient, userId: string, input: { 
 /**
  * 保存草稿。baseRevision 是打开或上次保存时得到的修订号，与库里不同说明别人已保存过，抛 draft_conflict，不覆盖。
  * 草稿期就不允许非法引用与超限的内容（见 core/validate.ts），这时抛 invalid_definition 并带上逐条错误。
+ * AI 节点新选的模型服务须是保存的人能用的；草稿里原来就有的不拦，否则别的编辑者没法改其他内容。
  */
 export async function saveWorkflowDraft(root: RootClient, userId: string, workflowId: string, input: { definition: unknown; baseRevision: number }): Promise<{ draftRevision: number }> {
   // 先过权限再校验内容，外人拿不到「内容不合法」与「流程不存在」的区别
   await assertWorkflowAccess(root, userId, workflowId, "edit");
   const checked = validateDefinition(input.definition, { mode: "draft" });
-  if (!checked.ok) throw new WorkflowDefinitionError("invalid_definition", `草稿没有保存：${checked.issues[0].message}`, checked.issues);
+  const refuse = (issues: readonly ValidationIssue[]) => new WorkflowDefinitionError("invalid_definition", `草稿没有保存：${issues[0].message}`, issues);
+  if (!checked.ok) throw refuse(checked.issues);
   const draftRevision = input.baseRevision + 1;
   return root.$transaction(async (tx) => {
     await openForChange(tx, userId, workflowId, "edit");
+    const { draftJson } = await tx.workflow.findUniqueOrThrow({ where: { id: workflowId }, select: { draftJson: true } });
+    const unusable = await providerIssues(tx, userId, checked.definition, draftJson);
+    if (unusable.length) throw refuse(unusable);
     const { count } = await tx.workflow.updateMany({ where: { id: workflowId, draftRevision: input.baseRevision }, data: { draftJson: JSON.stringify(checked.definition), draftRevision } });
     if (!count) throw new WorkflowDefinitionError("draft_conflict", "草稿已被其他人更新，请刷新后再改");
     return { draftRevision };

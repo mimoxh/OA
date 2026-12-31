@@ -16,6 +16,8 @@ type Effect = "read" | "write";
 /** 版本引用的能力，送审时固定在 WorkflowVersion.dependenciesJson */
 export type WorkflowDependency =
   | { kind: "agent"; id: string; name: string; model: string | null }
+  /** AI 节点直选的模型服务；地址不写进审批单 */
+  | { kind: "provider"; id: string; name: string; model: string }
   | { kind: "http"; id: string; name: string; baseUrl: string }
   /** call：封装的调用有副作用时，送审单上对它的说明。封装的助手、连接、工具另列一项 */
   | { kind: "skill"; id: string; name: string; revision: number; effect: Effect; call?: Pick<SideEffectItem, "target" | "risks" | "handling"> }
@@ -84,6 +86,8 @@ export const dependencyLabel = (d: WorkflowDependency): { name: string; detail: 
   switch (d.kind) {
     case "agent":
       return { name: `助手 ${d.name}`, detail: d.model ?? "" };
+    case "provider":
+      return { name: `模型服务 ${d.name}`, detail: d.model };
     case "http":
       return { name: `HTTP 连接 ${d.name}`, detail: d.baseUrl };
     case "skill":

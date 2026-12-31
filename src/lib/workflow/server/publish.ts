@@ -17,6 +17,7 @@ import { APPROVAL_FLOW_TEMPLATES, approvalFlowTemplateData } from "@/lib/setup/d
 import { usableMcpTool } from "../connect/mcp-servers";
 import { SKILL_INPUTS, checkSkillArgs, resolveSkillRevision, toCallNode, toNode } from "../connect/skills";
 import type { SkillContent } from "../connect/skills-shared";
+import { currentModeOnly } from "../core/ai-mode";
 import { parseDefinitionJson } from "../core/schema";
 import type { ValidationIssue, WorkflowDefinition, WorkflowNode, WorkflowStage } from "../core/types";
 import { fieldsInTemplate, untrustedSystemIssues } from "../core/untrusted";
@@ -40,6 +41,7 @@ import { assertWorkflowAccess, canOnWorkflow } from "./access";
 import { WorkflowDefinitionError, openForChange } from "./definitions";
 import { unreachableParamIssues } from "./editor-options";
 import type { NodeProblem, RootClient } from "./engine";
+import { findUsableProvider, pickProviderModel } from "./model-providers";
 import { httpScopeProblem, listWorkflowAgents, mcpArgsProblem, nodeProblem, workflowActionCatalog } from "./nodes";
 import { findApprovalFlow } from "./nodes/approval";
 import { unavailableReason } from "./nodes/oa-read";
@@ -117,7 +119,7 @@ export function summarizeVersionSideEffects(definition: WorkflowDefinition, depe
 // ───────────── 准备版本 ─────────────
 
 /**
- * 逐个检查节点配置，并固定版本引用的能力。助手按提交人（即运行身份）此刻能否使用检查；HTTP 连接须已登记且启用，
+ * 逐个检查节点配置，并固定版本引用的能力。助手与直选的模型服务按提交人（即运行身份）此刻能否使用检查；HTTP 连接须已登记且启用，
  * 方法与路径在放行范围内；MCP 工具固定此刻登记的定义，参数名要对得上；回滚时定义与来源版本不一致就拒绝，来源版本的参数是按旧定义写的。
  * 参数里选定的人员、项目与文档同样按运行身份检查。审批流程只查此刻能否发起，运行时按当时的流程；OA 写动作须是提交人此刻有权执行的。
  * Skill 固定草稿指定的修订，没有指定时为此刻最新的，回滚时沿用来源版本的修订；它封装的助手、连接与工具按同样的规则一并固定。
@@ -135,6 +137,15 @@ async function resolveDependencies(client: DbClient, userId: string, definition:
     if (own) return misconfigured(own);
     switch (node.type) {
       case "ai": {
+        if (node.config.mode === "direct") {
+          const usable = await findUsableProvider(client, node.config.providerId ?? "", userId);
+          if ("problem" in usable) return { field: "config.providerId", problem: `不能使用：${usable.problem}` };
+          const { provider } = usable;
+          const picked = pickProviderModel(provider, node.config.modelId);
+          if ("problem" in picked) return misconfigured({ field: "config.modelId", message: picked.problem });
+          found.set(`provider:${provider.id}:${picked.model}`, { kind: "provider", id: provider.id, name: provider.name, model: picked.model });
+          return null;
+        }
         const agent = (await (agents ??= listWorkflowAgents(client, userId))).find((a) => a.id === node.config.agentId);
         if (!agent) return { field: "config.agentId", problem: "使用的助手不存在，或你无权使用" };
         const model = node.config.modelId || agent.model || null;
@@ -245,7 +256,8 @@ async function prepareVersion(client: DbClient, userId: string, workflowId: stri
   const checked = parsed.ok ? validateDefinition(parsed.definition, { mode: "publish", stage, actions: workflowActionCatalog() }) : parsed;
   const invalid = (issues: readonly ValidationIssue[]) => new WorkflowDefinitionError("invalid_definition", `流程还不能发布：${issues[0].message}`, issues);
   if (!checked.ok) throw invalid(checked.issues);
-  const { definition } = checked;
+  // 草稿里另一种模式填过的内容不进版本；检查、审批与哈希都针对裁剪后的内容
+  const definition = currentModeOnly(checked.definition);
   const { dependencies, issues } = await resolveDependencies(client, actor.id, definition, source.pinned);
   if (issues.length) throw invalid(issues);
 

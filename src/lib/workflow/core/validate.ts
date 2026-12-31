@@ -432,7 +432,9 @@ function checkNodeComplete(model: Model, node: WorkflowNode, stage: "A" | "B", r
       if (parent) report("invalid_parent", "结束节点不能放在循环体内", at("parentId"));
       return requiredList("config.outputs", node.config.outputs, "value", (o) => o.value, "输出值");
     case "ai":
-      if (!node.config.agentId?.trim()) report("required", "请选择助手", at("config.agentId"));
+      if (node.config.mode === "direct") {
+        if (!node.config.providerId?.trim()) report("required", "请选择模型服务", at("config.providerId"));
+      } else if (!node.config.agentId?.trim()) report("required", "请选择助手", at("config.agentId"));
       required("config.prompt", node.config.prompt, "提示词");
       if (node.config.output.mode === "fields" && !node.config.output.fields.length) report("required", "请至少添加一个输出字段", at("config.output.fields"));
       return;
