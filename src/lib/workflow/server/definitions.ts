@@ -28,7 +28,7 @@ import {
 
 type RootClient = typeof db;
 
-export type WorkflowDefinitionErrorCode = "invalid_input" | "invalid_definition" | "draft_conflict" | "archived" | "not_published";
+export type WorkflowDefinitionErrorCode = "invalid_input" | "invalid_definition" | "draft_conflict" | "archived" | "not_published" | "version_pending" | "approval_unavailable";
 
 export class WorkflowDefinitionError extends Error {
   constructor(
@@ -142,6 +142,11 @@ export type WorkflowDetail = Omit<WorkflowListItem, "version" | "lastRun" | "rol
   draftRevision: number;
   /** 能否改草稿：角色与权限够用，且没有归档 */
   canEdit: boolean;
+  /** 能否提交发布与回滚 */
+  canPublish: boolean;
+  /** 当前生效的版本号，未发布为 null */
+  publishedVersion: number | null;
+  pendingVersion: { version: number; approvalId: string | null } | null;
 };
 
 /** 流程详情与草稿，须能看流程内容 */
@@ -151,6 +156,8 @@ export async function getWorkflow(client: DbClient, userId: string, workflowId: 
     where: { id: workflowId },
     select: { ...LIST_FIELDS, draftJson: true, draftRevision: true, members: { where: { userId: actor.id }, select: { userId: true, role: true } } },
   });
+  const versions = await client.workflowVersion.findMany({ where: { workflowId, OR: [{ status: "PENDING" }, { id: row.publishedVersionId ?? "" }] }, select: { id: true, version: true, status: true, approvalInstanceId: true } });
+  const pending = versions.find((v) => v.status === "PENDING");
   const parsed = parseDefinitionJson(row.draftJson);
   // view 只对成员放行，role 一定存在
   return {
@@ -159,6 +166,9 @@ export async function getWorkflow(client: DbClient, userId: string, workflowId: 
     draft: parsed.ok ? parsed.definition : null,
     draftRevision: row.draftRevision,
     canEdit: canOnWorkflow(actor, row, "edit") && !row.archivedAt,
+    canPublish: canOnWorkflow(actor, row, "publish") && !row.archivedAt,
+    publishedVersion: versions.find((v) => v.id === row.publishedVersionId)?.version ?? null,
+    pendingVersion: pending ? { version: pending.version, approvalId: pending.approvalInstanceId } : null,
   };
 }
 
@@ -273,7 +283,7 @@ export async function removeWorkflowMember(root: RootClient, userId: string, wor
 }
 
 /** 写操作的共同前置：校验权限，并拒绝已归档的流程 */
-async function openForChange(tx: Tx, userId: string, workflowId: string, action: WorkflowAction) {
+export async function openForChange(tx: DbClient, userId: string, workflowId: string, action: WorkflowAction) {
   const { actor } = await assertWorkflowAccess(tx, userId, workflowId, action);
   const workflow = await tx.workflow.findUniqueOrThrow({ where: { id: workflowId }, select: { name: true, ownerId: true, enabled: true, publishedVersionId: true, archivedAt: true } });
   if (workflow.archivedAt) throw new WorkflowDefinitionError("archived", "流程已归档，恢复后才能修改");

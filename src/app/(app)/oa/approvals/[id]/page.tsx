@@ -7,6 +7,7 @@ import { parseFormSchema, parseSteps, type FormField } from "@/lib/services/appr
 import { APPROVAL_STATUS, APPROVAL_TASK_STATUS } from "@/lib/labels";
 import { formatDate, formatDateTime, formatMoney, formatNumber, formatRelative } from "@/lib/format";
 import { parseFormData } from "@/lib/oa/form";
+import { canResubmitApproval } from "@/lib/oa/resubmit";
 import { canViewApproval, previewSteps, type StepPreview } from "@/lib/oa/server";
 import { Card, EmptyState, Page, PageHeader, Properties, Property, Section, TopBar } from "@/components/ui/page";
 import { Badge, StatusBadge } from "@/components/ui/badge";
@@ -18,6 +19,8 @@ import { DecisionBar, WithdrawButton } from "./approval-actions";
 import { ApprovalComments } from "./approval-comments";
 import { ShareToChatButton } from "@/components/im/share-to-chat";
 import { RegisterPageContext } from "@/components/ai-studio/page-context";
+import { SideEffectList } from "@/components/workflow/side-effect-list";
+import { readSideEffectItems } from "@/lib/workflow/publish-shared";
 
 type NodeState = "approved" | "rejected" | "pending" | "waiting" | "skipped";
 
@@ -69,7 +72,7 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
   const data = parseFormData(inst.formData);
   const userFieldIds = fields.filter((f) => f.type === "user" && typeof data[f.name] === "string").map((f) => String(data[f.name]));
 
-  const [refUsers, comments, marked, preview, po, voucher] = await Promise.all([
+  const [refUsers, comments, marked, preview, po, voucher, workflowVersion] = await Promise.all([
     db.user.findMany({ where: { id: { in: userFieldIds } }, select: { id: true, name: true, avatarColor: true } }),
     db.comment.findMany({
       where: { targetType: "approval", targetId: inst.id },
@@ -83,6 +86,9 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
       : Promise.resolve(null),
     inst.status === "APPROVED" && inst.flow.key === "expense"
       ? db.journalEntry.findFirst({ where: { sourceType: "expense", sourceId: inst.id }, select: { no: true } })
+      : Promise.resolve(null),
+    inst.bizType === "workflow_version" && inst.bizId
+      ? db.workflowVersion.findUnique({ where: { id: inst.bizId }, select: { version: true, workflow: { select: { id: true, name: true } } } })
       : Promise.resolve(null),
   ]);
   const usersById = new Map(refUsers.map((u) => [u.id, u]));
@@ -103,13 +109,15 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
 
   const myTask = inst.status === "PENDING" ? inst.tasks.find((t) => t.approverId === user.id && t.status === "PENDING") : undefined;
   const isApplicant = inst.applicantId === user.id;
-  const canResubmit = isApplicant && !inst.flow.system && inst.flow.enabled && (inst.status === "REJECTED" || inst.status === "WITHDRAWN");
+  const canResubmit = canResubmitApproval(inst, user.id);
 
   // 表单定义中没有、但数据里存在的字段（流程被修改过）也展示出来
-  const extraKeys = Object.keys(data).filter((k) => !fields.some((f) => f.name === k));
+  const sideEffects = workflowVersion && readSideEffectItems(data);
+  const extraKeys = workflowVersion ? [] : Object.keys(data).filter((k) => !fields.some((f) => f.name === k));
 
   function renderValue(f: FormField) {
     const v = data[f.name];
+    if (f.name === "sideEffects" && sideEffects?.length) return <SideEffectList items={sideEffects} />;
     if (v === undefined || v === null || v === "") return <span className="text-ink-3">—</span>;
     if (f.type === "user") {
       const u = usersById.get(String(v));
@@ -211,6 +219,15 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
                           {po.supplier.name} · {formatMoney(po.totalAmount)}
                         </span>
                       )}
+                    </Property>
+                  )}
+                  {workflowVersion && (
+                    <Property label="关联工作流">
+                      <Link href={`/studio/workflows/${workflowVersion.workflow.id}`} className="inline-flex items-center gap-1.5 text-accent hover:underline">
+                        {workflowVersion.workflow.name} <span className="font-mono">v{workflowVersion.version}</span>
+                        <ExternalLink className="size-3" />
+                      </Link>
+                      <span className="ml-2 text-[13px] text-ink-3">仅流程成员可以打开</span>
                     </Property>
                   )}
                   {voucher && (

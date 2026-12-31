@@ -1,13 +1,14 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { ReactFlowProvider, useReactFlow } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import "./canvas.css";
-import { CloudUpload, Users } from "lucide-react";
+import { CloudUpload, History, Send, Users } from "lucide-react";
 import { toast } from "sonner";
 import { saveWorkflowDraftAction } from "@/app/(app)/studio/workflows/actions";
-import { StatusBadge } from "@/components/ui/badge";
+import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";
 import { Dialog } from "@/components/ui/dialog";
@@ -22,7 +23,9 @@ import { autoLayout } from "@/lib/workflow/editor/layout";
 import { addNode, addProblem, copyNodes, loopAt, outermost, pasteNodes, removeElements } from "@/lib/workflow/editor/operations";
 import { createEditorStore, isDirty } from "@/lib/workflow/editor/store";
 import { NodeList } from "../node-list";
+import { PublishDialog } from "../publish-dialog";
 import { RunProvider, RunToolbar, type NodeStatuses, type RunPanelContext } from "../run-panel";
+import { VersionHistoryDrawer } from "../version-history-drawer";
 import type { WorkflowEditorProps } from "../workflow-editor";
 import { WorkflowMembersDrawer } from "../workflow-members-drawer";
 import { BottomPanel, type PanelTab } from "./bottom-panel";
@@ -75,7 +78,7 @@ export default function WorkflowEditorCanvas(props: WorkflowEditorProps) {
 }
 
 function Editor({ workflow, definition: initial, draftRevision, canEdit, actions, agents }: WorkflowEditorProps) {
-  const { id: workflowId, name } = workflow;
+  const { id: workflowId, name, canPublish, publishedVersion, pendingVersion } = workflow;
   const [{ store, recovered }] = useState(() => {
     const recovered = canEdit ? readRecovery(workflowId, draftRevision) : null;
     return { store: createEditorStore({ definition: initial, revision: draftRevision, recovered }), recovered: !!recovered };
@@ -91,6 +94,9 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, actions
   const [panel, setPanel] = useState<{ tab: PanelTab; open: boolean }>({ tab: "issues", open: false });
   const [conflict, setConflict] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  /** 正在送审的草稿修订号 */
+  const [publishing, setPublishing] = useState<number | null>(null);
   const [statuses, setNodeStatuses] = useState<NodeStatuses | null>(null);
   const [canPaste, setCanPaste] = useState(() => !!readStored(CLIPBOARD_KEY));
 
@@ -206,6 +212,17 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, actions
     return r.ok ? r.data.draftRevision : null;
   }, [store, commands, run, workflowId]);
 
+  /** 送审的是服务端草稿：先补齐问题，再把画布上的改动存下来 */
+  const openPublish = async () => {
+    const issues = validateDefinition(store.definition, { mode: "publish", actions: catalog }).issues;
+    if (issues.length) {
+      toast.error(`还有 ${issues.length} 处没有填好，补齐后才能提交发布`);
+      setPanel({ tab: "issues", open: true });
+      return commands.focusIssue(issues[0]);
+    }
+    setPublishing(isDirty(store.getState()) ? await save() : revision);
+  };
+
   useEffect(() => {
     if (recovered) toast.info("已恢复上次没有保存的改动，不需要的话可以撤销", { id: `workflow-recovered-${workflowId}` });
   }, [recovered, workflowId]);
@@ -300,6 +317,20 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, actions
               {name}
             </h1>
             <StatusBadge map={WORKFLOW_STATUS} value={workflow.status} />
+            {publishedVersion !== null && <span className="font-mono text-[13px] text-ink-2">v{publishedVersion}</span>}
+            {pendingVersion && (
+              <Badge color="blue">
+                {pendingVersion.approvalId ? (
+                  <Link href={`/oa/approvals/${pendingVersion.approvalId}`} className="hover:underline">
+                    <span className="font-mono">v{pendingVersion.version}</span> 审批中
+                  </Link>
+                ) : (
+                  <>
+                    <span className="font-mono">v{pendingVersion.version}</span> 审批中
+                  </>
+                )}
+              </Badge>
+            )}
             <span className="whitespace-nowrap text-[13px] text-ink-3" aria-live="polite" data-save-state={dirty ? "dirty" : "saved"}>
               草稿 <span className="font-mono">{revision}</span> · {!canEdit ? "只读" : dirty ? "有未保存的改动" : "已保存"}
             </span>
@@ -320,13 +351,29 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, actions
               </Button>
               <WorkflowMembersDrawer workflowId={workflowId} name={name} canManage={workflow.canManageMembers} />
             </Dialog>
+            <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
+              <Button onClick={() => setHistoryOpen(true)}>
+                <History className="size-3.5" />
+                版本
+              </Button>
+              <VersionHistoryDrawer workflowId={workflowId} name={name} />
+            </Dialog>
             <RunToolbar />
             {canEdit && (
-              <Button variant="primary" loading={saving} disabled={!dirty} title="保存草稿（Ctrl+S）" onClick={() => void save()}>
+              <Button variant={canPublish ? "default" : "primary"} loading={saving} disabled={!dirty} title="保存草稿（Ctrl+S）" onClick={() => void save()}>
                 {!saving && <CloudUpload className="size-3.5" />}
                 保存
               </Button>
             )}
+            {canPublish && (
+              <Button variant="primary" disabled={!!pendingVersion || saving} title={pendingVersion ? `v${pendingVersion.version} 还在审批中，处理或撤回后才能再次提交` : "提交后由审批人确认，通过才会生效"} onClick={() => void openPublish()}>
+                <Send className="size-3.5" />
+                提交发布
+              </Button>
+            )}
+            <Dialog open={publishing !== null} onOpenChange={(open) => !open && setPublishing(null)}>
+              {publishing !== null && <PublishDialog workflowId={workflowId} name={name} target={{ baseRevision: publishing }} onClose={() => setPublishing(null)} />}
+            </Dialog>
           </header>
           {conflict && (
             <div role="alert" className="flex shrink-0 flex-wrap items-center gap-3 border-b border-line bg-tag-yellow px-4 py-2 text-[13px] text-tag-yellow-ink">

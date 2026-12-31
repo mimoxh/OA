@@ -8,7 +8,17 @@ import type { WorkflowDefinition } from "@/lib/workflow/core/types";
 import type { ActionOption, AgentOption, WorkflowStatus } from "@/lib/workflow/definitions-shared";
 
 export type WorkflowEditorProps = {
-  workflow: { id: string; name: string; status: WorkflowStatus; canManageMembers: boolean };
+  workflow: {
+    id: string;
+    name: string;
+    status: WorkflowStatus;
+    canManageMembers: boolean;
+    canPublish: boolean;
+    /** 当前生效的版本号 */
+    publishedVersion: number | null;
+    /** 审批中的版本，同时最多一个 */
+    pendingVersion: { version: number; approvalId: string | null } | null;
+  };
   /** 打开页面时服务端的草稿与修订号 */
   definition: WorkflowDefinition;
   draftRevision: number;

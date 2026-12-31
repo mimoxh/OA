@@ -23,7 +23,7 @@ export default async function WorkflowPage({ params }: PageProps<"/studio/workfl
     if (e instanceof WorkflowAccessError) notFound();
     throw e;
   });
-  const { name, status, draft, draftRevision, canEdit } = workflow;
+  const { name, status, draft, draftRevision, canEdit, canPublish, publishedVersion, pendingVersion } = workflow;
   const [agents, runs] = await Promise.all([listWorkflowAgents(db, user.id), listWorkflowRuns(db, user.id, id)]);
   const actions = workflowActionOptions();
 
@@ -42,7 +42,7 @@ export default async function WorkflowPage({ params }: PageProps<"/studio/workfl
             <WorkflowReadonlyList definition={draft} actions={actions} />
             <MobileRunEntry workflowId={id} runs={runs} />
           </Page>
-          <WorkflowEditor workflow={{ id, name, status, canManageMembers: workflow.can.members && status !== "archived" }} definition={draft} draftRevision={draftRevision} canEdit={canEdit} actions={actions} agents={agents} />
+          <WorkflowEditor workflow={{ id, name, status, canManageMembers: workflow.can.members && status !== "archived", canPublish, publishedVersion, pendingVersion }} definition={draft} draftRevision={draftRevision} canEdit={canEdit} actions={actions} agents={agents} />
         </>
       ) : (
         <Page className="pt-8">
