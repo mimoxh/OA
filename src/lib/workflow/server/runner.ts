@@ -3,6 +3,7 @@
  *
  * 可以有多个执行器同时轮询，互斥与并发上限都由数据库保证：抢占在一个事务里先写租约（拿到写锁）再计数，
  * 超过上限就回滚。租约到期没续的运行由任意执行器接手，恢复规则见 engine.ts。
+ * 轮询还定时做一次维护：取消闲置的单步运行，清理过期正文（retention.ts）。
  */
 import "server-only";
 import { randomUUID } from "node:crypto";
@@ -15,12 +16,15 @@ import { WorkflowAccessError, assertWorkflowRunRead, canCancelRun } from "./acce
 import { closeCancelledRun, executeRun, type EngineOptions, type RootClient, type RunOutcome } from "./engine";
 import { DEFAULT_HOOKS } from "./identity";
 import { NODE_ADAPTERS, workflowActionCatalog } from "./nodes";
+import { runWorkflowMaintenance } from "./retention";
 import { queueRunUpdated, runUpdatePublisher } from "./run-events";
 import { runTriggerTick } from "./triggers";
 
 export const LEASE_MS = 60_000;
 const HEARTBEAT_MS = 5_000;
 const POLL_MS = 2_000;
+/** 清理闲置单步运行与过期正文的间隔，启动后先做一次 */
+const MAINTENANCE_MS = 3_600_000;
 const CANDIDATES = 20;
 
 export type RunnerOptions = Partial<Pick<EngineOptions, "adapters" | "actions" | "hooks" | "heartbeatMs" | "onUpdate">>;
@@ -110,6 +114,7 @@ export function startWorkflowRunner(opts: RunnerOptions & { client?: RootClient;
   const options: RunnerOptions = { onUpdate: runUpdatePublisher(client), ...opts };
   let polling = false;
   let stopped = false;
+  let maintainedAt = -Infinity;
   const poll = async () => {
     if (polling || stopped) return;
     polling = true;
@@ -121,6 +126,10 @@ export function startWorkflowRunner(opts: RunnerOptions & { client?: RootClient;
           (r) => log(`[workflow] 运行 ${r.runId}：${r.status}`),
           (e) => console.error("[workflow] 执行运行出错", e),
         );
+      }
+      if (Date.now() - maintainedAt >= MAINTENANCE_MS) {
+        maintainedAt = Date.now();
+        await runWorkflowMaintenance(client, new Date(), log);
       }
     } catch (e) {
       console.error("[workflow] 轮询失败", e instanceof Error ? e.message : e);

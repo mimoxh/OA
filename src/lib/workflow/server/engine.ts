@@ -16,7 +16,7 @@ import type { Permission } from "@/lib/permissions";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { ExpressionError, evaluateExpression, parseExpression, type ExpressionContext } from "../core/expression";
 import { analyzeGraph } from "../core/graph";
-import { MAX_ACTIVE_MS, MAX_AI_CALLS, MAX_FOREACH_ITEMS, MAX_NODE_ATTEMPTS, MAX_NODE_EXECUTIONS, MAX_NODE_PAYLOAD_BYTES, MAX_PARALLEL_NODES, MAX_WHILE_ITERATIONS } from "../core/limits";
+import { MAX_ACTIVE_MS, MAX_AI_CALLS, MAX_FOREACH_ITEMS, MAX_NODE_ATTEMPTS, MAX_NODE_EXECUTIONS, MAX_NODE_PAYLOAD_BYTES, MAX_PARALLEL_NODES, MAX_WHILE_ITERATIONS, NODE_PAYLOAD_RETENTION_DAYS } from "../core/limits";
 import { parseDefinitionJson, utf8Bytes } from "../core/schema";
 import type { ActionCatalog, WorkflowDefinition, WorkflowEdge, WorkflowNode, WorkflowNodeType } from "../core/types";
 import { validateDefinition } from "../core/validate";
@@ -84,9 +84,10 @@ const toNodeError = (e: unknown): NodeError =>
 
 // ───────────── 新建运行 ─────────────
 
-const PAYLOAD_TTL_MS = 30 * 24 * 3_600_000;
+const PAYLOAD_TTL_MS = NODE_PAYLOAD_RETENTION_DAYS * 86_400_000;
 
-function toPayload(value: unknown, label: string): string {
+/** 转为落库的 JSON，超过上限抛 payload_too_large */
+export function toPayload(value: unknown, label: string): string {
   const json = JSON.stringify(value ?? null);
   if (utf8Bytes(json) > MAX_NODE_PAYLOAD_BYTES) throw new NodeError("payload_too_large", `${label}超过 ${MAX_NODE_PAYLOAD_BYTES / 1024} KB`);
   return json;
@@ -103,14 +104,18 @@ export type NewRun = {
   input: unknown;
   dedupKey?: string;
   chainDepth?: number;
+  /** 重跑来源 */
+  retryOfId?: string;
+  /** 断点重跑沿用的节点记录，含已成功的开始节点；这时不用 input */
+  carried?: Prisma.WorkflowNodeRunCreateManyRunInput[];
 };
 
 /** 排入一次运行。只写数据，权限由调用方校验。运行的输入存在开始节点的 PENDING 记录里 */
-export async function createWorkflowRun(client: DbClient, { input, ...run }: NewRun): Promise<{ id: string }> {
+export async function createWorkflowRun(client: DbClient, { input, carried, ...run }: NewRun): Promise<{ id: string }> {
   const parsed = parseDefinitionJson(run.definitionJson);
   const start = parsed.ok ? parsed.definition.nodes.find((n) => n.type === "start" && n.parentId === undefined) : undefined;
   if (!start) throw new NodeError("invalid_definition");
-  return client.workflowRun.create({ data: { ...run, nodeRuns: { create: { nodeId: start.id, inputJson: toPayload(input, "运行输入") } } }, select: { id: true } });
+  return client.workflowRun.create({ data: { ...run, nodeRuns: carried ? { createMany: { data: carried } } : { create: { nodeId: start.id, inputJson: toPayload(input, "运行输入") } } }, select: { id: true } });
 }
 
 // ───────────── 执行 ─────────────
@@ -193,6 +198,9 @@ export async function closeCancelledRun(client: RootClient, runId: string, lease
   }, TX);
 }
 
+/** 断点重跑时从原运行沿用的记录，不是在这次运行里执行的 */
+export const isCarried = (run: { retryOfId: string | null; createdAt: Date }, row: { finishedAt: Date | null }): boolean => run.retryOfId !== null && row.finishedAt !== null && row.finishedAt < run.createdAt;
+
 /** 节点记录的执行时间合计：并行的只算一次；等待过的节点只算实际执行的时长 */
 function activeMs(rows: readonly WorkflowNodeRun[], loops: ReadonlySet<string>): number {
   let total = 0;
@@ -252,7 +260,7 @@ class RunSession {
     let waiting = false;
     try {
       if (await this.open()) {
-        const left = MAX_ACTIVE_MS - activeMs(this.run.nodeRuns, new Set([...this.nodes.values()].filter((n) => n.type === "loop").map((n) => n.id)));
+        const left = MAX_ACTIVE_MS - activeMs(this.run.nodeRuns.filter((r) => !isCarried(this.run, r)), new Set([...this.nodes.values()].filter((n) => n.type === "loop").map((n) => n.id)));
         const timeUp = () => this.stop({ kind: "failed", code: "active_time_limit" });
         if (left <= 0) timeUp();
         else deadline = setTimeout(timeUp, left);

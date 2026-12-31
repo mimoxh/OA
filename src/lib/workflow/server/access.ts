@@ -146,6 +146,20 @@ export function canCancelRun(actor: WorkflowActor, run: { startedById: string | 
   return [run.startedById, run.runAsUserId, run.workflow.ownerId].includes(actor.id) || canManage(actor);
 }
 
+/**
+ * 能否重跑运行、处置「结果不明」的节点：须能运行该流程，且是运行的发起人、运行身份本人、流程所有者或 workflow:manage。
+ * 只有 workflow:manage、不是流程成员的人不行：重跑会以运行身份产生真实写入。试运行只有发起人可以，与单步继续相同。
+ */
+export function canRecoverRun(actor: WorkflowActor, workflow: WorkflowAclRow, run: { mode: string; startedById: string | null; runAsUserId: string }): boolean {
+  if (run.mode === "TRIAL") return run.startedById === actor.id && canOnWorkflow(actor, workflow, "trial");
+  return canOnWorkflow(actor, workflow, "run") && canCancelRun(actor, { ...run, workflow });
+}
+
+/** 能否看运行的操作记录：发起人、运行身份本人与流程所有者；workflow:manage 没有旁路 */
+export function canReadRunAudits(actor: WorkflowActor, workflow: WorkflowAclRow, run: { startedById: string | null; runAsUserId: string }): boolean {
+  return canOnWorkflow(actor, workflow, "view") && [run.startedById, run.runAsUserId, workflow.ownerId].includes(actor.id);
+}
+
 /** 流程的所有者与成员里此刻可以执行 action 的人；插件停用时没有人 */
 export async function workflowAudience(client: DbClient, workflowId: string, action: WorkflowAction): Promise<string[]> {
   if ((await getDisabledApps(client)).has("workflow")) return [];

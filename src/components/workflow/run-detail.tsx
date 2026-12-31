@@ -17,7 +17,7 @@ export function RunStatus({ run }: { run: Pick<RunDetail, "status" | "paused"> }
 }
 
 /** "0.2" → 第 1.3 轮 */
-const roundOf = (iterationKey: string) =>
+export const roundOf = (iterationKey: string) =>
   iterationKey
     .split(".")
     .map((i) => Number(i) + 1)
@@ -55,6 +55,7 @@ export function RunNodeList({ content, selected, onSelect, renderSelected }: { c
                   </span>
                 )}
               </span>
+              {n.carried && <span className="shrink-0 text-[12px] text-ink-3">沿用</span>}
               <span className={cn("shrink-0 text-[12px] text-ink-3", n.status === "SUCCEEDED" && n.durationMs !== null && "font-mono")}>{n.status === "SUCCEEDED" && n.durationMs !== null ? formatDuration(n.durationMs) : status.label}</span>
             </button>
             {active && renderSelected?.(n)}
@@ -93,6 +94,7 @@ export function RunNodeView({ runId, node, definition, className }: { runId: str
             第 <span className="font-mono">{node.attempt}</span> 次执行
           </span>
         )}
+        {node.carried && <span className="text-[12.5px] text-ink-3">沿用原运行的结果，这次没有执行</span>}
         {data?.ai && <AiUsageLine ai={data.ai} />}
       </div>
       {node.error && (

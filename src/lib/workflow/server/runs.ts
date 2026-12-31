@@ -12,10 +12,11 @@ import type { WorkflowDefinition } from "../core/types";
 import { validateDefinition } from "../core/validate";
 import type { RunDetail, RunListItem, RunNodeDetail } from "../definitions-shared";
 import { RUN_ERROR_LABELS, parseNodeError, type RunErrorCode } from "../run-errors";
-import { WorkflowAccessError, assertWorkflowAccess, assertWorkflowRunRead, canCancelRun, canOnWorkflow, canReadRunPayload } from "./access";
+import { WorkflowAccessError, assertWorkflowAccess, assertWorkflowRunRead, canCancelRun, canOnWorkflow, canReadRunAudits, canReadRunPayload } from "./access";
 import { WorkflowDefinitionError } from "./definitions";
-import { STEP_TRIGGER, createWorkflowRun, type LoopInput, type RootClient } from "./engine";
+import { STEP_TRIGGER, createWorkflowRun, isCarried, type LoopInput, type RootClient } from "./engine";
 import { AI_META_KEY, readRunInput, workflowActionCatalog, type AiNodeMeta } from "./nodes";
+import { recoveryOf } from "./rerun";
 import { queueRunUpdated } from "./run-events";
 
 const ACTIVE = ["QUEUED", "RUNNING", "WAITING"];
@@ -78,6 +79,7 @@ const RUN_FIELDS = {
   mode: true,
   status: true,
   triggerKind: true,
+  retryOfId: true,
   startedById: true,
   runAsUserId: true,
   createdAt: true,
@@ -96,6 +98,8 @@ async function peopleOf(client: DbClient, rows: readonly RunRow[]) {
 const listItem = (r: RunRow, actorId: string, people: Awaited<ReturnType<typeof peopleOf>>): RunListItem => ({
   id: r.id,
   mode: r.mode,
+  triggerKind: r.triggerKind,
+  retryOfId: r.retryOfId,
   status: r.status,
   paused: isPaused({ ...r, waiting: r._count.nodeRuns }),
   mine: r.startedById === actorId,
@@ -122,9 +126,10 @@ export async function getWorkflowRun(client: DbClient, userId: string, runId: st
   const { actor, workflowId } = await assertWorkflowRunRead(client, userId, runId, "meta");
   const { workflow, ...run } = await client.workflowRun.findUniqueOrThrow({
     where: { id: runId },
-    select: { ...RUN_FIELDS, error: true, nodeExecCount: true, aiCallCount: true, workflow: { select: { name: true, ownerId: true, members: { where: { userId: actor.id }, select: { userId: true, role: true } } } } },
+    select: { ...RUN_FIELDS, error: true, nodeExecCount: true, aiCallCount: true, workflow: { select: { name: true, ownerId: true, archivedAt: true, members: { where: { userId: actor.id }, select: { userId: true, role: true } } } } },
   });
   const item = listItem(run, actor.id, await peopleOf(client, [run]));
+  const reruns = await client.workflowRun.findMany({ where: { workflowId, retryOfId: runId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true, status: true, createdAt: true } });
   return {
     ...item,
     workflowId,
@@ -137,20 +142,23 @@ export async function getWorkflowRun(client: DbClient, userId: string, runId: st
       cancel: ACTIVE.includes(run.status) && canCancelRun(actor, { ...run, workflow }),
       step: item.paused && item.mine && canOnWorkflow(actor, workflow, "trial"),
     },
-    content: canReadRunPayload(actor, workflow, run) ? await contentOf(client, runId) : null,
+    recover: await recoveryOf(client, actor, workflow, run),
+    reruns,
+    canReadAudits: canReadRunAudits(actor, workflow, run),
+    content: canReadRunPayload(actor, workflow, run) ? await contentOf(client, run) : null,
   };
 }
 
-async function contentOf(client: DbClient, runId: string): Promise<RunDetail["content"]> {
+async function contentOf(client: DbClient, run: Pick<RunRow, "id" | "retryOfId" | "createdAt">): Promise<RunDetail["content"]> {
   const { definitionJson, nodeRuns } = await client.workflowRun.findUniqueOrThrow({
-    where: { id: runId },
+    where: { id: run.id },
     select: {
       definitionJson: true,
-      nodeRuns: { where: { status: { not: "PENDING" } }, orderBy: { id: "asc" }, select: { id: true, nodeId: true, iterationKey: true, attempt: true, status: true, durationMs: true, startedAt: true, error: true } },
+      nodeRuns: { where: { status: { not: "PENDING" } }, orderBy: { id: "asc" }, select: { id: true, nodeId: true, iterationKey: true, attempt: true, status: true, durationMs: true, startedAt: true, finishedAt: true, error: true } },
     },
   });
   const parsed = parseDefinitionJson(definitionJson);
-  return { definition: parsed.ok ? parsed.definition : null, nodes: nodeRuns.sort(byStart).map((n) => ({ ...n, error: parseNodeError(n.error) })) };
+  return { definition: parsed.ok ? parsed.definition : null, nodes: nodeRuns.sort(byStart).map(({ finishedAt, ...n }) => ({ ...n, error: parseNodeError(n.error), carried: isCarried(run, { finishedAt }) })) };
 }
 
 /** 一次节点执行的输入、输出与当时可用的变量 */
@@ -166,7 +174,7 @@ export async function getWorkflowRunNode(client: DbClient, userId: string, runId
     expired: false,
     input: row.inputJson ? JSON.parse(row.inputJson) : null,
     ...splitMeta(row.outputJson),
-    variables: parsed.ok ? await variablesAt(client, runId, parsed.definition, row) : [],
+    variables: parsed.ok ? await variablesAt(client, runId, parsed.definition, row, now) : [],
   };
 }
 
@@ -178,7 +186,7 @@ function splitMeta(outputJson: string | null): { output: unknown; ai: AiNodeMeta
 }
 
 /** 节点在那一轮能引用到的值：所在各层循环的本轮变量，以及本层与外层执行过的上游节点 */
-async function variablesAt(client: DbClient, runId: string, definition: WorkflowDefinition, at: { nodeId: string; iterationKey: string }): Promise<RunNodeDetail["variables"]> {
+async function variablesAt(client: DbClient, runId: string, definition: WorkflowDefinition, at: { nodeId: string; iterationKey: string }, now: Date): Promise<RunNodeDetail["variables"]> {
   const nodes = new Map(definition.nodes.map((n) => [n.id, n]));
   const loops: { id: string; index: number; iterationKey: string }[] = [];
   const upstream: { nodeId: string; iterationKey: string }[] = [];
@@ -194,7 +202,7 @@ async function variablesAt(client: DbClient, runId: string, definition: Workflow
     id = parentId;
   }
   const load = (keys: readonly { nodeId: string; iterationKey: string }[], select: { inputJson?: true; outputJson?: true }) =>
-    keys.length ? client.workflowNodeRun.findMany({ where: { runId, OR: keys.map(({ nodeId, iterationKey }) => ({ nodeId, iterationKey })), ...(select.outputJson ? { status: "SUCCEEDED" } : {}) }, orderBy: [{ startedAt: "asc" }, { id: "asc" }], select: { nodeId: true, ...select } }) : [];
+    keys.length ? client.workflowNodeRun.findMany({ where: { runId, OR: keys.map(({ nodeId, iterationKey }) => ({ nodeId, iterationKey })), NOT: { payloadExpiresAt: { lte: now } }, ...(select.outputJson ? { status: "SUCCEEDED" } : {}) }, orderBy: [{ startedAt: "asc" }, { id: "asc" }], select: { nodeId: true, ...select } }) : [];
   const [loopRows, nodeRows] = await Promise.all([load(loops.map((l) => ({ nodeId: l.id, iterationKey: l.iterationKey })), { inputJson: true }), load(upstream, { outputJson: true })]);
   return [
     ...loops.map(({ id, index }) => {

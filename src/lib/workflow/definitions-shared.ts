@@ -28,6 +28,8 @@ export const WORKFLOW_NODE_STATUS: Record<string, StatusMeta> = {
   SKIPPED: { label: "已跳过", color: "gray" },
 };
 
+export const WORKFLOW_RUN_TRIGGER: Record<string, string> = { MANUAL: "手动", STEP: "单步", SCHEDULE: "定时", EVENT: "事件" };
+
 /** 单步执行停在两个节点之间；运行本身的状态是 WAITING */
 export const RUN_PAUSED: StatusMeta = { label: "等待下一步", color: "yellow" };
 
@@ -86,7 +88,7 @@ export type ActionOption = { key: string; label: string; description: string; pa
 
 // ───────────── 运行 ─────────────
 
-export type RunListItem = { id: string; mode: string; status: string; paused: boolean; mine: boolean; startedBy: Person | null; createdAt: Date; startedAt: Date | null; finishedAt: Date | null };
+export type RunListItem = { id: string; mode: string; triggerKind: string; /** 重跑来源的运行 */ retryOfId: string | null; status: string; paused: boolean; mine: boolean; startedBy: Person | null; createdAt: Date; startedAt: Date | null; finishedAt: Date | null };
 
 export type RunNodeItem = {
   id: string;
@@ -98,7 +100,16 @@ export type RunNodeItem = {
   durationMs: number | null;
   startedAt: Date | null;
   error: { code: RunErrorCode; message: string } | null;
+  /** 断点重跑时沿用原运行的结果，这次没有执行 */
+  carried: boolean;
 };
+
+/** 「结果不明」、等人处置的节点 */
+export type UnknownNode = { id: string; title: string; iterationKey: string };
+export type UnknownDecision = "effective" | "retry";
+export type RerunMode = "from_failed" | "full";
+
+export type RunAuditItem = { id: string; action: string; detail: string | null; user: Person | null; createdAt: Date };
 
 export type RunDetail = RunListItem & {
   workflowId: string;
@@ -108,6 +119,11 @@ export type RunDetail = RunListItem & {
   nodeExecCount: number;
   aiCallCount: number;
   can: { open: boolean; cancel: boolean; step: boolean };
+  /** 能做的重跑，与等待处置的节点；没有权限时都为空 */
+  recover: { fromFailed: boolean; full: boolean; unknown: UnknownNode[] };
+  /** 由这次运行重跑出来的，新的在前 */
+  reruns: { id: string; status: string; createdAt: Date }[];
+  canReadAudits: boolean;
   /** 本次运行的流程快照与节点；只给发起人与运行身份本人，其他人为 null */
   content: { definition: WorkflowDefinition | null; nodes: RunNodeItem[] } | null;
 };

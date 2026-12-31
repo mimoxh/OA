@@ -17,6 +17,8 @@ import {
   setWorkflowMember,
 } from "@/lib/workflow/server/definitions";
 import { listWorkflowVersions, previewWorkflowPublish, rollbackWorkflowVersion, submitWorkflowVersion } from "@/lib/workflow/server/publish";
+import { rerunWorkflow, resolveUnknownNode } from "@/lib/workflow/server/rerun";
+import { listRunAudits } from "@/lib/workflow/server/run-audits";
 import { cancelWorkflowRun } from "@/lib/workflow/server/runner";
 import { getWorkflowRun, getWorkflowRunNode, listWorkflowRuns, startTrialRun, stepWorkflowRun } from "@/lib/workflow/server/runs";
 
@@ -138,6 +140,29 @@ export async function stepWorkflowRunAction(input: z.input<typeof stepSchema>) {
 
 export async function cancelWorkflowRunAction(runId: string) {
   return runAction("workflow:view", async (user) => cancelWorkflowRun(db, user.id, parseInput(id, runId)));
+}
+
+const rerunSchema = z.object({ runId: id, mode: z.enum(["from_failed", "full"]) });
+/** 重跑，返回新的运行 */
+export async function rerunWorkflowAction(input: z.input<typeof rerunSchema>) {
+  return runAction("workflow:view", async (user) => {
+    const { runId, mode } = parseInput(rerunSchema, input);
+    return rerunWorkflow(db, user.id, runId, mode);
+  });
+}
+
+const unknownSchema = z.object({ runId: id, nodeRunId: id, decision: z.enum(["effective", "retry"]), output: z.unknown().optional() });
+/** 处置「结果不明」的节点；全部处置完时返回继续执行的新运行 */
+export async function resolveUnknownNodeAction(input: z.input<typeof unknownSchema>) {
+  return runAction("workflow:view", async (user) => resolveUnknownNode(db, user.id, parseInput(unknownSchema, input)));
+}
+
+const auditsSchema = z.object({ runId: id, q: z.string().max(100) });
+export async function listWorkflowRunAuditsAction(input: z.input<typeof auditsSchema>) {
+  return runAction("workflow:view", async (user) => {
+    const { runId, q } = parseInput(auditsSchema, input);
+    return listRunAudits(db, user.id, runId, q);
+  });
 }
 
 export async function listWorkflowRunsAction(workflowId: string) {

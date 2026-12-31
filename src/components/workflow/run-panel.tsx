@@ -13,7 +13,7 @@ import { useAction } from "@/components/ui/use-action";
 import { formatDateTime } from "@/lib/format";
 import type { StatusMeta } from "@/lib/labels";
 import type { ValidationIssue, WorkflowDefinition, WorkflowNode } from "@/lib/workflow/core/types";
-import { WORKFLOW_NODE_STATUS, WORKFLOW_RUN_MODE, type RunDetail, type RunListItem } from "@/lib/workflow/definitions-shared";
+import { WORKFLOW_NODE_STATUS, WORKFLOW_RUN_MODE, WORKFLOW_RUN_TRIGGER, type RunDetail, type RunListItem } from "@/lib/workflow/definitions-shared";
 import { inputControl, parseInputText } from "@/lib/workflow/editor/run-input";
 import { RUN_ERROR_LABELS } from "@/lib/workflow/run-errors";
 import { RunNodeList, RunNodeView, RunStatus } from "./run-detail";
@@ -323,7 +323,7 @@ export function MobileRunEntry({ workflowId, runs }: { workflowId: string; runs:
               <Link href={`/studio/workflows/${workflowId}/runs/${r.id}`} className="flex min-h-12 items-center gap-3 py-2 text-[13px]">
                 <RunStatus run={r} />
                 <span className="min-w-0 flex-1 truncate text-ink-2">
-                  {WORKFLOW_RUN_MODE[r.mode] ?? r.mode}
+                  {WORKFLOW_RUN_MODE[r.mode] ?? r.mode} · {r.retryOfId ? "重跑" : (WORKFLOW_RUN_TRIGGER[r.triggerKind] ?? r.triggerKind)}
                   {r.startedBy && ` · ${r.startedBy.name}`}
                 </span>
                 <span className="shrink-0 font-mono text-[12px] text-ink-3">{formatDateTime(r.createdAt)}</span>

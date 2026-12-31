@@ -5,6 +5,7 @@
  * - 只缺某个节点的权限，或节点所属应用停用：该节点失败并通知所有者，同一版本连续 3 次无人值守运行都因此失败才停用触发。
  *
  * 手动运行的身份是发起人本人，与触发使用的身份无关，因此手动运行出问题时不停用触发。
+ * 重跑也算手动，但沿用原运行的身份（rerun.ts）。
  */
 import "server-only";
 import { USER_ACCESS_INCLUDE, userAccessOf } from "@/lib/auth/access";

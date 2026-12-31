@@ -170,6 +170,8 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 | `ICE_SERVERS` | Google 公共 STUN | 自定义 WebRTC STUN/TURN 列表（JSON 数组） |
 | `LIVEKIT_URL` / `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | 未设置 | 配置后可通过通话令牌接口显式申请 LiveKit SFU JWT |
 | `PUSH_DRIVERS` | `realtime` | 手机推送驱动，逗号分隔；目前只实现了 `realtime`，未知名称告警并忽略 |
+| `AI_WORKFLOW_RUNNER` | 开启 | 设为 `off` 时实时服务不启动 AI 工作流执行器，触发、运行与下面的定时维护都停 |
+| `AI_WORKFLOW_RETENTION` | 只统计 | 节点输入输出保留 30 天。默认只在日志里报告过期的条数；设为 `purge` 才真正清空，清空后无法恢复。运行与节点的元数据不删除（`src/lib/workflow/server/retention.ts`） |
 | `OA_UPDATE_*` / `OA_UPDATER_*` / `OA_IMAGE_*` | 未设置 | 新版本检查、一键更新与镜像构建信息（`src/lib/update/`，配置见 `docs/NAS_DEPLOY.md` 7.5）。后台检查只在带 `OA_IMAGE_COMMIT` 的生产镜像里默认开启，由 `src/instrumentation.ts` 启动 |
 
 `docker-compose.yml` 提供可选的 `redis:7` 与 `postgres:16`（默认开发不需要启动）。

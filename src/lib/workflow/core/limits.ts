@@ -27,6 +27,11 @@ export const MAX_DEFINITION_DEPTH = 64;
 /** 一次校验最多返回的错误条数 */
 export const MAX_ISSUES = 200;
 
+/** 节点输入输出正文保留的天数，到期后清空，执行记录保留 */
+export const NODE_PAYLOAD_RETENTION_DAYS = 30;
+/** 运行元数据（状态、耗时、错误类别）至少保留的天数。目前到期只统计、不删除 */
+export const RUN_METADATA_RETENTION_DAYS = 180;
+
 /** 所有执行器合计同时执行的运行数，等待中的运行不计 */
 export const MAX_CONCURRENT_RUNS = 3;
 export const MAX_RUNS_PER_WORKFLOW = 1;
