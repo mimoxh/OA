@@ -1,0 +1,90 @@
+import "server-only";
+import { applyPatch, diffDefinitions } from "../../core/patch";
+import type { ValidationIssue, WorkflowDefinition, WorkflowEdge } from "../../core/types";
+import { validateDefinition } from "../../core/validate";
+import { assertWorkflowAccess } from "../access";
+import { WorkflowDefinitionError, saveWorkflowDraft } from "../definitions";
+import type { RootClient } from "../engine";
+import { briefOf, loadDraft, type NodeBrief } from "./draft";
+import { HIDDEN } from "./redact";
+
+type EdgeBrief = Pick<WorkflowEdge, "id" | "source" | "target" | "sourceHandle">;
+
+export type DraftPatchResult = {
+  /** 可以返回给调用方、写进审计：只说改了哪些节点的哪些字段，不含内容 */
+  result: {
+    workflowId: string;
+    baseRevision: number;
+    /** 接着改时作为下一次的 baseRevision */
+    draftRevision: number;
+    changes: {
+      added: NodeBrief[];
+      removed: NodeBrief[];
+      updated: (NodeBrief & { fields: string[] })[];
+      addedEdges: EdgeBrief[];
+      removedEdges: EdgeBrief[];
+    };
+  };
+  /**
+   * 撤销用：原样传给 saveWorkflowDraft，草稿在这之后又被改过时会因修订号不符而拒绝。
+   * 含完整的原草稿（提示词，可能还有写死的凭据），只能留在服务端，不能返回给模型或接口。
+   */
+  restore: { definition: WorkflowDefinition; baseRevision: number };
+};
+
+/** 补丁不成立，草稿没有改动 */
+export class WorkflowPatchError extends WorkflowDefinitionError {
+  constructor(
+    /** 第几步，从 0 起；ops 整体不合法，或每步都成立但合起来不合法时为 null */
+    readonly op: number | null,
+    issues: readonly ValidationIssue[],
+  ) {
+    super("invalid_definition", `${op === null ? "" : `第 ${op + 1} 步：`}${issues[0].message}。草稿没有改动`, issues);
+    this.name = "WorkflowPatchError";
+  }
+}
+
+const invalidInput = (message: string) => new WorkflowDefinitionError("invalid_input", message);
+
+/** 读节点时遮住的内容写回来会盖掉原来的值 */
+function rejectHidden(ops: unknown): void {
+  const at = Array.isArray(ops) ? ops.findIndex((op) => JSON.stringify(op)?.includes(HIDDEN)) : -1;
+  if (at >= 0) throw new WorkflowPatchError(at, [{ code: "invalid_schema", message: `内容里有被遮住的「${HIDDEN}」，请不要改这个字段` }]);
+}
+
+/**
+ * 按补丁修改草稿：全部成立才写入一次。baseRevision 是读到的 draftRevision，不是最新的就拒绝；
+ * 读取之后又被别人保存过的，由 saveWorkflowDraft 在写入时按同一个修订号拦下。
+ */
+export async function patchWorkflowDraft(root: RootClient, userId: string, workflowId: string, { baseRevision, ops }: { baseRevision: number; ops: unknown }): Promise<DraftPatchResult> {
+  await assertWorkflowAccess(root, userId, workflowId, "edit");
+  if (!Number.isSafeInteger(baseRevision)) throw invalidInput("baseRevision 必须是读取草稿时得到的修订号");
+  const { draft: before, draftRevision: current } = await loadDraft(root, userId, workflowId);
+  if (current !== baseRevision) throw new WorkflowDefinitionError("draft_conflict", "草稿已被更新，请重新读取后再改");
+  rejectHidden(ops);
+
+  const applied = applyPatch(before, ops);
+  if (!applied.ok) throw new WorkflowPatchError(applied.op, applied.issues);
+  const checked = validateDefinition(applied.definition, { mode: "draft" });
+  if (!checked.ok) throw new WorkflowPatchError(null, checked.issues);
+  const diff = diffDefinitions(before, checked.definition);
+  if (diff.empty) throw invalidInput("补丁没有带来任何修改");
+
+  const { draftRevision } = await saveWorkflowDraft(root, userId, workflowId, { definition: checked.definition, baseRevision });
+  const edge = ({ id, source, target, sourceHandle }: WorkflowEdge): EdgeBrief => ({ id, source, target, ...(sourceHandle ? { sourceHandle } : {}) });
+  return {
+    result: {
+      workflowId,
+      baseRevision,
+      draftRevision,
+      changes: {
+        added: diff.added.map(briefOf),
+        removed: diff.removed.map(briefOf),
+        updated: diff.updated.map(({ after, fields }) => ({ ...briefOf(after), fields: fields.map((f) => f.field) })),
+        addedEdges: diff.addedEdges.map(edge),
+        removedEdges: diff.removedEdges.map(edge),
+      },
+    },
+    restore: { definition: before, baseRevision: draftRevision },
+  };
+}

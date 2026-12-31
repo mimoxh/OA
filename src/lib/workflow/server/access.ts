@@ -66,7 +66,7 @@ export class WorkflowAccessError extends Error {
 const forbidden = (message: string) => new WorkflowAccessError(403, "forbidden", message);
 const missingPermission = (perm: Permission) => forbidden(`没有执行该操作的权限（需要 ${perm}）`);
 const workflowNotFound = () => new WorkflowAccessError(404, "not_found", "流程不存在或无权访问");
-const runNotFound = () => new WorkflowAccessError(404, "not_found", "运行记录不存在或无权访问");
+export const runNotFound = () => new WorkflowAccessError(404, "not_found", "运行记录不存在或无权访问");
 
 /** 只能由 loadWorkflowActor 得到：权限来自数据库现值，不用会话里的旧值 */
 export type WorkflowActor = { id: string; permissions: readonly Permission[] };

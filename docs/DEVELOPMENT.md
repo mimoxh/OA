@@ -139,6 +139,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 - 连接、MCP Server、Skill 有引用时不能删除，范围见 `server/references.ts`；历史版本不算引用。引用列表里打不开的流程只给数量，不给名称，`workflow:manage` 也一样。
 - MCP 工具的读写只认管理员的标注，对方自称的 `readOnlyHint` 只展示。只读的试运行会真实调用、中断后重做；其余一律按写入。发布时固定一份，与现值不一致时按写入。
 - MCP 返回的内容不能进入 AI 的系统提示词（`core/untrusted.ts`），开启了状态码分支的 HTTP 节点的响应内容同样不能。新增会转手外部内容的节点时，要在这里标出来。
+- 给模型或外部接口用的工作流工具都走 `server/tools/`，不要在入口里另写权限、遮蔽或加锁。摘要只取编号、类型、名称与连线，`JSON.stringify` 后不超过 12000 字符；新增节点类型时不要往摘要里加配置内容。`patchWorkflowDraft` 返回的 `restore` 含完整原草稿，只能留在服务端。
 - AI 节点有两种模式（`core/ai-mode.ts`）：没有 `mode` 时复用内置助手，`direct` 为直选模型服务，不需要 `ai:use`，也不带助手的提示词。能直选的是已启用的系统级服务与本人的个人服务，Hermes 除外；选项、保存、送审与运行都用 `server/model-providers.ts` 判断。草稿保留另一种模式填过的内容，送审时用 `currentModeOnly` 去掉。服务的地址与密钥不进选项、运行详情和错误。
 - 工作流里调用模型只走 `server/usage.ts` 的 `callModel`：成功、失败、超时与取消都在 `WorkflowAiUsage` 记一行，不记提示词与回答，服务没返回的用量为空。各模型的输出上限与是否接受 `temperature` 集中在 `src/lib/ai/model-limits.ts`。
 - 无人值守（定时、事件等）的运行失败时通知所有者（`server/failure-notify.ts`），同一流程同一错误类别 1 小时内合并为一条；身份失效与停用触发由 `identity.ts` 通知。通知里只写错误类别，不写节点的错误明细。
