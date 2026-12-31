@@ -40,16 +40,12 @@ const inputOf = ({ prefixes, ...form }: Form): WorkflowConnectionInput => ({
 
 const SECRET_LABEL: Record<Exclude<ConnectionAuthKind, "NONE">, string> = { BEARER: "Token", HEADER: "请求头的值", BASIC: "密码" };
 
-function ConnectionFields({ form, setForm, secretMask }: { form: Form; setForm: (form: Form) => void; secretMask: string | null }) {
-  const set = (patch: Partial<Form>) => setForm({ ...form, ...patch });
+type AuthForm = Pick<WorkflowConnectionInput, "authKind" | "authName" | "secret">;
+
+/** 认证方式与凭据，HTTP 连接与 MCP Server 共用 */
+export function AuthFields({ form, set, secretMask }: { form: AuthForm; set: (patch: Partial<AuthForm>) => void; secretMask: string | null }) {
   return (
     <>
-      <Field label="连接名称" required>
-        <Input name="name" value={form.name} maxLength={CONNECTION_NAME_MAX} placeholder="例如：工单系统" onChange={(e) => set({ name: e.target.value })} />
-      </Field>
-      <Field label="基础地址" required hint="流程只能填写它后面的路径">
-        <Input name="baseUrl" type="url" className="font-mono" value={form.baseUrl} placeholder="https://api.example.com/v1" onChange={(e) => set({ baseUrl: e.target.value })} />
-      </Field>
       <Field label="认证方式">
         <Select name="authKind" value={form.authKind} onChange={(e) => set({ authKind: e.target.value as ConnectionAuthKind })}>
           {CONNECTION_AUTH_KINDS.map((kind) => (
@@ -69,6 +65,30 @@ function ConnectionFields({ form, setForm, secretMask }: { form: Form; setForm: 
           <Input name="secret" type="password" autoComplete="new-password" value={form.secret} onChange={(e) => set({ secret: e.target.value })} />
         </Field>
       )}
+    </>
+  );
+}
+
+export function PrivateNetworkField({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <div>
+      <Checkbox label="允许访问内网" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <p className="mt-1 text-xs text-ink-3">只在目标是可信的本机或局域网服务时开启。云元数据与链路本地地址始终拦截。</p>
+    </div>
+  );
+}
+
+function ConnectionFields({ form, setForm, secretMask }: { form: Form; setForm: (form: Form) => void; secretMask: string | null }) {
+  const set = (patch: Partial<Form>) => setForm({ ...form, ...patch });
+  return (
+    <>
+      <Field label="连接名称" required>
+        <Input name="name" value={form.name} maxLength={CONNECTION_NAME_MAX} placeholder="例如：工单系统" onChange={(e) => set({ name: e.target.value })} />
+      </Field>
+      <Field label="基础地址" required hint="流程只能填写它后面的路径">
+        <Input name="baseUrl" type="url" className="font-mono" value={form.baseUrl} placeholder="https://api.example.com/v1" onChange={(e) => set({ baseUrl: e.target.value })} />
+      </Field>
+      <AuthFields form={form} set={set} secretMask={secretMask} />
       <fieldset>
         <legend>
           <Label required>允许的请求方法</Label>
@@ -87,10 +107,7 @@ function ConnectionFields({ form, setForm, secretMask }: { form: Form; setForm: 
       <Field label="允许的路径前缀" required hint="每行一个，从基础地址之后算起；/tickets 包含 /tickets/1，不包含 /tickets-old。填 / 表示不限">
         <Textarea name="prefixes" className="font-mono" value={form.prefixes} placeholder={"/tickets\n/users"} onChange={(e) => set({ prefixes: e.target.value })} />
       </Field>
-      <div>
-        <Checkbox label="允许访问内网" checked={form.allowPrivateNetwork} onChange={(e) => set({ allowPrivateNetwork: e.target.checked })} />
-        <p className="mt-1 text-xs text-ink-3">只在目标是可信的本机或局域网服务时开启。云元数据与链路本地地址始终拦截。</p>
-      </div>
+      <PrivateNetworkField checked={form.allowPrivateNetwork} onChange={(allowPrivateNetwork) => set({ allowPrivateNetwork })} />
     </>
   );
 }

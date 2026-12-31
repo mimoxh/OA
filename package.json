@@ -38,6 +38,7 @@
     "@hocuspocus/provider": "^4.9.0",
     "@hocuspocus/server": "^4.9.0",
     "@hocuspocus/transformer": "^4.9.0",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@prisma/adapter-better-sqlite3": "^7.10.1",
     "@prisma/client": "^7.10.1",
     "@tiptap/core": "^3.34.0",

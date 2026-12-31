@@ -322,9 +322,9 @@ describe("HTTP 节点：凭据与试运行", () => {
   });
 
   it("其他阶段 B 节点还没有适配器，照旧不能运行", async () => {
-    assert.ok(NODE_ADAPTERS.http);
-    assert.deepEqual([NODE_ADAPTERS.mcp, NODE_ADAPTERS.skill, NODE_ADAPTERS.approval], [undefined, undefined, undefined]);
-    assert.equal((await run(line(raw("m", "mcp", { serverId: "s", toolName: "t", args: [] })))).code, "node_not_available");
+    assert.ok(NODE_ADAPTERS.http && NODE_ADAPTERS.mcp);
+    assert.deepEqual([NODE_ADAPTERS.skill, NODE_ADAPTERS.approval], [undefined, undefined]);
+    assert.equal((await run(line(raw("k", "skill", { skillId: "s", args: [] })))).code, "node_not_available");
   });
 });
 

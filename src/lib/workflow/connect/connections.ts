@@ -38,13 +38,18 @@ export class WorkflowConnectionError extends Error {
 
 const invalid = (message: string) => new WorkflowConnectionError("invalid_input", message);
 
-const inputSchema = z.object({
+/** 名称、认证与内网放行，HTTP 连接与 MCP Server 相同 */
+export const connectionFields = {
   name: z.string().trim().min(1, "请填写连接名称").max(CONNECTION_NAME_MAX, `连接名称最多 ${CONNECTION_NAME_MAX} 个字`),
-  baseUrl: z.string().trim().min(1, "请填写基础地址").max(2000, "基础地址过长"),
   authKind: z.enum(CONNECTION_AUTH_KINDS, "认证方式不正确"),
   authName: z.string().trim().max(200, "请求头名称或用户名过长"),
   secret: z.string().max(8000, "凭据过长"),
   allowPrivateNetwork: z.boolean(),
+};
+
+const inputSchema = z.object({
+  ...connectionFields,
+  baseUrl: z.string().trim().min(1, "请填写基础地址").max(2000, "基础地址过长"),
   allowedMethods: z.array(z.enum(CONNECTION_METHODS, "请求方法不正确")).min(1, "至少允许一种请求方法"),
   allowedPathPrefixes: z.array(z.string().trim().max(500, "路径前缀过长")).min(1, "至少填写一个路径前缀，填 / 表示不限").max(50, "路径前缀最多 50 个"),
 });
@@ -103,10 +108,10 @@ function assertSecret(kind: ConnectionAuthKind, secret: string): void {
   if (kind === "BASIC" ? /[\u0000-\u001f\u007f]/.test(secret) : !/^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/.test(secret)) throw invalid("凭据包含不能用于请求头的字符，请检查是否多复制了换行或空格");
 }
 
-/** 校验并转成要保存的列；current 为编辑前的行 */
-function toColumns(raw: WorkflowConnectionInput, current: WorkflowConnection | null) {
-  const input = parseInput(inputSchema, raw);
-  const url = normalizeBaseUrl(input.baseUrl, input.allowPrivateNetwork);
+type StoredAuth = Pick<WorkflowConnection, "authKind" | "authName" | "secretEncrypted">;
+
+/** 校验认证方式并加密凭据；current 为编辑前的认证与地址，凭据留空时沿用 */
+export function authColumns(input: { authKind: ConnectionAuthKind; authName: string; secret: string }, url: URL, current: (StoredAuth & { url: string }) | null): StoredAuth {
   const kind = input.authKind;
   const authName = normalizeAuthName(kind, input.authName);
 
@@ -117,20 +122,24 @@ function toColumns(raw: WorkflowConnectionInput, current: WorkflowConnection | n
       secretEncrypted = encryptApiKey(input.secret);
     } else if (!current?.secretEncrypted) {
       throw invalid("请填写凭据");
-    } else if (current.authKind !== kind || parseUrlBounded(current.baseUrl)?.origin !== url.origin) {
+    } else if (current.authKind !== kind || parseUrlBounded(current.url)?.origin !== url.origin) {
       // 否则改一下地址就能让 OA 把原凭据发到别的服务器
       throw invalid("更换服务器或认证方式后，请重新填写凭据");
     } else {
       secretEncrypted = current.secretEncrypted;
     }
   }
+  return { authKind: kind, authName, secretEncrypted };
+}
 
+/** 校验并转成要保存的列；current 为编辑前的行 */
+function toColumns(raw: WorkflowConnectionInput, current: WorkflowConnection | null) {
+  const input = parseInput(inputSchema, raw);
+  const url = normalizeBaseUrl(input.baseUrl, input.allowPrivateNetwork);
   return {
     name: input.name,
     baseUrl: url.toString().replace(/\/$/, ""),
-    authKind: kind,
-    authName,
-    secretEncrypted,
+    ...authColumns(input, url, current && { ...current, url: current.baseUrl }),
     allowPrivateNetwork: input.allowPrivateNetwork,
     allowedMethodsJson: JSON.stringify(unique(input.allowedMethods)),
     allowedPathPrefixesJson: JSON.stringify(unique(input.allowedPathPrefixes.map(normalizePrefix))),
@@ -222,7 +231,8 @@ export function deleteWorkflowConnection(client: RootClient, userId: string, id:
   });
 }
 
-function authHeaders(c: WorkflowConnection): Record<string, string> {
+/** 认证请求头，含明文凭据 */
+export function authHeaders(c: StoredAuth & { name: string }): Record<string, string> {
   if (c.authKind === "NONE") return {};
   let secret: string | null;
   try {
