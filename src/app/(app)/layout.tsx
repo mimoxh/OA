@@ -56,6 +56,7 @@ export default async function AppLayout({ children }: LayoutProps<"/">) {
                 enabledApps={enabledApps}
                 railPins={user.railPins}
                 railOrder={user.railOrder}
+                railMore={rail.more}
                 projects={rail.projects}
                 recentDocs={rail.recentDocs}
                 showOrca={rail.showOrca}

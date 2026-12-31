@@ -130,7 +130,7 @@ export const NAV_MODULES: NavModule[] = [
 ];
 
 /**
- * 「AI 协作」入口（左侧栏、手机工作台、命令面板共用）：有 ai:use 进协作中心；只有 workflow:view 时直接进工作流。
+ * 手机工作台「AI 协作」入口与命令面板共用（左侧栏的「工作流」是单独一项）：有 ai:use 进协作中心；只有 workflow:view 时直接进工作流。
  * 都没有时返回 null，不显示入口。
  */
 export function studioEntry(permissions: readonly string[]): { href: string; ai: boolean; workflows: boolean } | null {
