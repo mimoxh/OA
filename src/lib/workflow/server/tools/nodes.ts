@@ -21,7 +21,7 @@ export type WorkflowNodeView = {
 /** 太短的不逐字替换，否则会把正常内容换得面目全非 */
 const MIN_KNOWN = 4;
 
-/** 节点引用的连接、MCP Server 或模型服务的地址与密钥：有人可能把它们抄进了配置 */
+/** 节点引用的连接、MCP Server、外部数据库或模型服务的地址与密钥：有人可能把它们抄进了配置 */
 async function referencedSecrets(client: DbClient, node: WorkflowNode): Promise<string[]> {
   const found: { url: string; cipher: string | null }[] = [];
   if (node.type === "http" && node.config.connectionId) {
@@ -30,6 +30,9 @@ async function referencedSecrets(client: DbClient, node: WorkflowNode): Promise<
   } else if (node.type === "mcp" && node.config.serverId) {
     const s = await client.workflowMcpServer.findUnique({ where: { id: node.config.serverId }, select: { url: true, secretEncrypted: true } });
     if (s) found.push({ url: s.url, cipher: s.secretEncrypted });
+  } else if (node.type === "sql" && node.config.source === "external" && node.config.databaseId) {
+    const d = await client.workflowDatabase.findUnique({ where: { id: node.config.databaseId }, select: { host: true, secretEncrypted: true } });
+    if (d) found.push({ url: d.host ?? "", cipher: d.secretEncrypted });
   } else if (node.type === "ai") {
     const { agentId, providerId } = node.config;
     const providers = await client.aiProvider.findMany({ where: { OR: [{ id: providerId ?? "" }, { agents: { some: { id: agentId ?? "" } } }] }, select: { baseUrl: true, apiKeyEncrypted: true } });

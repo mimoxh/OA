@@ -199,6 +199,7 @@ export const APPROVAL_FLOW_TEMPLATES: ApprovalFlowTemplate[] = [
       { name: "version", label: "版本", type: "text" },
       { name: "runAs", label: "运行身份", type: "text" },
       { name: "sideEffects", label: "有副作用的操作", type: "textarea" },
+      { name: "contents", label: "脚本、SQL、等待与子流程", type: "textarea" },
       { name: "unattended", label: "无人值守时", type: "textarea" },
       { name: "note", label: "这次改了什么", type: "textarea" },
       { name: "dependencies", label: "锁定的能力", type: "textarea" },

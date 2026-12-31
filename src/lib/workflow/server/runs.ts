@@ -14,7 +14,7 @@ import { validateDefinition } from "../core/validate";
 import type { RunDetail, RunListItem, RunNodeDetail, RunPage, RunsOverview } from "../definitions-shared";
 import { RERUN_FILTER, type RunFilter } from "../run-filter";
 import { RUN_ERROR_LABELS, parseNodeError, type RunErrorCode } from "../run-errors";
-import { WorkflowAccessError, assertWorkflowAccess, assertWorkflowRunRead, canCancelRun, canOnWorkflow, canReadRunAudits, canReadRunPayload } from "./access";
+import { WorkflowAccessError, assertSqlAllowed, assertWorkflowAccess, assertWorkflowRunRead, canCancelRun, canOnWorkflow, canReadRunAudits, canReadRunPayload } from "./access";
 import { WorkflowDefinitionError } from "./definitions";
 import { STEP_TRIGGER, createWorkflowRun, isCarried, type LoopInput, type RootClient } from "./engine";
 import { AI_META_KEY, readRunInput, workflowActionCatalog, type AiNodeMeta } from "./nodes";
@@ -42,6 +42,7 @@ export async function startTrialRun(root: RootClient, userId: string, workflowId
     const parsed = parseDefinitionJson(workflow.draftJson);
     const checked = parsed.ok ? validateDefinition(parsed.definition, { mode: "trial", actions: workflowActionCatalog() }) : parsed;
     if (!checked.ok) throw new WorkflowDefinitionError("invalid_definition", `流程还不能试运行：${checked.issues[0].message}`, checked.issues);
+    assertSqlAllowed(actor, checked.definition);
     const start = checked.definition.nodes.find((n) => n.type === "start")!;
     const { value, problems } = readRunInput(start.config.fields, input.input);
     if (problems.length) throw new WorkflowDefinitionError("invalid_input", `运行输入不正确：${problems.join("；")}`);

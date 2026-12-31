@@ -2,6 +2,7 @@
 import { describeSchedule } from "@/lib/ai/agent-proactive-shared";
 import { TASK_PRIORITY, TASK_STATUS, type StatusMeta } from "@/lib/labels";
 import type { TypeDecl, WorkflowDefinition } from "./core/types";
+import type { DatabaseAccessMode, DatabaseKind } from "./connect/databases-shared";
 import type { SkillKind, SkillOptions, SkillParam } from "./connect/skills-shared";
 import type { ParamField } from "./editor/param-fields";
 import type { RiskLevel } from "./publish-shared";
@@ -103,7 +104,19 @@ export type ActionOption = { key: string; label: string; description: string; ef
 /** 人工审批节点可选的流程与它的表单字段 */
 export type ApprovalFlowOption = { key: string; name: string; fields: { name: string; label: string; type: string; required: boolean; options?: string[] }[] };
 
+/** SQL 节点可选的外部数据库，不含地址 */
+export type DatabaseOption = { id: string; name: string; kind: DatabaseKind; accessMode: DatabaseAccessMode };
+
+/** 子流程节点可选的流程：本人此刻能运行的已发布版本，与它的输入 */
+export type SubflowOption = { id: string; name: string; version: number; fields: { key: string; label: string | null; type: TypeDecl; required: boolean }[] };
+
 export type EditorOptions = Omit<SkillOptions, "tools"> & {
+  /** 能否使用 SQL 节点（workflow:manage）；不能时下面两项为空 */
+  canUseSql: boolean;
+  databases: DatabaseOption[];
+  /** SQL 节点能查询的 OA 数据 */
+  oaTables: { name: string; label: string; columns: readonly string[] }[];
+  subflows: SubflowOption[];
   providers: ProviderOption[];
   /** 已启用的 MCP 工具，带上填写参数用的控件 */
   tools: (SkillOptions["tools"][number] & { fields: ParamField[] })[];

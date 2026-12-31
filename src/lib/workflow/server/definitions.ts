@@ -14,6 +14,7 @@ import type { ValidationIssue, WorkflowDefinition, WorkflowNode } from "../core/
 import { validateDefinition } from "../core/validate";
 import {
   WORKFLOW_MEMBER_ROLES,
+  assertSqlAllowed,
   assertWorkflowAccess,
   assertWorkflowPermission,
   canOnWorkflow,
@@ -25,7 +26,7 @@ import {
   type WorkflowMemberRole,
   type WorkflowRole,
 } from "./access";
-import { assertSubflowsAllowed, subflowBlocker } from "./subflow-guard";
+import { SubflowError, assertSubflowsAllowed, subflowBlocker } from "./subflow-guard";
 import { providerIssues } from "./model-providers";
 import { rescheduleTriggers } from "./trigger-config";
 
@@ -212,7 +213,7 @@ export async function createWorkflow(root: RootClient, userId: string, input: { 
 /**
  * 保存草稿。baseRevision 是打开或上次保存时得到的修订号，与库里不同说明别人已保存过，抛 draft_conflict，不覆盖。
  * 草稿期就不允许非法引用与超限的内容（见 core/validate.ts），这时抛 invalid_definition 并带上逐条错误。
- * AI 节点新选的模型服务须是保存的人能用的；草稿里原来就有的不拦，否则别的编辑者没法改其他内容。
+ * 含有 SQL 节点时另需 workflow:manage，不论是不是这次加的。AI 节点新选的模型服务须是保存的人能用的；草稿里原来就有的不拦，否则别的编辑者没法改其他内容。
  */
 export async function saveWorkflowDraft(root: RootClient, userId: string, workflowId: string, input: { definition: unknown; baseRevision: number }): Promise<{ draftRevision: number }> {
   // 先过权限再校验内容，外人拿不到「内容不合法」与「流程不存在」的区别
@@ -222,14 +223,22 @@ export async function saveWorkflowDraft(root: RootClient, userId: string, workfl
   if (!checked.ok) throw refuse(checked.issues);
   const draftRevision = input.baseRevision + 1;
   return root.$transaction(async (tx) => {
-    await openForChange(tx, userId, workflowId, "edit");
-    await assertSubflowsAllowed(tx, workflowId, checked.definition);
+    const { actor } = await openForChange(tx, userId, workflowId, "edit");
+    assertSqlAllowed(actor, checked.definition);
+    await checkSubflows(tx, workflowId, checked.definition);
     const { draftJson } = await tx.workflow.findUniqueOrThrow({ where: { id: workflowId }, select: { draftJson: true } });
     const unusable = await providerIssues(tx, userId, checked.definition, draftJson);
     if (unusable.length) throw refuse(unusable);
     const { count } = await tx.workflow.updateMany({ where: { id: workflowId, draftRevision: input.baseRevision }, data: { draftJson: JSON.stringify(checked.definition), draftRevision } });
     if (!count) throw new WorkflowDefinitionError("draft_conflict", "草稿已被其他人更新，请刷新后再改");
     return { draftRevision };
+  });
+}
+
+/** 防环与层数，不允许时说明原因 */
+export async function checkSubflows(client: DbClient, workflowId: string, definition: WorkflowDefinition): Promise<void> {
+  await assertSubflowsAllowed(client, workflowId, definition).catch((e: unknown) => {
+    throw e instanceof SubflowError ? invalidInput(e.message) : e;
   });
 }
 

@@ -17,7 +17,7 @@ import { SCHEMA_VERSION, fieldKey, parseDefinitionJson, typeDecl, utf8Bytes } fr
 import type { WorkflowDefinition, WorkflowNode } from "../core/types";
 import { validateDefinition } from "../core/validate";
 import { pinSkill, pinnedRevision, skillNodesOf, skillPinProblem } from "../editor/skill-pin";
-import { WorkflowAccessError, assertWorkflowAccess, assertWorkflowPermission, canOnWorkflow, workflowScopeWhere } from "../server/access";
+import { SQL_NEEDS_MANAGE, WorkflowAccessError, assertSqlAllowed, assertWorkflowAccess, assertWorkflowPermission, canOnWorkflow, canUseSqlNodes, workflowScopeWhere } from "../server/access";
 import { listWorkflowAgents } from "../server/nodes/ai";
 import { httpNode } from "../server/nodes/http";
 import { workflowActionCatalog, workflowActionOptions } from "../server/nodes/oa-read";
@@ -370,6 +370,10 @@ export async function upgradeSkillInDrafts(client: RootClient, userId: string, s
       continue;
     }
     if (skillNodesOf(parsed.definition, skillId).every((n) => pinnedRevision(n.config) === revision)) continue;
+    if (!canUseSqlNodes(actor, parsed.definition)) {
+      result.incompatible.push({ ...item, reason: SQL_NEEDS_MANAGE });
+      continue;
+    }
     const reason = skillPinProblem(parsed.definition, skillId, content.params) ?? changedParam(parsed.definition, skillId, contents, content);
     if (reason) {
       result.incompatible.push({ ...item, reason });
@@ -377,7 +381,8 @@ export async function upgradeSkillInDrafts(client: RootClient, userId: string, s
     }
     const saved = await client.$transaction(async (tx) => {
       // 权限可能在读取之后变了，写之前按现值再查一次
-      await assertWorkflowAccess(tx, userId, w.id, "edit");
+      const { actor: current } = await assertWorkflowAccess(tx, userId, w.id, "edit");
+      assertSqlAllowed(current, parsed.definition);
       const { count } = await tx.workflow.updateMany({
         where: { id: w.id, archivedAt: null, draftRevision: w.draftRevision },
         data: { draftJson: JSON.stringify(pinSkill(parsed.definition, skillId, revision)), draftRevision: w.draftRevision + 1 },

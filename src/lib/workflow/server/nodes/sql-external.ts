@@ -124,7 +124,7 @@ function validate({ config }: SqlExternalNode): string | null {
 
 /**
  * load 按编号读出登记的数据库，不存在或已停用时返回 null；正式使用时传 connect/databases.ts 的 loadExternalDatabase。
- * 形状与 NodeAdapter 相同；schema 加入 sql 节点后按 config.source 与 sqlOaNode 二选一。
+ * 形状与 NodeAdapter 相同；与 sqlOaNode 按 config.source 二选一，见 sql-node.ts。
  */
 export function externalSqlNode(load: (client: RootClient, databaseId: string) => Promise<ExternalDatabase | null>) {
   const run = async ({ client, input, signal }: Execution, dryRun: boolean): Promise<NodeResult> => {

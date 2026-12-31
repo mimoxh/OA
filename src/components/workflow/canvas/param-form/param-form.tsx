@@ -55,7 +55,7 @@ function ModeSwitch({ label, mode, onChange }: { label: string; mode: Mode; onCh
 }
 
 /** 一个参数。显示方式由表达式本身决定，不另外保存；只有用户动手时才调用 onChange */
-function ParamInput({ param, field, value, onChange }: { param: ParamItem; field: string; value: string; onChange: (value: string) => void }) {
+export function ParamInput({ param, field, value, onChange }: { param: ParamItem; field: string; value: string; onChange: (value: string) => void }) {
   const { control, label, required, hint, typeHint, placeholder } = param;
   const [picked, setPicked] = useState<Mode | null>(null);
   const ids = refValues(control, value);

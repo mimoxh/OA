@@ -27,6 +27,13 @@ export function delayProblem(config: DelayConfig): string | null {
   return config.amount * DELAY_UNITS[config.unit].ms > MAX_DELAY_MS ? `等待时长${TOO_LONG}` : null;
 }
 
+/** 一句话说明等多久，节点卡片与送审单共用。时刻是写死的文本时去掉引号 */
+export function delayRule(config: DelayConfig): string {
+  if (config.mode === "duration") return `等待 ${config.amount} ${DELAY_UNITS[config.unit].label}`;
+  const until = config.until.trim().replace(/^(["'])(.*)\1$/, "$2");
+  return until ? `等到 ${until}（${DEFAULT_TIME_ZONE}）` : "还没有填写等到什么时候";
+}
+
 const format = (ms: number, pattern: string) => (formatDate(ms, pattern, DEFAULT_TIME_ZONE) as { text: string }).text;
 /** 给人看的时刻 */
 export const delayText = (ms: number): string => format(ms, "YYYY-MM-DD HH:mm:ss");

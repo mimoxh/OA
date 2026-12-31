@@ -16,7 +16,7 @@ export function SideEffectList({ items }: { items: readonly SideEffectItem[] }) 
             ))}
           </div>
           <div className="mt-0.5 text-[13px] text-ink-2 [overflow-wrap:anywhere]">
-            {SIDE_EFFECT_KIND[i.kind]} · <span className={i.kind === "action" || i.kind === "approval" ? undefined : "font-mono"}>{i.target}</span>
+            {SIDE_EFFECT_KIND[i.kind]} · <span className={i.kind === "action" || i.kind === "approval" || i.kind === "sql" ? undefined : "font-mono"}>{i.target}</span>
           </div>
           <div className="mt-0.5 text-[12.5px] text-ink-3">
             {i.handling}

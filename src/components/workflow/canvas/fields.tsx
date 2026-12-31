@@ -11,6 +11,7 @@ import type { TypeDecl } from "@/lib/workflow/core/types";
 import { availableReferences } from "@/lib/workflow/core/validate";
 import { nodeTitle } from "@/lib/workflow/editor/node-catalog";
 import { referenceText } from "@/lib/workflow/editor/references";
+import { CodeEditor } from "../code-editor";
 import { useDefinition, useEditor } from "./context";
 import { FunctionReference } from "./param-form/function-reference";
 
@@ -259,6 +260,30 @@ export function ListField<T>({ label, field, items, onChange, create, addLabel, 
         {!items.length && <p className="py-2.5 text-[13px] text-ink-3">还没有添加</p>}
       </div>
     </section>
+  );
+}
+
+/** 名称 + 表达式的列表：结束节点的输出、脚本的输入、SQL 的参数 */
+export function PairsField({ label, addLabel, prefix, field, items, onChange }: { label: string; addLabel: string; prefix: string; field: string; items: readonly { key: string; value: string }[]; onChange: (items: { key: string; value: string }[]) => void }) {
+  return (
+    <ListField label={label} field={field} items={items} onChange={onChange} create={() => ({ key: freshName(prefix, items.map((o) => o.key)), value: "" })} addLabel={addLabel} itemLabel={(o) => `${label} ${o.key}`}>
+      {(o, set, i) => (
+        <>
+          <TextField field={`${field}.${i}.key`} label="名称" hideLabel mono placeholder="名称" value={o.key} onChange={(key) => set({ ...o, key })} />
+          <ExpressionField field={`${field}.${i}.value`} label="值" placeholder="表达式，如 nodes.ai_1.text" value={o.value} onChange={(value) => set({ ...o, value })} />
+        </>
+      )}
+    </ListField>
+  );
+}
+
+/** 带行号的代码框，JS 与 SQL 节点用 */
+export function CodeField({ field, value, onChange, maxLength, placeholder, ...frame }: Common & { value: string; onChange: (v: string) => void; maxLength: number; placeholder?: string }) {
+  const c = useFieldControl(field);
+  return (
+    <Frame id={c.id} errorId={c.errorId} errors={c.errors} {...frame}>
+      <CodeEditor {...c.props} invalid={c.errors.length > 0} value={value} maxLength={maxLength} placeholder={placeholder} minRows={8} onChange={onChange} />
+    </Frame>
   );
 }
 

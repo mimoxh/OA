@@ -11,7 +11,7 @@ export const NODE_DRAG_TYPE = "application/x-oa-workflow-node";
 
 /** 左侧节点库：拖到画布，或点击 / 回车添加到选中节点旁边 */
 export function NodeLibrary() {
-  const { commands } = useEditor();
+  const { commands, options } = useEditor();
   const definition = useDefinition();
   return (
     <aside className="oa-context flex w-44 shrink-0 flex-col overflow-y-auto border-r border-line-chrome px-2 py-3" aria-label="节点库">
@@ -19,7 +19,7 @@ export function NodeLibrary() {
         <section key={group.label} className="mb-3">
           <h2 className="mb-1 px-2 text-[12.5px] font-medium text-ink-3">{group.label}</h2>
           {group.kinds.map((kind) => {
-            const problem = addProblem(definition, kind.type);
+            const problem = addProblem(definition, kind.type) ?? (kind.type === "sql" && !options.canUseSql ? "SQL 节点需要 workflow:manage 权限" : null);
             return (
               <button
                 key={kind.type}

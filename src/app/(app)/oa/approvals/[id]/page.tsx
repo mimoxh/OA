@@ -20,8 +20,9 @@ import { ApprovalComments } from "./approval-comments";
 import { ShareToChatButton } from "@/components/im/share-to-chat";
 import { RegisterPageContext } from "@/components/ai-studio/page-context";
 import { workflowHref } from "@/lib/workflow/href";
+import { ReviewList } from "@/components/workflow/review-list";
 import { SideEffectList } from "@/components/workflow/side-effect-list";
-import { readSideEffectItems } from "@/lib/workflow/publish-shared";
+import { REVIEW_FIELD, readReviewItems, readSideEffectItems } from "@/lib/workflow/publish-shared";
 
 type NodeState = "approved" | "rejected" | "pending" | "waiting" | "skipped";
 
@@ -114,11 +115,15 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
 
   // 表单定义中没有、但数据里存在的字段（流程被修改过）也展示出来
   const sideEffects = workflowVersion && readSideEffectItems(data);
+  const reviewItems = workflowVersion && readReviewItems(data);
+  // 以前安装的库里，工作流发布的表单没有这一项，审批人仍须看到脚本与 SQL 全文
+  const shownFields: FormField[] = workflowVersion && data[REVIEW_FIELD.name] && !fields.some((f) => f.name === REVIEW_FIELD.name) ? [...fields, REVIEW_FIELD] : fields;
   const extraKeys = workflowVersion ? [] : Object.keys(data).filter((k) => !fields.some((f) => f.name === k));
 
   function renderValue(f: FormField) {
     const v = data[f.name];
     if (f.name === "sideEffects" && sideEffects?.length) return <SideEffectList items={sideEffects} />;
+    if (f.name === REVIEW_FIELD.name && reviewItems?.length) return <ReviewList items={reviewItems} />;
     if (v === undefined || v === null || v === "") return <span className="text-ink-3">—</span>;
     if (f.type === "user") {
       const u = usersById.get(String(v));
@@ -196,7 +201,7 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
             <Section title="申请内容" className={myTask || banner ? "mt-6" : "mt-0"}>
               <Card className="px-4">
                 <Properties>
-                  {fields.map((f) => (
+                  {shownFields.map((f) => (
                     <Property key={f.name} label={f.label}>
                       {renderValue(f)}
                     </Property>

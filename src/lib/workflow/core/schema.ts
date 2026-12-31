@@ -8,6 +8,8 @@
 import { z } from "zod";
 import { isReservedKey } from "./expression/ast";
 import { MAX_AI_TIMEOUT_SEC, MAX_DEFINITION_BYTES, MAX_DEFINITION_DEPTH, MAX_ISSUES, MAX_STATUS_BRANCHES } from "./limits";
+import { MAX_JS_CODE_LENGTH } from "../js-node-shared";
+import { MAX_STATEMENT_LENGTH } from "../sql-node-shared";
 import type { ValidationIssue, ValidationResult } from "./types";
 
 export const SCHEMA_VERSION = 1;
@@ -40,6 +42,10 @@ export const typeDecl: z.ZodType<TypeDecl> = z.lazy(() =>
 const branchId = nodeId.refine((s) => s !== ELSE_HANDLE, "不能使用保留名称");
 
 const args = z.array(z.strictObject({ key: fieldKey, value: expression }));
+/** 脚本与 SQL 里用的变量名，不能用中文 */
+const variables = z.array(z.strictObject({ key: nodeId, value: expression }));
+/** params：语句里 :名称 绑定的值。上限见 sql-node-shared.ts */
+const sqlQuery = { statement: z.string().max(MAX_STATEMENT_LENGTH), params: variables, maxRows: z.int(), timeoutMs: z.int() };
 
 const node = <T extends string, C extends z.ZodType>(type: T, config: C) =>
   z.strictObject({
@@ -150,13 +156,35 @@ const nodeSchema = z.discriminatedUnion("type", [
       trialResult: z.enum(["approved", "rejected", "timeout"]).optional(),
     }),
   ),
+  /** main(input) 的返回值就是输出。inputs：input 里的各个字段 */
+  node("js", z.strictObject({ code: z.string().max(MAX_JS_CODE_LENGTH), inputs: variables, timeoutMs: z.int(), memoryMb: z.int() })),
+  /** 输出：rows、rowCount、truncated；外部数据库的写入另有 affectedRows。保存与送审要求 workflow:manage（server/access.ts） */
+  node(
+    "sql",
+    z.discriminatedUnion("source", [
+      /** OA 自己的数据，只读，按运行身份的权限与数据范围 */
+      z.strictObject({ source: z.literal("oa"), ...sqlQuery }),
+      /** databaseId：管理员登记的外部数据库（WorkflowDatabase.id）。草稿可以先不选，运行前必须选 */
+      z.strictObject({ source: z.literal("external"), databaseId: z.string().max(200).nullable(), ...sqlQuery }),
+    ]),
+  ),
+  /** 时长或时刻，见 delay.ts。输出：until */
+  node(
+    "delay",
+    z.discriminatedUnion("mode", [
+      z.strictObject({ mode: z.literal("duration"), amount: z.number(), unit: z.enum(["minute", "hour", "day"]) }),
+      z.strictObject({ mode: z.literal("until"), until: expression }),
+    ]),
+  ),
+  /** 运行另一个流程的已发布版本。workflowId 草稿可以先不选，运行前必须选。输出：status、runId、output（子流程的输出） */
+  node("subflow", z.strictObject({ workflowId: z.string().max(200).optional(), args })),
 ]);
 
 const edgeSchema = z.strictObject({
   id: z.string().min(1).max(200),
   source: nodeId,
   target: nodeId,
-  /** 条件节点的分支 id 或 else；开启了状态码分支的 HTTP 节点同样是规则 id 或 else，成功不填；审批、OA 写动作与 Skill「未通过」时走的连线为 rejected，审批超时的为 timeout（exits.ts）；其余不填 */
+  /** 条件节点的分支 id 或 else；开启了状态码分支的 HTTP 节点同样是规则 id 或 else，成功不填；审批、OA 写动作、Skill 与子流程「未通过」时走的连线为 rejected，审批超时的为 timeout（exits.ts）；其余不填 */
   sourceHandle: z.string().max(200).nullish(),
 });
 

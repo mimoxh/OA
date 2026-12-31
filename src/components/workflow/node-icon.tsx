@@ -1,4 +1,4 @@
-import { Braces, CircleDot, ClipboardList, Globe, Package, Play, Plug, Repeat, Sparkles, Split, Stamp, type LucideIcon } from "lucide-react";
+import { Braces, CircleDot, ClipboardList, Code, Database, Globe, Package, Play, Plug, Repeat, Sparkles, Split, Stamp, Timer, Workflow, type LucideIcon } from "lucide-react";
 import type { WorkflowNodeType } from "@/lib/workflow/core/types";
 
 const ICONS: Record<WorkflowNodeType, LucideIcon> = {
@@ -13,6 +13,10 @@ const ICONS: Record<WorkflowNodeType, LucideIcon> = {
   skill: Package,
   mcp: Plug,
   http: Globe,
+  js: Code,
+  sql: Database,
+  delay: Timer,
+  subflow: Workflow,
 };
 
 export function NodeIcon({ type, className }: { type: WorkflowNodeType; className?: string }) {

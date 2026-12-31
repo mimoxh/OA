@@ -1,4 +1,4 @@
-// 工单 402：等待节点。schema 里还没有 delay 类型，这里把适配器挂在 mcp 节点上（配置放在 toolName），执行器、抢占与取消都走真实代码
+// 工单 402：等待节点。执行器、抢占与取消都走真实代码
 import "./setup-db";
 import assert from "node:assert/strict";
 import { execFile, fork } from "node:child_process";
@@ -24,17 +24,9 @@ const NOW = new Date("2027-01-04T02:00:00Z");
 const [MINUTE, HOUR, DAY] = [60_000, 3_600_000, 86_400_000];
 const after = (ms: number) => new Date(NOW.getTime() + ms);
 
-const asDelay = (n: { config: { toolName: string } }) => ({ config: JSON.parse(n.config.toolName) as DelayConfig });
+/** 只多数一下恢复了几次 */
 let resumed = 0;
-const adapters: NodeAdapters = {
-  ...NODE_ADAPTERS,
-  mcp: {
-    ...delayNode,
-    validate: (n) => delayNode.validate(asDelay(n)),
-    resolveInput: (n, s) => delayNode.resolveInput(asDelay(n), s),
-    resume: (x) => (resumed++, delayNode.resume(x)),
-  },
-};
+const adapters: NodeAdapters = { ...NODE_ADAPTERS, delay: { ...delayNode, resume: (x) => (resumed++, delayNode.resume(x)) } };
 
 before(async () => {
   await db.role.create({ data: { id: "role-editor", key: "editor", name: "editor", permissions: JSON.stringify(["workflow:view", "workflow:edit", "workflow:run"]), permVersion: 2 } });
@@ -47,7 +39,7 @@ beforeEach(async () => {
   for (let i = 0; i < 8; i++) await db.workflow.create({ data: { id: `wf${i}`, name: `流程${i}`, ownerId: "editor", enabled: true } });
 });
 
-const flow = (config: DelayConfig, field = false) => def([start(field ? [{ key: "when", type: str }] : []), raw("w", "mcp", { serverId: "delay", toolName: JSON.stringify(config), args: [] }), set("next"), end("nodes.w.until")], ["start>w", "w>next", "next>end"]);
+const flow = (config: DelayConfig, field = false) => def([start(field ? [{ key: "when", type: str }] : []), raw("w", "delay", config), set("next"), end("nodes.w.until")], ["start>w", "w>next", "next>end"]);
 const minutes = (amount: number): DelayConfig => ({ mode: "duration", amount, unit: "minute" });
 async function enqueue(definition: object, { workflowId = "wf0", mode = "LIVE" as "LIVE" | "TRIAL", input = {}, versionId = null as string | null } = {}) {
   return (await createWorkflowRun(db, { workflowId, versionId, definitionJson: JSON.stringify(definition), mode, triggerKind: "MANUAL", runAsUserId: "editor", startedById: "editor", input })).id;

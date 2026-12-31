@@ -16,8 +16,9 @@ import { RISK_COLOR, actionHandling } from "@/lib/workflow/publish-shared";
 import { SKILL_KIND_LABELS } from "@/lib/workflow/connect/skills-shared";
 import { NodeIcon } from "../node-icon";
 import { AiTuningFields } from "./ai-tuning-fields";
+import { DelayConfig, JsConfig, SqlConfig, SubflowConfig } from "./code-flow-fields";
 import { useDefinition, useEditor, useSelection } from "./context";
-import { ExpressionField, FieldErrors, FieldNode, ListField, SelectField, TextField, TypeSelect, freshName, useFieldErrors } from "./fields";
+import { ExpressionField, FieldErrors, FieldNode, ListField, PairsField, SelectField, TextField, TypeSelect, freshName, useFieldErrors } from "./fields";
 import { HttpBranchFields } from "./http-branch-fields";
 import { FixedControl } from "./param-form/fixed-control";
 import { EXPRESSION_ONLY, ParamForm, TEXT_EXAMPLE, argsFor, paramItem, type ParamItem } from "./param-form/param-form";
@@ -176,7 +177,7 @@ function Config({ node, update }: { node: WorkflowNode; update: Update }) {
     case "start":
       return <StartConfig node={node} update={update} />;
     case "end":
-      return <PairsConfig label="输出" addLabel="添加输出" prefix="output" field="config.outputs" items={node.config.outputs} onChange={(outputs) => update({ ...node, config: { outputs } }, "outputs")} />;
+      return <PairsField label="输出" addLabel="添加输出" prefix="output" field="config.outputs" items={node.config.outputs} onChange={(outputs) => update({ ...node, config: { outputs } }, "outputs")} />;
     case "ai":
       return <AiConfig node={node} update={update} />;
     case "condition":
@@ -195,6 +196,14 @@ function Config({ node, update }: { node: WorkflowNode; update: Update }) {
       return <SkillConfig node={node} update={update} />;
     case "approval":
       return <ApprovalConfig node={node} update={update} />;
+    case "js":
+      return <JsConfig config={node.config} onChange={(config, field) => update({ ...node, config }, field)} />;
+    case "sql":
+      return <SqlConfig config={node.config} onChange={(config, field) => update({ ...node, config }, field)} />;
+    case "delay":
+      return <DelayConfig config={node.config} onChange={(config, field) => update({ ...node, config }, field)} />;
+    case "subflow":
+      return <SubflowConfig config={node.config} onChange={(config, field) => update({ ...node, config }, field)} />;
   }
 }
 
@@ -218,20 +227,6 @@ function StartConfig({ node, update }: { node: NodeOf<"start">; update: Update }
           </div>
           <TextField field={`config.fields.${i}.label`} label="显示名称" hideLabel placeholder="显示名称" maxLength={200} value={f.label ?? ""} onChange={(label) => set({ ...f, label })} />
           <Checkbox label="必填" checked={f.required} className="text-[13px]" onChange={(e) => set({ ...f, required: e.target.checked })} />
-        </>
-      )}
-    </ListField>
-  );
-}
-
-/** 名称 + 表达式的列表：结束节点的输出、动作的参数 */
-function PairsConfig({ label, addLabel, prefix, field, items, onChange }: { label: string; addLabel: string; prefix: string; field: string; items: readonly { key: string; value: string }[]; onChange: (items: { key: string; value: string }[]) => void }) {
-  return (
-    <ListField label={label} field={field} items={items} onChange={onChange} create={() => ({ key: freshName(prefix, items.map((o) => o.key)), value: "" })} addLabel={addLabel} itemLabel={(o) => `${label} ${o.key}`}>
-      {(o, set, i) => (
-        <>
-          <TextField field={`${field}.${i}.key`} label="名称" hideLabel mono placeholder="名称" value={o.key} onChange={(key) => set({ ...o, key })} />
-          <ExpressionField field={`${field}.${i}.value`} label="值" placeholder="表达式，如 nodes.ai_1.text" value={o.value} onChange={(value) => set({ ...o, value })} />
         </>
       )}
     </ListField>
@@ -307,7 +302,7 @@ function AiConfig({ node, update }: { node: NodeOf<"ai">; update: Update }) {
           </option>
         ))}
       </SelectField>
-      <ExpressionField field="config.system" label="角色设定" template rows={3} placeholder="可不填" hint="不能引用 MCP 返回的内容，经其他节点转手的也不行：外部内容可能夹带指令。" value={config.system ?? ""} onChange={(system) => set({ system: system || undefined }, "system")} />
+      <ExpressionField field="config.system" label="角色设定" template rows={3} placeholder="可不填" hint="不能引用 MCP、外部数据库或子流程返回的内容，经其他节点转手的也不行：外部内容可能夹带指令。" value={config.system ?? ""} onChange={(system) => set({ system: system || undefined }, "system")} />
       <ExpressionField field="config.prompt" label="提示词" required template rows={7} placeholder="写清楚要做什么，用 {{ 变量 }} 引用上游的结果" value={config.prompt} onChange={(prompt) => set({ prompt }, "prompt")} />
       <SelectField
         field="config.output.mode"

@@ -47,8 +47,7 @@ async function loadSources(client: DbClient, contains: readonly string[]): Promi
 }
 
 const targetOf = (kind: ReferenceKind, n: WorkflowNode): string | undefined =>
-  // 用到外部数据库的节点都把 id 放在 config.databaseId
-  kind === "database" ? (n.config as { databaseId?: string }).databaseId : kind === "connection" && n.type === "http" ? n.config.connectionId : kind === "mcp_server" && n.type === "mcp" ? n.config.serverId : kind === "skill" && n.type === "skill" ? n.config.skillId : undefined;
+  kind === "database" ? (n.type === "sql" && n.config.source === "external" ? (n.config.databaseId ?? undefined) : undefined) : kind === "connection" && n.type === "http" ? n.config.connectionId : kind === "mcp_server" && n.type === "mcp" ? n.config.serverId : kind === "skill" && n.type === "skill" ? n.config.skillId : undefined;
 
 /** 修订里的连接或 Server id；内容无法识别时同样按出现过的 id 处理 */
 function configTarget(kind: ReferenceKind, json: string, ids: readonly string[]): string {

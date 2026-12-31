@@ -134,11 +134,13 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 - 草稿改动在画布上，或由本人让 AI 助手经动作网关修改；保存、发布、运行都由人触发或拍板。画布「AI 生成」（`src/lib/workflow/server/generate.ts`）只返回校验过的定义，不保存；模型给的定义不合法时只列出问题，不进画布。
 - 用描述修改现有流程时，模型只返回补丁，由纯函数 `core/patch.ts` 的 `applyPatch` 应用：任何一步不成立就整份作废，没提到的节点逐字节不变。应用后仍要跑 `validateDefinition`。发给模型的内容超过上限时直接报错，不截断。
 - 正式版本要经审批，审批后内容固定（`contentHash`）。运行与重跑以运行身份此刻的权限执行。
-- 送审预览与提交走同一套检查（`src/lib/workflow/server/publish.ts`）：逐个节点调用适配器的规则，再按连接、MCP 工具与 Skill 此刻的登记核对，回滚也一样。新增节点类型或限制时在这里接上，不能只靠前端。
+- 送审预览与提交走同一套检查（`src/lib/workflow/server/publish.ts`）：逐个节点调用适配器的规则，再按连接、MCP 工具、Skill、外部数据库与子流程此刻的登记核对，回滚也一样。新增节点类型或限制时在这里接上，不能只靠前端。
+- 审批单要让审批人看到会执行什么：`publish.ts` 的 `reviewItems` 列出脚本与 SQL 全文、数据库名与读写方式、等待规则和子流程锁定的版本，`effectOf` 列出有副作用的节点，子流程里的逐层展开（`子流程 › 节点`）。新增会执行代码、写外部系统或引用流程的节点时两处都要接上。文字写进表单字段 `contents`，结构化内容在 `contentItems`；旧实例的审批表单里没有 `contents`，由审批详情页补上。
+- 含有 SQL 节点（两种来源都算）的草稿只有 `workflow:manage` 能保存、打补丁、试运行、送审和回滚。新增会写草稿或建立版本的入口时，调用 `server/access.ts` 的 `assertSqlAllowed`。审批通过的版本不再要求运行者有这项权限；没经过审批的外部库语句在执行时再查一次（`server/nodes/sql-node.ts`）。
 - OA 写动作不需要 `ai:use` 或 AI 助手：待确认的操作进收件箱「审批待办」，执行回执与流程通知进「工作流通知」（`ai/actions/receipt-sink.ts`、`src/lib/inbox/workflow.ts`）。只有运行身份本人能看和操作，超级管理员也不例外；通知只写流程和动作的名称，不写业务内容。
 - 连接、MCP Server、外部数据库、Skill 有引用时不能删除，范围见 `src/lib/workflow/server/references.ts`；用到外部数据库的节点要把 id 放在 `config.databaseId`；历史版本不算引用。引用列表里打不开的流程只给数量，不给名称，`workflow:manage` 也一样。
 - MCP 工具的读写只认管理员的标注，对方自称的 `readOnlyHint` 只展示。只读的试运行会真实调用、中断后重做；其余一律按写入。发布时固定一份，与现值不一致时按写入。
-- MCP 返回的内容不能进入 AI 的系统提示词（`core/untrusted.ts`），开启了状态码分支的 HTTP 节点的响应内容同样不能。新增会转手外部内容的节点时，要在这里标出来。
+- 外部内容不能进入 AI 的系统提示词（`core/untrusted.ts`）：来源有 MCP、外部数据库、子流程的 `output` 和开启了状态码分支的 HTTP 响应；经 JS、OA 查询的参数、数据转换、循环转手的，以及传给会进入子流程或 Skill 系统提示词的参数，同样算。新增会带回或转手外部内容的节点时，要在这里标出来。
 - 工作流里调用模型只走 `src/lib/workflow/server/usage.ts` 的 `callModel`：成功、失败、超时与取消都在 `WorkflowAiUsage` 记一行，不记提示词与回答，服务没返回的用量为空。各模型的输出上限与是否接受 `temperature` 集中在 `src/lib/ai/model-limits.ts`。
 - 无人值守（定时、事件等）的运行失败时通知所有者（`src/lib/workflow/server/failure-notify.ts`），同一流程同一错误类别 1 小时内合并为一条；身份失效与停用触发由 `identity.ts` 通知。通知里只写错误类别，不写节点的错误明细。
 - 给模型或外部接口用的工作流工具都走 `server/tools/`，不要在入口里另写权限、遮蔽或加锁。摘要只取编号、类型、名称与连线，`JSON.stringify` 后不超过 12000 字符；新增节点类型时不要往摘要里加配置内容。`patchWorkflowDraft` 返回的 `restore` 含完整原草稿，只能留在服务端。
@@ -151,7 +153,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 - 每次触发都在同一事务写一行 `WorkflowTriggerHistory`（`src/lib/workflow/server/triggers.ts`），保留 90 天，条件不成立的 7 天。运行身份看不到的任务不写，历史里也不记对象 id：能看流程的人不一定能看任务。
 - 不可信的代码与 SQL 只能经 `sandbox/child.ts` 的 `runInChild` 在子进程里执行（入口在 `server/workers`）：环境变量清空，每个进程最多同时两个，超时、超内存或输出超限就强制结束。`workflow-sql` 不判断地址与文件路径能否访问，由调用方先查。新增入口时改 `scripts/sandbox-bundle.mjs`，两个打包脚本共用它；开发时由 Node 直接运行 `.ts`，需要 Node 22.6 以上。
 - JS 节点（`server/nodes/js.ts`）在 `workflow-js` 子进程里执行 `main(input)`，脚本时间从加载脚本起算，不含启动与排队。NaN、循环引用、函数这类 JSON 会悄悄改写的返回值直接报错。
-- SQL 节点查 OA 自身库（`server/nodes/sql.ts` 的 `runOaQuery`）不连真实数据库：只把 `sql/oa-tables.ts` 写明的 10 张表、写明的列、运行身份可见的行装进子进程的内存副本。新增 Prisma 模型时要在那里归类为开放或禁止；加表或加列等于扩大开放的数据，先由人确认，再同步 `tests/workflow/sql-oa.test.ts` 里的完整清单。
+- SQL 节点查 OA 自身库（`server/nodes/sql.ts` 的 `runOaQuery`）不连真实数据库：只把 `sql/oa-tables.ts` 写明的 10 张表、写明的列、运行身份可见的行装进子进程的内存副本。新增 Prisma 模型时要在那里归类为开放或禁止；加表或加列等于扩大开放的数据，先由人确认，再同步 `tests/workflow/sql-oa.test.ts` 里的完整清单。单张表可见的行超过 10 万就拒绝；最坏情况（4 张表各 10 万行）约 7 秒、950 MB 内存，内存小的机器可设 `WORKFLOW_SQL_OA=off`。
 - SQL 节点连外部库（`server/nodes/sql-external.ts` 的 `runExternalQuery`）时，语句先过 `sql/statement.ts` 的 `validateExternalStatement`，再到子进程里执行；查询一律在只读事务里跑，写入只在审批通过的版本里执行，试运行只检查。写入发出后没有收到结果记为 `outcome_unknown`，不自动重试。保存或测试连接时用 `sql/external-target.ts` 检查地址与 SQLite 路径，不要另写一套。改动驱动部分后，用 `OA_TEST_POSTGRES`、`OA_TEST_MYSQL`、`OA_TEST_DB_CA`（写法见 `tests/workflow/sql-external.test.ts`）对真实数据库再跑一遍，CI 只跑模拟服务器。
 - 入站 Webhook（`server/webhooks.ts`，路由 `POST /api/workflow/hooks/<token>`）只靠签名鉴权：`X-OA-Timestamp` 为 Unix 秒，偏差超过 5 分钟拒绝；`X-OA-Signature` 为 `sha256=` 加 HMAC-SHA256（密钥，`<时间戳>.<原始请求体>`）的十六进制。带投递编号（`Idempotency-Key` 或 `X-OA-Delivery`，同时有时取前者）时签 `<时间戳>.<编号>.<原始请求体>`，重试用同一编号、新的时间戳重新签名，只会运行一次；没带编号时，内容相同且在同一秒内的两次请求算同一次。请求体是 JSON 对象，按开始节点声明的字段取值。成功返回 202 与 `runId`，由执行器异步运行。内部原因（如运行身份失效）只写进触发历史，不返回给调用方；密钥明文只在创建与轮换时返回一次。在流程编辑页的「触发」抽屉里管理，权限与触发器相同；对外地址取 `OA_PUBLIC_BASE_URL`，没设时用当前访问的地址。
 - 子流程（`server/nodes/subflow.ts`、`server/subflow-guard.ts`）是另一次运行，用 `parentRunId`、`parentNodeRunId`（唯一）、`rootRunId` 关联。始终用父流程的运行身份，并要求它能运行子流程；正式运行只用送审时锁定的版本。AI 调用与节点执行同时计入最外层运行，上限按它算；层数与事件触发共用 `chainDepth`，最多 3 层。有人在场的父运行，子运行的 `triggerKind` 也是 `MANUAL`，写操作仍由本人拍板。子运行失败由父运行通知，不停用子流程。新增会引用流程或改变版本的入口时，要调用 `assertSubflowsAllowed`，并在写过一次的事务里调用。生效、审批中或没结束的运行引用着的流程不能停用、归档，草稿的引用不算。
@@ -160,9 +162,25 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 运维：
 
 - 数据库都是纯增量迁移：`0042` 核心表、`0043` 连接 / MCP / Skill、`0044` 触发器与事件、`0045` 导航「更多」的个人设置、`0046` AI 用量、`0047` 触发历史与触发器的事件类型、条件、固定输入（可空列；`eventType` 为空的旧触发器仍按 `configJson` 匹配）、`0048` 外部数据库、`0049` 入站 Webhook、`0050` 子流程的父运行与最外层运行。另给 `AiActionDraft` 加一个可空列 `workflowNodeRunId`，不改写已有数据。
-- **先停再查**：设 `AI_WORKFLOW_RUNNER=off` 并重启实时服务，触发、运行和定时维护都停，排队的运行留在库里，恢复后继续；停机期间错过的定时触发不补跑；页面仍可查看。只想停一条流程就在列表里停用它。只停 Webhook 触发就设 `WORKFLOW_HOOKS=off` 并重启 Web 服务；仅设 `AI_WORKFLOW_RUNNER=off` 时 Webhook 仍会接收并排队。
+- **先停再查**：设 `AI_WORKFLOW_RUNNER=off` 并重启实时服务，触发、运行和定时维护都停，排队的运行留在库里，恢复后继续；停机期间错过的定时触发不补跑；页面仍可查看。只想停一条流程就在列表里停用它。只停某类节点就设 `WORKFLOW_JS`、`WORKFLOW_SQL_OA` 或 `WORKFLOW_SQL_EXTERNAL` 为 `off`，并重启 Web 与实时服务，用到它们的流程不能送审，运行停在那一步并失败。只停 Webhook 触发就设 `WORKFLOW_HOOKS=off` 并重启 Web 服务；仅设 `AI_WORKFLOW_RUNNER=off` 时 Webhook 仍会接收并排队。
 - **旧版停用过的实例**：`AppSetting` 里 `workflow` 的停用记录不再起作用，但保留不删，回退到旧版时仍是停用。执行器首次发现它时停用全部触发器，取消由触发器排下、还没结束的运行，并通知超级管理员（`pauseAfterLegacyDisable`）；处理过的记在 `workflow:legacy-disable-handled`，不会重复。手动发起、还没结束的运行会继续执行。
-- **回退版本**：先设 `AI_WORKFLOW_RUNNER=off` 停下执行器，再换回旧版本。迁移不用撤销，旧版本不读这些表和列，**设了条件的事件触发器在旧版本里会不看条件、每次都触发**，回退前先停用它们；不要手动删表，重新升级后数据还在。升级前的自动备份在 `backups/`，只有要放弃升级后的全部数据时才用它恢复。
+- **回退版本**：先设 `AI_WORKFLOW_RUNNER=off` 停下执行器，再换回旧版本。迁移不用撤销，旧版本不读这些表和列，**设了条件的事件触发器在旧版本里会不看条件、每次都触发**，回退前先停用它们。旧版本也不认识 `js`、`sql`、`delay`、`subflow` 节点，用下面的 SQL 找出含有它们的流程，停用并取消没结束的运行；不要手动删表，重新升级后数据还在。升级前的自动备份在 `backups/`，只有要放弃升级后的全部数据时才用它恢复。
+
+  ```sql
+  WITH d(workflowId, place, definition) AS (
+    SELECT id, '草稿', draftJson FROM "Workflow"
+    UNION ALL
+    SELECT v.workflowId, CASE v.status WHEN 'PENDING' THEN '审批中 v' ELSE '已发布 v' END || v.version, v.definitionJson
+      FROM "WorkflowVersion" v JOIN "Workflow" w ON w.id = v.workflowId WHERE v.id = w.publishedVersionId OR v.status = 'PENDING'
+    UNION ALL
+    SELECT workflowId, '没结束的运行 ' || id, definitionJson FROM "WorkflowRun" WHERE status IN ('QUEUED', 'RUNNING', 'WAITING')
+  )
+  SELECT w.id, w.name, w.enabled, d.place, group_concat(DISTINCT json_extract(n.value, '$.type')) AS types
+  FROM d JOIN "Workflow" w ON w.id = d.workflowId, json_each(d.definition, '$.nodes') n
+  WHERE json_extract(n.value, '$.type') IN ('js', 'sql', 'delay', 'subflow')
+  GROUP BY w.id, d.place ORDER BY w.name, d.place;
+  ```
+
 - 清理过期的节点输入输出：先看日志里报告的条数，再设 `AI_WORKFLOW_RETENTION=purge`，见下面的环境变量表。
 - `pnpm typecheck` 与两个打包脚本（`docker:bundle-server`、`desktop:bundle-server`）自带 4 GB 堆上限，不用手动设 `NODE_OPTIONS`；自己设了 `--max-old-space-size` 时，打包脚本以你的为准（`scripts/build-heap.mjs`）。
 

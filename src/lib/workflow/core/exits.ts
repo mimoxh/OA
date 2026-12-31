@@ -1,4 +1,4 @@
-/** 节点的出口：「未通过」（审批、OA 写动作与 Skill）、审批超时与 HTTP 状态码分支。校验、执行器与编辑器共用 */
+/** 节点的出口：「未通过」（审批、OA 写动作、Skill 与子流程）、审批超时与 HTTP 状态码分支。校验、执行器与编辑器共用 */
 import { ELSE_HANDLE, type WorkflowNode, type WorkflowNodeType } from "./schema";
 
 /** 「未通过」出口的 sourceHandle；不带 sourceHandle 的连线是通过后走的 */
@@ -10,7 +10,7 @@ export const TIMEOUT_STATUS = "timeout";
 /** 未通过的节点在输出里带这个标记。字段名不允许以 $ 开头，不会与用户的字段冲突，表达式也引用不到 */
 export const REJECTED_KEY = "$rejected";
 
-const DECISION_TYPES: ReadonlySet<WorkflowNodeType> = new Set(["approval", "action", "skill"]);
+const DECISION_TYPES: ReadonlySet<WorkflowNodeType> = new Set(["approval", "action", "skill", "subflow"]);
 /** 这类节点可以有「未通过」出口；只读动作没有，由调用方按动作目录判断 */
 export const canReject = (type: WorkflowNodeType) => DECISION_TYPES.has(type);
 

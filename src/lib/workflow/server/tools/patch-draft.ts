@@ -3,8 +3,8 @@ import type { DbClient } from "@/lib/db";
 import { applyPatch, diffDefinitions } from "../../core/patch";
 import type { ValidationIssue, WorkflowDefinition, WorkflowEdge } from "../../core/types";
 import { validateDefinition } from "../../core/validate";
-import { assertWorkflowAccess } from "../access";
-import { WorkflowDefinitionError, saveWorkflowDraft } from "../definitions";
+import { assertSqlAllowed, assertWorkflowAccess } from "../access";
+import { WorkflowDefinitionError, checkSubflows, saveWorkflowDraft } from "../definitions";
 import type { RootClient } from "../engine";
 import { providerIssues } from "../model-providers";
 import { briefOf, loadDraft, type NodeBrief } from "./draft";
@@ -58,7 +58,7 @@ type PatchInput = { baseRevision: number; ops: unknown };
 
 /** 权限、修订号与补丁都成立时，算出修改后的草稿 */
 async function preparePatch(client: DbClient, userId: string, workflowId: string, { baseRevision, ops }: PatchInput) {
-  await assertWorkflowAccess(client, userId, workflowId, "edit");
+  const { actor } = await assertWorkflowAccess(client, userId, workflowId, "edit");
   if (!Number.isSafeInteger(baseRevision)) throw invalidInput("baseRevision 必须是读取草稿时得到的修订号");
   const { name, status, draft: before, draftRevision: current } = await loadDraft(client, userId, workflowId);
   if (status === "archived") throw new WorkflowDefinitionError("archived", "流程已归档，恢复后才能修改");
@@ -69,6 +69,9 @@ async function preparePatch(client: DbClient, userId: string, workflowId: string
   if (!applied.ok) throw new WorkflowPatchError(applied.op, applied.issues);
   const checked = validateDefinition(applied.definition, { mode: "draft" });
   if (!checked.ok) throw new WorkflowPatchError(null, checked.issues);
+  // 写入时 saveWorkflowDraft 会再查一次；这里先查，预览与拍板前就能说明
+  assertSqlAllowed(actor, checked.definition);
+  await checkSubflows(client, workflowId, checked.definition);
   const diff = diffDefinitions(before, checked.definition);
   if (diff.empty) throw invalidInput("补丁没有带来任何修改");
   const unusable = await providerIssues(client, userId, checked.definition, JSON.stringify(before));

@@ -7,15 +7,19 @@ import { loadToolContext, type AiToolContext } from "@/lib/ai/tools/context";
 import { projectScopeWhere } from "@/lib/auth/data-scope";
 import type { DbClient } from "@/lib/db";
 import { PERSONAL_SPACE_NAME } from "@/lib/docs/personal";
+import { hasPermission } from "@/lib/permissions";
 import { parseFormSchema } from "@/lib/services/approval";
 import { methodsOf } from "../connect/connections";
+import { DATABASE_KINDS } from "../connect/databases-shared";
 import { mcpParamFields, paramsOf } from "../connect/mcp-servers";
 import { resolveSkillRevision } from "../connect/skills";
 import type { ValidationIssue, WorkflowDefinition } from "../core/types";
-import type { EditorOptions } from "../definitions-shared";
+import type { EditorOptions, SubflowOption } from "../definitions-shared";
 import { nodeTitle } from "../editor/node-catalog";
 import { approvalParamFields, isOpaqueId, refValues, type ParamField, type RefEntity, type RefOption } from "../editor/param-fields";
-import { assertWorkflowAccess, assertWorkflowPermission } from "./access";
+import { OA_TABLES } from "../sql/oa-tables";
+import { assertWorkflowAccess, assertWorkflowPermission, canOnWorkflow, workflowScopeWhere, type WorkflowActor } from "./access";
+import { startFieldsOf } from "./definitions";
 import { listWorkflowAgents, workflowActionOptions } from "./nodes";
 import { findApprovalFlow } from "./nodes/approval";
 import { listWorkflowProviders } from "./model-providers";
@@ -23,8 +27,11 @@ import { listWorkflowProviders } from "./model-providers";
 const byName = [{ name: "asc" }, { id: "asc" }] as { name?: "asc"; id?: "asc" }[];
 
 export async function loadEditorOptions(client: DbClient, userId: string): Promise<EditorOptions> {
-  await assertWorkflowPermission(client, userId, "workflow:view");
-  const [agents, providers, connections, tools, skills, flows] = await Promise.all([
+  const actor = await assertWorkflowPermission(client, userId, "workflow:view");
+  const canUseSql = hasPermission(actor.permissions, "workflow:manage");
+  const [databases, subflows, agents, providers, connections, tools, skills, flows] = await Promise.all([
+    canUseSql ? client.workflowDatabase.findMany({ where: { enabled: true }, orderBy: byName, select: { id: true, name: true, kind: true, accessMode: true } }) : [],
+    listSubflowOptions(client, actor),
     listWorkflowAgents(client, userId),
     listWorkflowProviders(client, userId),
     client.workflowConnection.findMany({ where: { enabled: true }, orderBy: byName }),
@@ -34,6 +41,13 @@ export async function loadEditorOptions(client: DbClient, userId: string): Promi
   ]);
   const resolved = await Promise.all(skills.map(async (s) => ({ ...s, skill: await resolveSkillRevision(client, s.id) })));
   return {
+    canUseSql,
+    databases: databases.flatMap((d) => {
+      const kind = DATABASE_KINDS.find((k) => k === d.kind);
+      return kind ? [{ id: d.id, name: d.name, kind, accessMode: d.accessMode === "READ_WRITE" ? "READ_WRITE" : "READ_ONLY" }] : [];
+    }),
+    oaTables: canUseSql ? Object.entries(OA_TABLES).map(([name, { label, columns }]) => ({ name, label, columns })) : [],
+    subflows,
     agents,
     providers,
     actions: workflowActionOptions(),
@@ -42,6 +56,22 @@ export async function loadEditorOptions(client: DbClient, userId: string): Promi
     skills: resolved.flatMap(({ id, description, skill }) => ("problem" in skill ? [] : [{ id, name: skill.name, revision: skill.revision, description, kind: skill.content.kind, params: skill.content.params }])),
     approvalFlows: flows.map((f) => ({ key: f.key, name: f.name, fields: parseFormSchema(f.formSchema).map(({ name, label, type, required, options }) => ({ name, label, type, required: !!required, ...(options ? { options } : {}) })) })),
   };
+}
+
+/** 本人能运行的已发布流程。能否当作某个流程的子流程（防环、层数），保存与送审时再判断 */
+async function listSubflowOptions(client: DbClient, actor: WorkflowActor): Promise<SubflowOption[]> {
+  const rows = await client.workflow.findMany({
+    where: { AND: [workflowScopeWhere(actor, "content"), { archivedAt: null, enabled: true, publishedVersionId: { not: null } }] },
+    orderBy: byName,
+    select: { id: true, name: true, publishedVersionId: true, ownerId: true, members: { where: { userId: actor.id }, select: { userId: true, role: true } } },
+  });
+  const usable = rows.filter((w) => canOnWorkflow(actor, w, "run"));
+  const versions = await client.workflowVersion.findMany({ where: { id: { in: usable.map((w) => w.publishedVersionId!) }, status: "APPROVED" }, select: { workflowId: true, version: true, definitionJson: true } });
+  return usable.flatMap(({ id, name }) => {
+    const version = versions.find((v) => v.workflowId === id);
+    const fields = version && startFieldsOf(version.definitionJson);
+    return fields ? [{ id, name, version: version.version, fields: fields.map((f) => ({ key: f.key, label: f.label?.trim() || null, type: f.type, required: f.required })) }] : [];
+  });
 }
 
 // ───────────── 人员、项目、文档 ─────────────

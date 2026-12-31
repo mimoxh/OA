@@ -442,7 +442,7 @@ describe("阶段 B 放开", () => {
     );
 
   it("全部节点都有适配器，默认就按阶段 B 校验", () => {
-    assert.deepEqual(Object.keys(NODE_ADAPTERS).sort(), ["action", "ai", "approval", "condition", "end", "http", "mcp", "skill", "start", "transform"]);
+    assert.deepEqual(Object.keys(NODE_ADAPTERS).sort(), ["action", "ai", "approval", "condition", "delay", "end", "http", "js", "mcp", "skill", "sql", "start", "subflow", "transform"]);
     assert.deepEqual(validateDefinition(full(), { mode: "publish", actions: workflowActionCatalog() }).issues, []);
   });
 

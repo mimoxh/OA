@@ -1,9 +1,12 @@
 /** 节点库：分组、名称、说明与新建时的配置 */
 import { aiActionMeta } from "@/lib/ai/actions/catalog";
+import { delayRule } from "../core/delay";
 import { TIMEOUT_HANDLE, otherExits } from "../core/exits";
 import { ELSE_HANDLE } from "../core/schema";
 import type { WorkflowNode, WorkflowNodeType } from "../core/types";
 import type { EditorOptions } from "../definitions-shared";
+import { DEFAULT_JS_CODE, JS_MEMORY_MB, JS_TIMEOUT_MS } from "../js-node-shared";
+import { SQL_ROWS, SQL_TIMEOUT_MS } from "../sql-node-shared";
 
 export type NodeKind = { type: WorkflowNodeType; label: string; hint: string };
 
@@ -15,6 +18,8 @@ export const NODE_GROUPS: readonly { label: string; kinds: readonly NodeKind[] }
       { type: "end", label: "结束", hint: "流程的出口，定义输出结果" },
       { type: "condition", label: "条件分支", hint: "从上到下取第一个成立的分支" },
       { type: "loop", label: "循环", hint: "逐项处理列表，或满足条件时重复" },
+      { type: "delay", label: "等待", hint: "等一段时间，或等到某个时刻" },
+      { type: "subflow", label: "子流程", hint: "运行另一个已发布的流程，等它结束后取回结果" },
     ],
   },
   {
@@ -22,6 +27,7 @@ export const NODE_GROUPS: readonly { label: string; kinds: readonly NodeKind[] }
     kinds: [
       { type: "ai", label: "AI 调用", hint: "用提示词生成文字或结构化字段" },
       { type: "transform", label: "数据转换", hint: "用表达式计算新的字段" },
+      { type: "js", label: "JS 脚本", hint: "用一段 JavaScript 处理数据，不能访问网络和文件" },
       { type: "action", label: "OA 动作", hint: "查询或修改 OA 里的数据" },
       { type: "approval", label: "人工审批", hint: "发起审批并等待结果，不触发业务记账" },
     ],
@@ -32,6 +38,7 @@ export const NODE_GROUPS: readonly { label: string; kinds: readonly NodeKind[] }
       { type: "skill", label: "Skill", hint: "调用已登记的 Skill" },
       { type: "mcp", label: "MCP 工具", hint: "调用外部 MCP Server 的工具" },
       { type: "http", label: "HTTP 请求", hint: "请求外部接口" },
+      { type: "sql", label: "SQL 查询", hint: "查询 OA 数据，或读写登记的外部数据库" },
     ],
   },
 ];
@@ -65,6 +72,14 @@ export function initialConfig(type: WorkflowNodeType): Pick<WorkflowNode, "type"
       return { type, config: { skillId: "", args: [] } };
     case "approval":
       return { type, config: { flowKey: "", title: "", args: [] } };
+    case "js":
+      return { type, config: { code: DEFAULT_JS_CODE, inputs: [], timeoutMs: JS_TIMEOUT_MS.default, memoryMb: JS_MEMORY_MB.default } };
+    case "sql":
+      return { type, config: { source: "oa", statement: "", params: [], maxRows: SQL_ROWS.default, timeoutMs: SQL_TIMEOUT_MS.default } };
+    case "delay":
+      return { type, config: { mode: "duration", amount: 1, unit: "hour" } };
+    case "subflow":
+      return { type, config: { args: [] } };
   }
 }
 
@@ -75,19 +90,21 @@ export type Outlet = { id: string | null; label: string | null };
 export function outletsOf(node: WorkflowNode): Outlet[] {
   if (node.type === "condition") return [...node.config.branches.map((b) => ({ id: b.id, label: b.label.trim() || b.id })), { id: ELSE_HANDLE, label: "否则" }];
   if (node.type === "http" && node.config.statusBranches) return [{ id: null, label: "成功" }, ...node.config.statusBranches.map((b) => ({ id: b.id, label: b.status || "未填状态码" })), { id: ELSE_HANDLE, label: "其他" }];
-  const rejectable = node.type === "approval" || node.type === "skill" || (node.type === "action" && aiActionMeta(node.config.actionKey)?.access === "write");
+  const rejectable = node.type === "approval" || node.type === "skill" || node.type === "subflow" || (node.type === "action" && aiActionMeta(node.config.actionKey)?.access === "write");
   return rejectable ? [{ id: null, label: "通过" }, ...otherExits(node).map((id) => ({ id, label: id === TIMEOUT_HANDLE ? "超时" : "未通过" }))] : [{ id: null, label: null }];
 }
 
 /** 配置里存的是 id，显示时换成名称 */
-export type NodeLabels = (type: "action" | "http" | "skill" | "approval", key: string) => string;
+export type NodeLabels = (type: "action" | "http" | "skill" | "approval" | "database" | "subflow", key: string) => string;
 
-export function nodeLabels(o: Pick<EditorOptions, "actions" | "connections" | "skills" | "approvalFlows">): NodeLabels {
+export function nodeLabels(o: Pick<EditorOptions, "actions" | "connections" | "skills" | "approvalFlows" | "databases" | "subflows">): NodeLabels {
   const names = {
     action: new Map(o.actions.map((a) => [a.key, a.label])),
     http: new Map(o.connections.map((c) => [c.id, c.name])),
     skill: new Map(o.skills.map((s) => [s.id, s.name])),
     approval: new Map(o.approvalFlows.map((f) => [f.key, f.name])),
+    database: new Map(o.databases.map((d) => [d.id, d.name])),
+    subflow: new Map(o.subflows.map((s) => [s.id, s.name])),
   };
   return (type, key) => names[type].get(key) ?? key;
 }
@@ -117,5 +134,16 @@ export function nodeSummary(node: WorkflowNode, labels: NodeLabels = (_, key) =>
       return node.config.skillId ? labels("skill", node.config.skillId) : "还没有选择 Skill";
     case "approval":
       return node.config.flowKey ? `${labels("approval", node.config.flowKey)} · ${node.config.title}` : "还没有选择审批流程";
+    case "js":
+      return node.config.code.trim() ? `${node.config.code.trim().split("\n").length} 行脚本，${node.config.inputs.length} 个输入` : "还没有写脚本";
+    case "sql": {
+      const { config } = node;
+      const from = config.source === "oa" ? "OA 数据" : config.databaseId ? labels("database", config.databaseId) : null;
+      return from ? `${from} · ${config.statement.trim().replace(/\s+/g, " ") || "还没有写语句"}` : "还没有选择外部数据库";
+    }
+    case "delay":
+      return delayRule(node.config);
+    case "subflow":
+      return node.config.workflowId ? labels("subflow", node.config.workflowId) : "还没有选择子流程";
   }
 }

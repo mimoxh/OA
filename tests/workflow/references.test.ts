@@ -46,7 +46,7 @@ const addSkill = (id: string, kind: string, ...configs: unknown[]) =>
   db.workflowSkill.create({ data: { id, name: `技能 ${id}`, kind, createdById: "manager", revisions: { create: configs.map((c, i) => ({ revision: i + 1, configJson: JSON.stringify(c), createdById: "manager" })) } } });
 const httpConfig = (connectionId: string) => ({ connectionId, method: "GET", url: "/a", headers: [], body: "" });
 
-const NODES = { connection: raw("n", "http", httpConfig("c")), mcp_server: raw("n", "mcp", { serverId: "m", toolName: "t", args: [] }), database: raw("n", "sql", { databaseId: "ext-db", sql: "SELECT 1" }), skill: raw("n", "skill", { skillId: "s", args: [] }) };
+const NODES = { connection: raw("n", "http", httpConfig("c")), mcp_server: raw("n", "mcp", { serverId: "m", toolName: "t", args: [] }), database: raw("n", "sql", { source: "external", databaseId: "ext-db", statement: "SELECT 1", params: [], maxRows: 200, timeoutMs: 5_000 }), skill: raw("n", "skill", { skillId: "s", args: [] }) };
 const IDS: Record<ReferenceKind, string> = { connection: "c", mcp_server: "m", database: "ext-db", skill: "s" };
 const KINDS = Object.keys(IDS) as ReferenceKind[];
 const flowOf = (node: ReturnType<typeof raw>) => JSON.stringify(def([start([]), node, end()], ["start>n", "n>end"]));

@@ -12,32 +12,40 @@ import { aiActionMeta, isAiActionName } from "@/lib/ai/actions/catalog";
 import { loadToolContext } from "@/lib/ai/tools/context";
 import type { DbClient, Tx } from "@/lib/db";
 import { parseFormData } from "@/lib/oa/form";
+import { hasPermission } from "@/lib/permissions";
 import { parseSteps, startApproval, type ApprovalStep, type FormField } from "@/lib/services/approval";
 import { APPROVAL_FLOW_TEMPLATES, approvalFlowTemplateData } from "@/lib/setup/defaults";
+import { DATABASE_ACCESS_LABELS, DATABASE_KINDS } from "../connect/databases-shared";
 import { usableMcpTool } from "../connect/mcp-servers";
 import { SKILL_INPUTS, checkSkillArgs, resolveSkillRevision, toCallNode, toNode } from "../connect/skills";
 import type { SkillContent } from "../connect/skills-shared";
 import { currentModeOnly } from "../core/ai-mode";
+import { delayRule } from "../core/delay";
 import { parseDefinitionJson } from "../core/schema";
 import type { ValidationIssue, WorkflowDefinition, WorkflowNode, WorkflowStage } from "../core/types";
-import { fieldsInTemplate, untrustedSystemIssues } from "../core/untrusted";
+import { fieldsInTemplate, systemInputs, untrustedSystemIssues, type UntrustedOptions } from "../core/untrusted";
 import { validateDefinition } from "../core/validate";
 import { nodeTitle } from "../editor/node-catalog";
 import { pinnedRevision } from "../editor/skill-pin";
+import { SqlStatementError, statementEffect, validateExternalStatement } from "../sql/statement";
 import {
   PUBLISH_NOTE_MAX,
+  REVIEW_FIELD,
+  REVIEW_ITEMS_KEY,
   SIDE_EFFECT_ITEMS_KEY,
   UNATTENDED_RULES,
   actionHandling,
   actionRisks,
   dependencyLabel,
+  reviewText,
   sideEffectLine,
   type PublishPreview,
+  type ReviewItem,
   type SideEffectItem,
   type WorkflowDependency,
   type WorkflowVersionItem,
 } from "../publish-shared";
-import { assertWorkflowAccess, canOnWorkflow } from "./access";
+import { assertSqlAllowed, assertWorkflowAccess, canOnWorkflow, type WorkflowActor } from "./access";
 import { WorkflowDefinitionError, openForChange } from "./definitions";
 import { unreachableParamIssues } from "./editor-options";
 import type { NodeProblem, RootClient } from "./engine";
@@ -45,6 +53,8 @@ import { findUsableProvider, pickProviderModel } from "./model-providers";
 import { httpScopeProblem, listWorkflowAgents, mcpArgsProblem, nodeProblem, workflowActionCatalog } from "./nodes";
 import { findApprovalFlow } from "./nodes/approval";
 import { unavailableReason } from "./nodes/oa-read";
+import { sqlNode } from "./nodes/sql-node";
+import { lockSubflowVersion } from "./nodes/subflow";
 import { auditVersion, definitionHash } from "./publish-approval";
 
 export const PUBLISH_FLOW_KEY = "workflow_publish";
@@ -103,14 +113,62 @@ function effectOf(node: WorkflowNode, deps: readonly WorkflowDependency[]): Pick
       const dep = deps.find((d) => d.kind === "approval" && d.key === flowKey);
       return { kind: "approval", target: `发起审批流程 ${dep?.kind === "approval" ? dep.name : flowKey}`, risks: [], handling: "自动发起，等待审批结果后继续；不触发业务记账" };
     }
+    case "sql": {
+      const { config } = node;
+      if (config.source === "oa" || statementEffect(config.statement) === "read") return null;
+      const dep = databaseOf(config.databaseId, deps);
+      return { kind: "sql", target: `写入外部数据库 ${dep?.name ?? `${config.databaseId}（未登记）`}`, risks: [], handling: AUTHORIZED };
+    }
     default:
       return null;
   }
 }
 
-/** 版本里全部有副作用的节点，按定义中的顺序。没登记的 MCP 工具与 Skill 按有副作用列出 */
+function databaseOf(id: string | null, deps: readonly WorkflowDependency[]) {
+  const dep = deps.find((d) => d.kind === "database" && d.id === id);
+  return dep?.kind === "database" ? dep : undefined;
+}
+function subflowOf(id: string | undefined, deps: readonly WorkflowDependency[]) {
+  const dep = deps.find((d) => d.kind === "subflow" && d.id === id);
+  return dep?.kind === "subflow" ? dep : undefined;
+}
+
+/** 要审批人逐字看的内容，按定义中的顺序 */
+export function reviewItems(definition: WorkflowDefinition, dependencies: readonly WorkflowDependency[]): ReviewItem[] {
+  return definition.nodes.flatMap((node): ReviewItem[] => {
+    const item = { nodeId: node.id, nodeName: nodeTitle(node) };
+    switch (node.type) {
+      case "js": {
+        const { code, inputs, timeoutMs, memoryMb } = node.config;
+        return [{ ...item, kind: "js", summary: `在沙箱里执行，超时 ${timeoutMs} 毫秒，内存 ${memoryMb} MB`, code, bindings: inputs }];
+      }
+      case "sql": {
+        const { config } = node;
+        const db = config.source === "external" ? databaseOf(config.databaseId, dependencies) : undefined;
+        const where = config.source === "oa" ? "OA 数据（只读，按运行身份的权限与数据范围）" : `外部数据库 ${db ? `${db.name}（${DATABASE_ACCESS_LABELS[db.accessMode]}）` : `${config.databaseId}（未登记）`}`;
+        return [{ ...item, kind: "sql", summary: `${where}，最多 ${config.maxRows} 行，超时 ${config.timeoutMs} 毫秒`, code: config.statement, bindings: config.params }];
+      }
+      case "delay":
+        return [{ ...item, kind: "delay", summary: delayRule(node.config), bindings: [] }];
+      case "subflow": {
+        const dep = subflowOf(node.config.workflowId, dependencies);
+        return [{ ...item, kind: "subflow", summary: dep ? `${dep.name}，锁定 v${dep.version}` : `${node.config.workflowId}（未锁定）`, bindings: node.config.args }];
+      }
+      default:
+        return [];
+    }
+  });
+}
+
+/** 版本里全部有副作用的节点，按定义中的顺序；子流程展开成里面的各项。没登记的 MCP 工具与 Skill、没锁定的子流程按有副作用列出 */
 export function summarizeVersionSideEffects(definition: WorkflowDefinition, dependencies: readonly WorkflowDependency[]): SideEffectItem[] {
-  return definition.nodes.flatMap((node) => {
+  return definition.nodes.flatMap((node): SideEffectItem[] => {
+    if (node.type === "subflow") {
+      const effects = subflowOf(node.config.workflowId, dependencies)?.effects;
+      const inLoop = node.parentId !== undefined;
+      if (effects) return effects.map((e) => ({ ...e, nodeId: `${node.id}/${e.nodeId}`, nodeName: `${nodeTitle(node)} › ${e.nodeName}`, inLoop: inLoop || e.inLoop }));
+      return [{ nodeId: node.id, nodeName: nodeTitle(node), kind: "subflow", target: `${node.config.workflowId}（未锁定）`, risks: [], handling: AUTHORIZED, inLoop }];
+    }
     const effect = effectOf(node, dependencies);
     return effect ? [{ nodeId: node.id, nodeName: nodeTitle(node), ...effect, inLoop: node.parentId !== undefined }] : [];
   });
@@ -122,14 +180,18 @@ export function summarizeVersionSideEffects(definition: WorkflowDefinition, depe
  * 逐个检查节点配置，并固定版本引用的能力。助手与直选的模型服务按提交人（即运行身份）此刻能否使用检查；HTTP 连接须已登记且启用，
  * 方法与路径在放行范围内；MCP 工具固定此刻登记的定义，参数名要对得上；回滚时定义与来源版本不一致就拒绝，来源版本的参数是按旧定义写的。
  * 参数里选定的人员、项目与文档同样按运行身份检查。审批流程只查此刻能否发起，运行时按当时的流程；OA 写动作须是提交人此刻有权执行的。
+ * 外部数据库须已登记且启用，语句按它的类型与读写方式检查。子流程锁定此刻生效的版本，回滚时沿用来源版本锁定的，并记下它里面有副作用的操作。
  * Skill 固定草稿指定的修订，没有指定时为此刻最新的，回滚时沿用来源版本的修订；它封装的助手、连接与工具按同样的规则一并固定。
  */
-async function resolveDependencies(client: DbClient, userId: string, definition: WorkflowDefinition, pinned: readonly WorkflowDependency[]) {
+async function resolveDependencies(client: DbClient, actor: WorkflowActor, workflowId: string, definition: WorkflowDefinition, pinned: readonly WorkflowDependency[]) {
+  const userId = actor.id;
   const issues: ValidationIssue[] = [];
   const found = new Map<string, WorkflowDependency>();
   let agents: ReturnType<typeof listWorkflowAgents> | undefined;
   let submitter: ReturnType<typeof loadToolContext> | undefined;
   const skills = new Map<string, SkillContent>();
+  /** 子流程节点 id → 会进入它的系统提示词的输入 */
+  const subflows = new Map<string, ReadonlySet<string>>();
   /** 固定一个节点引用的能力，返回不能使用的原因 */
   const resolve = async (node: WorkflowNode): Promise<{ field: string; problem: string } | null> => {
     const misconfigured = (p: NodeProblem) => ({ field: p.field, problem: `的配置不正确：${p.message}` });
@@ -208,6 +270,35 @@ async function resolveDependencies(client: DbClient, userId: string, definition:
         found.set(`approval:${flow.key}`, { kind: "approval", key: flow.key, name: flow.name });
         return null;
       }
+      case "sql": {
+        const { config } = node;
+        if (config.source === "oa") {
+          const missing = sqlNode.requires!(node).find((p) => !hasPermission(actor.permissions, p));
+          return missing ? { field: "config.statement", problem: `查询的表需要权限 ${missing}，你没有` } : null;
+        }
+        const row = await client.workflowDatabase.findFirst({ where: { id: config.databaseId ?? "", enabled: true }, select: { id: true, name: true, kind: true, accessMode: true } });
+        const kind = DATABASE_KINDS.find((k) => k === row?.kind);
+        if (!row || !kind) return { field: "config.databaseId", problem: "使用的外部数据库不存在或已停用" };
+        const accessMode = row.accessMode === "READ_WRITE" ? "READ_WRITE" : "READ_ONLY";
+        try {
+          validateExternalStatement(config.statement, accessMode, kind);
+        } catch (e) {
+          if (e instanceof SqlStatementError) return misconfigured({ field: "config.statement", message: e.message });
+          throw e;
+        }
+        found.set(`database:${row.id}`, { kind: "database", id: row.id, name: row.name, accessMode });
+        return null;
+      }
+      case "subflow": {
+        const { workflowId: targetId = "", args } = node.config;
+        const locked = await lockSubflowVersion(client, { workflowId, userId, targetId, args: args.map((a) => a.key), from: subflowOf(targetId, pinned)?.versionId });
+        if ("problem" in locked) return { field: "config.workflowId", problem: `不能使用：${locked.problem}` };
+        const child = await inspectSubflow(client, locked.dependency.versionId);
+        if (!child) return { field: "config.workflowId", problem: "不能使用：子流程的内容无法识别" };
+        subflows.set(node.id, child.guarded);
+        found.set(`subflow:${targetId}`, { ...locked.dependency, effects: child.effects });
+        return null;
+      }
       default:
         return null;
     }
@@ -217,19 +308,48 @@ async function resolveDependencies(client: DbClient, userId: string, definition:
     if (blocked) issues.push({ code: "node_not_available", nodeId: node.id, field: blocked.field, message: `「${nodeTitle(node)}」${blocked.problem}` });
   }
   issues.push(...(await unreachableParamIssues(client, userId, definition)));
-  return { dependencies: [...found.values()], issues: issues.length ? issues : untrustedSkillIssues(definition, skills) };
+  return { dependencies: [...found.values()], issues: issues.length ? issues : untrustedSystemIssues(definition, innerContent(skills, subflows)) };
 }
 
-/** Skill 里封装的 MCP 与系统提示词，只看流程定义查不出来 */
-function untrustedSkillIssues(definition: WorkflowDefinition, skills: ReadonlyMap<string, SkillContent>): ValidationIssue[] {
+/**
+ * 锁定的子流程版本里有副作用的操作，以及哪些输入会进入系统提示词。内容认不出时为 null。
+ * 它用的 Skill 与下级子流程都看它自己锁定的；取不到 Skill 的内容时，当作每个参数都会进入系统提示词。
+ */
+async function inspectSubflow(client: DbClient, versionId: string): Promise<{ effects: SideEffectItem[]; guarded: ReadonlySet<string> } | null> {
+  const version = await client.workflowVersion.findUniqueOrThrow({ where: { id: versionId }, select: { definitionJson: true, dependenciesJson: true } });
+  const parsed = parseDefinitionJson(version.definitionJson);
+  if (!parsed.ok) return null;
+  const { definition } = parsed;
+  const locked = JSON.parse(version.dependenciesJson) as WorkflowDependency[];
+  const skills = new Map<string, SkillContent>();
+  const guardedArgs = new Map<string, ReadonlySet<string>>();
+  for (const node of definition.nodes) {
+    if (node.type !== "skill" && node.type !== "subflow") continue;
+    const every = new Set(node.config.args.map((a) => a.key));
+    if (node.type === "skill") {
+      const { skillId } = node.config;
+      const pin = locked.find((d) => d.kind === "skill" && d.id === skillId);
+      const skill = pin?.kind === "skill" ? await resolveSkillRevision(client, skillId, pin.revision) : null;
+      if (skill && !("problem" in skill)) skills.set(node.id, skill.content);
+      else guardedArgs.set(node.id, every);
+    } else {
+      const inner = subflowOf(node.config.workflowId, locked);
+      guardedArgs.set(node.id, (inner && (await inspectSubflow(client, inner.versionId))?.guarded) ?? every);
+    }
+  }
+  return { effects: summarizeVersionSideEffects(definition, locked), guarded: systemInputs(definition, innerContent(skills, guardedArgs)) };
+}
+
+/** Skill 与子流程里面的 MCP 和系统提示词，只看流程定义查不出来 */
+function innerContent(skills: ReadonlyMap<string, SkillContent>, guardedArgs: ReadonlyMap<string, ReadonlySet<string>>): UntrustedOptions {
   const sources = new Set<string>();
-  const systemArgs = new Map<string, ReadonlySet<string>>();
+  const systemArgs = new Map(guardedArgs);
   for (const [nodeId, content] of skills) {
     const call = toCallNode(content);
     if (call.type === "mcp") sources.add(nodeId);
     if (call.type === "ai") systemArgs.set(nodeId, fieldsInTemplate(call.config.system ?? "", SKILL_INPUTS, content.params.map((p) => p.key)));
   }
-  return untrustedSystemIssues(definition, { actions: workflowActionCatalog(), sources, systemArgs });
+  return { actions: workflowActionCatalog(), sources, systemArgs };
 }
 
 const versionMissing = () => new WorkflowDefinitionError("invalid_input", "只能回滚到以前发布过的版本");
@@ -258,7 +378,8 @@ async function prepareVersion(client: DbClient, userId: string, workflowId: stri
   if (!checked.ok) throw invalid(checked.issues);
   // 草稿里另一种模式填过的内容不进版本；检查、审批与哈希都针对裁剪后的内容
   const definition = currentModeOnly(checked.definition);
-  const { dependencies, issues } = await resolveDependencies(client, actor.id, definition, source.pinned);
+  assertSqlAllowed(actor, definition);
+  const { dependencies, issues } = await resolveDependencies(client, actor, workflowId, definition, source.pinned);
   if (issues.length) throw invalid(issues);
 
   const [last, current, runAs] = await Promise.all([
@@ -273,6 +394,7 @@ async function prepareVersion(client: DbClient, userId: string, workflowId: stri
     rollbackFrom: source.rollbackFrom,
     runAs,
     sideEffects: summarizeVersionSideEffects(definition, dependencies),
+    contents: reviewItems(definition, dependencies),
     dependencies,
   };
   return { definition, preview };
@@ -306,6 +428,7 @@ function approvalForm(p: PublishPreview, note: string): Record<FormField["name"]
     ...(note ? { note } : {}),
     ...(p.dependencies.length ? { dependencies: p.dependencies.map((d) => Object.values(dependencyLabel(d)).filter(Boolean).join(" ")).join("\n") } : {}),
     [SIDE_EFFECT_ITEMS_KEY]: p.sideEffects,
+    ...(p.contents.length ? { [REVIEW_FIELD.name]: p.contents.map((i, n) => `${n + 1}. ${reviewText(i)}`).join("\n\n"), [REVIEW_ITEMS_KEY]: p.contents } : {}),
     ...(p.rollbackFrom === null ? {} : { rollbackFrom: p.rollbackFrom }),
   };
 }

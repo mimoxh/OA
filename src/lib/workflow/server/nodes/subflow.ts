@@ -11,6 +11,7 @@
 import type { DbClient } from "@/lib/db";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import type { ExpressionContext } from "../../core/expression";
+import type { WorkflowNode } from "../../core/types";
 import type { WorkflowDependency } from "../../publish-shared";
 import { RUN_ERROR_LABELS, type RunErrorCode } from "../../run-errors";
 import { startFieldsOf } from "../definitions";
@@ -23,15 +24,7 @@ import { SUBFLOW_WAIT } from "../wait";
 import { readRunInput } from "./start";
 import { NodeError, done, evaluateArgs, rejected } from "./value";
 
-/** 接进 core/schema.ts 之后换成 Extract<WorkflowNode, { type: "subflow" }> */
-export type SubflowNode = {
-  id: string;
-  type: "subflow";
-  name: string;
-  parentId?: string;
-  position: { x: number; y: number };
-  config: { /** 草稿可以先不选，运行前必须选 */ workflowId?: string; args: { key: string; value: string }[] };
-};
+type SubflowNode = Extract<WorkflowNode, { type: "subflow" }>;
 type SubflowDependency = Extract<WorkflowDependency, { kind: "subflow" }>;
 
 /** 子运行结束会立即唤醒，这里只是兜底 */

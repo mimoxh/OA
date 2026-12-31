@@ -20,15 +20,13 @@ import type { ExpressionContext } from "../../core/expression";
 import { MAX_NODE_PAYLOAD_BYTES } from "../../core/limits";
 import { utf8Bytes } from "../../core/schema";
 import { SandboxError, runInChild } from "../../sandbox/child";
+import { SQL_ROWS, SQL_TIMEOUT_MS } from "../../sql-node-shared";
 import { MAX_OA_TABLE_ROWS, OA_TABLES, type OaTableName } from "../../sql/oa-tables";
 import { SqlStatementError, paramsProblem, parseOaStatement, type OaStatement } from "../../sql/statement";
 import type { NodeExecution, NodeResult, RootClient } from "../engine";
 import type { RunIdentity } from "../identity";
 import { NodeError, done, evaluateArgs } from "./value";
 
-export const MAX_SQL_ROWS = 1_000;
-export const MIN_SQL_TIMEOUT_MS = 100;
-export const MAX_SQL_TIMEOUT_MS = 30_000;
 /** 装满一张 10 万行的表约需 150 MB，留出关联几张大表的余量 */
 const MEMORY_MB = 512;
 
@@ -39,14 +37,15 @@ export type OaQueryResult = { rows: Record<string, unknown>[]; rowCount: number;
 const disabledProblem = () => (process.env.WORKFLOW_SQL_OA === "off" ? "查询 OA 数据的功能已停用，请联系管理员" : null);
 
 export function limitsProblem(maxRows: number, timeoutMs: number): string | null {
-  if (!Number.isInteger(maxRows) || maxRows < 1 || maxRows > MAX_SQL_ROWS) return `行数上限应为 1 到 ${MAX_SQL_ROWS} 的整数`;
-  if (!Number.isInteger(timeoutMs) || timeoutMs < MIN_SQL_TIMEOUT_MS || timeoutMs > MAX_SQL_TIMEOUT_MS) return `超时应为 ${MIN_SQL_TIMEOUT_MS} 到 ${MAX_SQL_TIMEOUT_MS} 毫秒的整数`;
+  const outside = (v: number, { min, max }: { min: number; max: number }) => !Number.isInteger(v) || v < min || v > max;
+  if (outside(maxRows, SQL_ROWS)) return `行数上限应为 ${SQL_ROWS.min} 到 ${SQL_ROWS.max} 的整数`;
+  if (outside(timeoutMs, SQL_TIMEOUT_MS)) return `超时应为 ${SQL_TIMEOUT_MS.min} 到 ${SQL_TIMEOUT_MS.max} 毫秒的整数`;
   return null;
 }
 
 /** 以 identity 的权限与数据范围执行一条只读查询。日期是 UTC 的 ISO 文本，是否类的列是 1 或 0 */
 export async function runOaQuery(identity: RunIdentity, statement: string, params: Record<string, unknown>, opts: OaQueryOptions = {}): Promise<OaQueryResult> {
-  const { client = db, maxRows = 200, timeoutMs = 5_000, signal } = opts;
+  const { client = db, maxRows = SQL_ROWS.default, timeoutMs = SQL_TIMEOUT_MS.default, signal } = opts;
   const off = disabledProblem();
   if (off) throw new NodeError("node_not_available", off);
   if (!hasPermission(identity.permissions, "workflow:manage")) throw new NodeError("permission_denied", "运行身份缺少权限 workflow:manage");
@@ -185,7 +184,7 @@ function validate({ config }: SqlOaNode): string | null {
   }
 }
 
-/** 形状与 NodeAdapter 相同；schema 加入 sql 节点后可以直接放进 NODE_ADAPTERS */
+/** 形状与 NodeAdapter 相同；与 externalSqlNode 按 config.source 二选一，见 sql-node.ts */
 export const sqlOaNode = {
   effect: () => "read" as const,
   requires,

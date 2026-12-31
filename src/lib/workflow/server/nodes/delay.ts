@@ -11,7 +11,7 @@ import type { NodeEffect, NodeExecution, NodeResult } from "../engine";
 import { DELAY_WAIT } from "../wait";
 import { NodeError, done, evaluate } from "./value";
 
-/** 只用到节点的配置；类型登记进 schema.ts 之后由 NODE_ADAPTERS 检查是否符合 NodeAdapter */
+/** 只用到节点的配置 */
 type Node = { config: DelayConfig };
 type Execution = Pick<NodeExecution, "input" | "run" | "now">;
 

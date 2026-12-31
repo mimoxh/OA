@@ -11,7 +11,7 @@ import { setWorkflowArchived, setWorkflowEnabled } from "@/lib/workflow/server/d
 import { NodeError, createWorkflowRun, type NodeAdapter, type NodeAdapters, type NodeExecution, type NodeResult } from "@/lib/workflow/server/engine";
 import { DEFAULT_HOOKS } from "@/lib/workflow/server/identity";
 import { NODE_ADAPTERS } from "@/lib/workflow/server/nodes";
-import { lockSubflowVersion, subflowNode, type SubflowNode } from "@/lib/workflow/server/nodes/subflow";
+import { lockSubflowVersion } from "@/lib/workflow/server/nodes/subflow";
 import { definitionHash, onWorkflowVersionApproved } from "@/lib/workflow/server/publish-approval";
 import { rerunWorkflow } from "@/lib/workflow/server/rerun";
 import { cancelWorkflowRun, runWorkflowTick } from "@/lib/workflow/server/runner";
@@ -23,22 +23,10 @@ const PERMS = ["workflow:view", "workflow:edit", "workflow:run", "workflow:publi
 const USERS = ["owner", "worker", "outsider"];
 
 // ───────────── 替身 ─────────────
-// 定义格式还不认识 subflow（另一个工单负责），执行时借用同样有「未通过」出口的 skill 节点；防环与引用检查读原始 JSON，用真正的 subflow 类型
+// 子流程节点用真实的适配器，只替换 AI 与审批
 
-const borrowed = (id: string, target: string, topic = '"hi"') => raw(id, "skill", { skillId: target, args: [{ key: "topic", value: topic }] });
-const subflow = (id: string, target: string) => raw(id, "subflow", { workflowId: target, args: [] });
-const toSubflow = <X extends { node: unknown }>(x: X) => ({ ...x, node: convert(x.node) });
-const convert = (n: unknown): SubflowNode => {
-  const { config, ...rest } = n as RawNode;
-  return { ...rest, type: "subflow", config: { workflowId: config.skillId as string, args: config.args as SubflowNode["config"]["args"] } };
-};
-const skill = {
-  effect: (n: unknown, x: never) => subflowNode.effect(convert(n), x),
-  validate: (n: unknown) => subflowNode.validate(convert(n)),
-  resolveInput: (n: unknown, s: never) => subflowNode.resolveInput(convert(n), s),
-  execute: (x: NodeExecution) => subflowNode.execute(toSubflow(x)),
-  resume: (x: NodeExecution & { wait: { kind: string; refId: string | null } }) => subflowNode.resume!(toSubflow(x)),
-} as unknown as NodeAdapters["skill"];
+const subflow = (id: string, target: string, topic?: string) => raw(id, "subflow", { workflowId: target, args: topic === undefined ? [] : [{ key: "topic", value: topic }] });
+const calling = (id: string, target: string, topic = '"hi"') => subflow(id, target, topic);
 
 const done = (output: unknown): NodeResult => ({ status: "done", output });
 let handlers: Record<string, (x: NodeExecution) => Promise<NodeResult> | NodeResult> = {};
@@ -59,7 +47,7 @@ const approval: NodeAdapter = {
   execute: async (x) => (await handlers[x.node.id]?.(x)) ?? done({ status: "rejected", $rejected: true }),
   resume: async () => done({ status: "approved" }),
 };
-const adapters = { ...NODE_ADAPTERS, ai: fakeAi, approval, skill } as unknown as NodeAdapters;
+const adapters = { ...NODE_ADAPTERS, ai: fakeAi, approval } as unknown as NodeAdapters;
 const approve = (id: string) => raw(id, "approval", { flowKey: "f", title: "t", args: [] });
 /** 一直等着，直到运行被取消 */
 const hang = () => ({ status: "waiting", kind: "test", refId: null, resumeAt: new Date("2030-01-01T00:00:00Z") }) as const;
@@ -67,7 +55,7 @@ const hang = () => ({ status: "waiting", kind: "test", refId: null, resumeAt: ne
 // ───────────── 数据 ─────────────
 
 const line = (...nodes: RawNode[]) => def([start([{ key: "topic", type: str, required: false }]), ...nodes, end("nodes.start.topic")], ["start", ...nodes.map((n) => n.id), "end"].slice(1).map((id, i) => `${["start", ...nodes.map((n) => n.id)][i]}>${id}`));
-const refsOf = (d: { nodes: RawNode[] }) => d.nodes.flatMap((n) => (n.type === "skill" ? [n.config.skillId as string] : n.type === "subflow" ? [n.config.workflowId as string] : []));
+const refsOf = (d: { nodes: RawNode[] }) => d.nodes.flatMap((n) => (n.type === "subflow" ? [n.config.workflowId as string] : []));
 
 async function version(workflowId: string, d: { nodes: RawNode[] }, status = "APPROVED", runAs = "owner") {
   const count = await db.workflowVersion.count({ where: { workflowId } });
@@ -201,7 +189,7 @@ describe("防环", () => {
 describe("运行", () => {
   it("父子跑通：等待时让出名额，以父流程的身份运行，结果传回", async () => {
     await flow("ch", line(ai("inner")));
-    await flow("pa", def([start([{ key: "topic", type: str }]), borrowed("s", "ch", 'nodes.start.topic + "→子"'), end("nodes.s.output.out")], ["start>s", "s>end"]));
+    await flow("pa", def([start([{ key: "topic", type: str }]), calling("s", "ch", 'nodes.start.topic + "→子"'), end("nodes.s.output.out")], ["start>s", "s>end"]));
     const id = await launch("pa");
     await ticks(1);
     const [parent, child] = [await run(id), await childOf(id)];
@@ -218,7 +206,7 @@ describe("运行", () => {
 
   it("全局只剩 1 个名额时父子仍能完成", async () => {
     await flow("ch", line(ai("inner")));
-    await flow("pa", line(borrowed("s", "ch")));
+    await flow("pa", line(calling("s", "ch")));
     for (let i = 1; i < MAX_CONCURRENT_RUNS; i++) {
       await flow(`busy${i}`);
       await db.workflowRun.create({ data: { workflowId: `busy${i}`, definitionJson: "{}", mode: "LIVE", triggerKind: "MANUAL", runAsUserId: "owner", status: "RUNNING", leaseToken: "x", lockedUntil: new Date("2030-01-01T00:00:00Z") } });
@@ -230,7 +218,7 @@ describe("运行", () => {
 
   it("自动触发的父流程：子流程同样按无人值守运行，失败只由父流程通知，不停用子流程", async () => {
     await flow("ch", line(ai("inner")));
-    await flow("pa", line(borrowed("s", "ch")));
+    await flow("pa", line(calling("s", "ch")));
     handlers.inner = () => {
       throw new NodeError("permission_denied");
     };
@@ -246,7 +234,7 @@ describe("运行", () => {
 
   it("父流程的身份无权运行子流程：节点失败，不借用子流程发布人的权限", async () => {
     await flow("ch", line(ai("inner")), []);
-    await flow("pa", line(borrowed("s", "ch")));
+    await flow("pa", line(calling("s", "ch")));
     const id = await launch("pa");
     await ticks(1);
     assert.deepEqual([(await run(id)).status, (await failureOf(id))?.code], ["FAILED", "permission_denied"]);
@@ -255,7 +243,7 @@ describe("运行", () => {
 
   it("运行锁定的版本，不跟随子流程之后的发布；版本不可用、子流程停用或没有锁定时失败", async () => {
     await flow("ch", line(ai("v1")));
-    await flow("pa", line(borrowed("s", "ch")));
+    await flow("pa", line(calling("s", "ch")));
     await publish("ch", line(ai("v2")));
     const first = await launch("pa");
     await ticks(3);
@@ -280,7 +268,7 @@ describe("运行", () => {
 
   it("试运行：用子流程已发布的版本，同样是试运行", async () => {
     await flow("ch", line(ai("inner")));
-    await flow("pa", line(borrowed("s", "ch")));
+    await flow("pa", line(calling("s", "ch")));
     const id = await launch("pa", { mode: "TRIAL" });
     await ticks(3);
     assert.deepEqual([(await run(id)).status, identities], ["SUCCEEDED", ["inner:worker:TRIAL:MANUAL"]]);
@@ -288,7 +276,7 @@ describe("运行", () => {
 
   it("嵌套第 3 层能跑，第 4 层拦下；失败逐层传回", async () => {
     await flow("f3", line(ai("deep")));
-    for (const n of [2, 1, 0]) await flow(`f${n}`, line(borrowed("s", `f${n + 1}`)));
+    for (const n of [2, 1, 0]) await flow(`f${n}`, line(calling("s", `f${n + 1}`)));
     const ok = await launch("f0");
     await ticks(8);
     assert.deepEqual([(await run(ok)).status, identities.length], ["SUCCEEDED", 1]);
@@ -303,7 +291,7 @@ describe("运行", () => {
   it("运行时再查一次循环", async () => {
     await flow("pa");
     await flow("ch", line(subflow("s", "pa")));
-    await publish("pa", line(borrowed("s", "ch")));
+    await publish("pa", line(calling("s", "ch")));
     const id = await launch("pa");
     await ticks(1);
     assert.match((await failureOf(id))!.message, /循环/);
@@ -312,7 +300,7 @@ describe("运行", () => {
 
   it("同一次节点执行重复调用只有一个子运行；建立子运行与转入等待是同一个事务", async () => {
     await flow("ch", line(ai("inner")));
-    await flow("pa", line(borrowed("s", "ch")));
+    await flow("pa", line(calling("s", "ch")));
     const id = await launch("pa");
     await ticks(1);
     const row = await nodeOf(id, "s");
@@ -327,7 +315,7 @@ describe("运行", () => {
 
   it("执行器在建立子运行之前中断：重做一次，仍只有一个子运行", async () => {
     await flow("ch", line(ai("inner")));
-    await flow("pa", line(borrowed("s", "ch")));
+    await flow("pa", line(calling("s", "ch")));
     const id = await launch("pa");
     const first = (await run(id)).nodeRuns[0];
     await db.workflowNodeRun.update({ where: { id: first.id }, data: { status: "SUCCEEDED", outputJson: '{"topic":"父"}', startedAt: NOW, finishedAt: NOW } });
@@ -343,8 +331,8 @@ describe("运行", () => {
 describe("状态传导", () => {
   it("取消父流程，各层未结束的子流程一起取消", async () => {
     await flow("gc", line(approve("wait")));
-    await flow("ch", line(borrowed("s", "gc")));
-    await flow("pa", line(borrowed("s", "ch")));
+    await flow("ch", line(calling("s", "gc")));
+    await flow("pa", line(calling("s", "ch")));
     handlers.wait = hang;
     const id = await launch("pa");
     await ticks(3);
@@ -361,7 +349,7 @@ describe("状态传导", () => {
 
   it("父流程因别的分支失败而结束：等待中的子流程也取消", async () => {
     await flow("ch", line(approve("wait")));
-    await flow("pa", def([start([]), borrowed("s", "ch"), ai("slow"), end()], ["start>s", "start>slow", "s>end", "slow>end"]));
+    await flow("pa", def([start([]), calling("s", "ch"), ai("slow"), end()], ["start>s", "start>slow", "s>end", "slow>end"]));
     handlers.wait = hang;
     let fails = false;
     handlers.slow = () => {
@@ -380,7 +368,7 @@ describe("状态传导", () => {
 
   it("单独取消子流程：父节点失败", async () => {
     await flow("ch", line(approve("wait")));
-    await flow("pa", line(borrowed("s", "ch")));
+    await flow("pa", line(calling("s", "ch")));
     handlers.wait = hang;
     const id = await launch("pa");
     await ticks(2);
@@ -392,7 +380,7 @@ describe("状态传导", () => {
 
   it("子流程失败，父节点失败并说明类别；结果不明原样传出，要人核对后才能继续", async () => {
     await flow("ch", line(ai("inner")));
-    await flow("pa", line(borrowed("s", "ch")));
+    await flow("pa", line(calling("s", "ch")));
     handlers.inner = () => {
       throw new Error("内部明细");
     };
@@ -413,11 +401,11 @@ describe("状态传导", () => {
 
   it("子流程未通过，走父节点的「未通过」出口；没有接出口时父流程也未通过", async () => {
     await flow("ch", line(approve("ask")));
-    await flow("pa", def([start([]), borrowed("s", "ch"), ai("yes"), ai("no"), end()], ["start>s", "s>yes", "s:rejected>no", "yes>end", "no>end"]));
+    await flow("pa", def([start([]), calling("s", "ch"), ai("yes"), ai("no"), end()], ["start>s", "s>yes", "s:rejected>no", "yes>end", "no>end"]));
     const id = await launch("pa");
     await ticks(3);
     assert.deepEqual([(await childOf(id)).status, (await run(id)).status, identities.map((i) => i.split(":")[0])], ["REJECTED", "SUCCEEDED", ["no"]]);
-    await flow("pb", line(borrowed("s", "ch")));
+    await flow("pb", line(calling("s", "ch")));
     const bare = await launch("pb");
     await ticks(3);
     assert.equal((await run(bare)).status, "REJECTED");
@@ -425,7 +413,7 @@ describe("状态传导", () => {
 
   it("取消后断点重跑：重新建立子运行，不去等已取消的那次", async () => {
     await flow("ch", line(approve("wait")));
-    await flow("pa", line(borrowed("s", "ch")));
+    await flow("pa", line(calling("s", "ch")));
     handlers.wait = hang;
     const id = await launch("pa");
     await ticks(2);
@@ -443,8 +431,8 @@ describe("状态传导", () => {
 describe("用量计入最外层", () => {
   it("节点执行与 AI 调用都计入最外层，子运行另记自己的", async () => {
     await flow("gc", line(ai("g")));
-    await flow("ch", line(ai("c"), borrowed("s", "gc")));
-    await flow("pa", line(ai("p"), borrowed("s", "ch")));
+    await flow("ch", line(ai("c"), calling("s", "gc")));
+    await flow("pa", line(ai("p"), calling("s", "ch")));
     for (const key of ["g", "c", "p"]) handlers[key] = async (x) => (await x.countAiCall(), done({ text: key }));
     const id = await launch("pa");
     await ticks(5);
@@ -457,7 +445,7 @@ describe("用量计入最外层", () => {
 
   it("拆成子流程不能绕过上限", async () => {
     await flow("ch", line(ai("c")));
-    await flow("pa", line(borrowed("s", "ch")));
+    await flow("pa", line(calling("s", "ch")));
     handlers.c = async (x) => (await x.countAiCall(), done({ text: "" }));
     const calls = await launch("pa");
     await db.workflowRun.update({ where: { id: calls }, data: { aiCallCount: MAX_AI_CALLS } });

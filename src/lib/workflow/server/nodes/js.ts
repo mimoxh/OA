@@ -9,6 +9,7 @@ import "server-only";
 import type { ExpressionContext } from "../../core/expression";
 import { MAX_NODE_PAYLOAD_BYTES } from "../../core/limits";
 import { utf8Bytes } from "../../core/schema";
+import type { WorkflowNode } from "../../core/types";
 import { JS_MEMORY_MB, JS_TIMEOUT_MS, MAX_JS_CODE_LENGTH } from "../../js-node-shared";
 import { SandboxError, runInChild } from "../../sandbox/child";
 import type { NodeExecution, NodeResult } from "../engine";
@@ -17,12 +18,7 @@ import { NodeError, done, evaluateArgs } from "./value";
 /** 启动进程与排队的余量，不占脚本自己的时间。同时只有两个子进程，前面的脚本最长 30 秒 */
 const OVERHEAD_MS = 45_000;
 
-export type JsNode = {
-  id: string;
-  type: "js";
-  /** inputs：main 的参数里的字段名与求值的表达式 */
-  config: { code: string; inputs: { key: string; value: string }[]; timeoutMs: number; memoryMb: number };
-};
+export type JsNode = Pick<Extract<WorkflowNode, { type: "js" }>, "id" | "type" | "config">;
 
 const disabledProblem = () => (process.env.WORKFLOW_JS === "off" ? "JS 脚本节点已停用，请联系管理员" : null);
 
@@ -60,7 +56,6 @@ function assertJsonInput(input: unknown): void {
 
 const tooLarge = () => new NodeError("payload_too_large", `脚本的返回值超过 ${MAX_NODE_PAYLOAD_BYTES / 1024} KB`);
 
-/** 形状与 NodeAdapter 相同；schema 加入 js 节点后可以直接放进 NODE_ADAPTERS */
 export const jsNode = {
   effect: () => "read" as const,
   validate,

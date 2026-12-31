@@ -8,7 +8,8 @@ import { Button } from "@/components/ui/button";
 import { DialogContent } from "@/components/ui/dialog";
 import { Checkbox, Field, Textarea } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
-import { PUBLISH_NOTE_MAX, UNATTENDED_RULES, dependencyLabel } from "@/lib/workflow/publish-shared";
+import { PUBLISH_NOTE_MAX, REVIEW_FIELD, UNATTENDED_RULES, dependencyLabel } from "@/lib/workflow/publish-shared";
+import { ReviewList } from "./review-list";
 import { SideEffectList } from "./side-effect-list";
 
 type Preview = Awaited<ReturnType<typeof previewWorkflowPublishAction>>;
@@ -111,6 +112,12 @@ export function PublishDialog({ workflowId, name, target, onClose, onSubmitted }
                 有副作用的操作 <span className="font-mono font-normal text-ink-3">{p.sideEffects.length}</span>
               </Heading>
               {p.sideEffects.length ? <SideEffectList items={p.sideEffects} /> : <p className="text-[13.5px] text-ink-2">没有。这个版本只读取数据，不写入也不调用外部写接口。</p>}
+              {p.contents.length > 0 && (
+                <div className="mt-4 border-t border-line pt-4">
+                  <Heading>{REVIEW_FIELD.label}</Heading>
+                  <ReviewList items={p.contents} />
+                </div>
+              )}
               <div className="mt-4 border-t border-line pt-4">
                 <Heading>无人值守时</Heading>
                 <ul className="space-y-1 text-[13px] text-ink-2">

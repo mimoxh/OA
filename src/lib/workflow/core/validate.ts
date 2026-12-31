@@ -6,6 +6,9 @@ import { ExpressionError, checkExpression, parseExpression, parseTemplate, type 
 import { ANY, BOOLEAN, NUMBER, STRING, arrayOf, isAssignable, nullable, objectOf, typeName, typeOfDecl, type ValueType } from "./expression/value-type";
 import { REJECTED_HANDLE, TIMEOUT_HANDLE, canReject, isStatusPattern, isSuccessStatus, otherExits } from "./exits";
 import { analyzeGraph, type GraphAnalysis, type GraphEdge } from "./graph";
+import { JS_MEMORY_MB, JS_TIMEOUT_MS } from "../js-node-shared";
+import { SQL_ROWS, SQL_TIMEOUT_MS } from "../sql-node-shared";
+import { delayProblem, isFixedTime } from "./delay";
 import { MAX_APPROVAL_TIMEOUT_HOURS, MAX_EDGES, MAX_ISSUES, MAX_LOOP_DEPTH, MAX_NODES, MAX_WHILE_ITERATIONS } from "./limits";
 import { ELSE_HANDLE, parseDefinition } from "./schema";
 import type { ActionCatalog, IssueCode, ValidateOptions, ValidationIssue, ValidationResult, WorkflowDefinition, WorkflowNode, WorkflowNodeType } from "./types";
@@ -105,7 +108,7 @@ function buildModel(definition: WorkflowDefinition, actions: ActionCatalog | und
               : !handle || handlesOf(source, actions)?.includes(handle)
                 ? null
                 : handle === REJECTED_HANDLE
-                  ? "只有人工审批、OA 写动作与 Skill 有「未通过」出口"
+                  ? "只有人工审批、OA 写动作、Skill 与子流程有「未通过」出口"
                   : handle === TIMEOUT_HANDLE
                     ? "只有设了到期走「超时」出口的人工审批才有这个出口"
                     : "连线指定的出口不存在";
@@ -250,6 +253,12 @@ function outputType(model: Model, node: WorkflowNode): ValueType {
       return objectOf([["status", NUMBER], ["contentType", nullable(STRING)], ["body", ANY]]);
     case "approval":
       return objectOf([["status", STRING], ["approvalId", STRING], ["no", STRING], ["comment", nullable(STRING)]]);
+    case "sql":
+      return objectOf([["rows", arrayOf(ANY)], ["rowCount", NUMBER], ["truncated", BOOLEAN], ...(node.config.source === "external" ? [["affectedRows", nullable(NUMBER)] as const] : [])]);
+    case "delay":
+      return objectOf([["until", STRING]]);
+    case "subflow":
+      return objectOf([["status", STRING], ["runId", STRING], ["output", ANY]]);
     case "end":
       return objectOf([]);
     default:
@@ -324,10 +333,11 @@ function checkFields(model: Model, node: WorkflowNode, report: Report): void {
       seen.add(name(x));
     });
   };
-  const args = (list: readonly { key: string; value: string }[], typeOf: (key: string) => ValueType = () => ANY) => {
-    uniqueKeys("config.args", list);
-    list.forEach((a, i) => expression(`config.args.${i}.value`, a.value, typeOf(a.key)));
+  const pairs = (field: string, list: readonly { key: string; value: string }[], typeOf: (key: string) => ValueType = () => ANY) => {
+    uniqueKeys(field, list);
+    list.forEach((a, i) => expression(`${field}.${i}.value`, a.value, typeOf(a.key)));
   };
+  const args = (list: readonly { key: string; value: string }[], typeOf?: (key: string) => ValueType) => pairs("config.args", list, typeOf);
 
   const checkStatusBranches = ({ config: { statusBranches = [], simulation } }: NodeOf<"http">) => {
     uniqueKeys("config.statusBranches", statusBranches.map((b) => ({ id: b.id })));
@@ -380,7 +390,15 @@ function checkFields(model: Model, node: WorkflowNode, report: Report): void {
       return args(node.config.args);
     case "mcp":
     case "skill":
+    case "subflow":
       return args(node.config.args);
+    case "js":
+      return pairs("config.inputs", node.config.inputs);
+    case "sql":
+      return pairs("config.params", node.config.params);
+    case "delay":
+      if (node.config.mode === "until" && !isFixedTime(node.config.until)) expression("config.until", node.config.until, ANY);
+      return;
   }
 }
 
@@ -419,6 +437,9 @@ function checkNodeComplete(model: Model, node: WorkflowNode, stage: "A" | "B", r
   };
   const requiredList = <T>(field: string, list: readonly T[], valueKey: string, value: (x: T) => string, label: string) => list.forEach((x, i) => required(`${field}.${i}.${valueKey}`, value(x), label));
   const args = (list: readonly { key: string; value: string }[]) => requiredList("config.args", list, "value", (a) => a.value, "参数值");
+  const range = (field: string, value: number, { min, max }: { min: number; max: number }, label: string) => {
+    if (value < min || value > max) report("out_of_range", `${label}应为 ${min} 到 ${max}`, at(field));
+  };
 
   if (stage === "A" && !STAGE_A_TYPES.has(node.type)) report("node_not_available", "当前版本还不能运行这类节点", at("type"));
   const parent = model.parentOf(node);
@@ -502,6 +523,25 @@ function checkNodeComplete(model: Model, node: WorkflowNode, stage: "A" | "B", r
       if (node.config.timeoutHours === undefined && node.config.onTimeout) report("required", "请填写等待多久算超时", at("config.timeoutHours"));
       if (node.config.timeoutHours !== undefined && !node.config.onTimeout) report("required", "请选择超时后怎么处理", at("config.onTimeout"));
       if ((node.config.timeoutHours ?? 0) > MAX_APPROVAL_TIMEOUT_HOURS) report("out_of_range", `超时最长 30 天（${MAX_APPROVAL_TIMEOUT_HOURS} 小时）`, at("config.timeoutHours"));
+      return args(node.config.args);
+    case "js":
+      required("config.code", node.config.code, "脚本");
+      range("config.timeoutMs", node.config.timeoutMs, JS_TIMEOUT_MS, "超时毫秒数");
+      range("config.memoryMb", node.config.memoryMb, JS_MEMORY_MB, "内存 MB 数");
+      return requiredList("config.inputs", node.config.inputs, "value", (x) => x.value, "输入的值");
+    case "sql":
+      if (node.config.source === "external" && !node.config.databaseId?.trim()) report("required", "请选择外部数据库", at("config.databaseId"));
+      required("config.statement", node.config.statement, "SQL 语句");
+      range("config.maxRows", node.config.maxRows, SQL_ROWS, "行数上限");
+      range("config.timeoutMs", node.config.timeoutMs, SQL_TIMEOUT_MS, "超时毫秒数");
+      return requiredList("config.params", node.config.params, "value", (x) => x.value, "参数值");
+    case "delay": {
+      const problem = delayProblem(node.config);
+      if (problem) report(node.config.mode === "until" ? "required" : "out_of_range", problem, at(node.config.mode === "until" ? "config.until" : "config.amount"));
+      return;
+    }
+    case "subflow":
+      if (!node.config.workflowId?.trim()) report("required", "请选择子流程", at("config.workflowId"));
       return args(node.config.args);
   }
 }

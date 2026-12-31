@@ -87,6 +87,13 @@ export async function assertWorkflowPermission(client: DbClient, userId: string,
 
 const canManage = (actor: WorkflowActor) => hasPermission(actor.permissions, "workflow:manage");
 
+/** 含有 SQL 节点的内容只有 workflow:manage 能写进流程、试运行或送审。每个写草稿与送审的入口都要调用 */
+export const canUseSqlNodes = (actor: WorkflowActor, definition: { nodes: readonly { type: string }[] }): boolean => canManage(actor) || !definition.nodes.some((n) => n.type === "sql");
+export const SQL_NEEDS_MANAGE = "流程含有 SQL 节点，需要 workflow:manage 权限";
+export function assertSqlAllowed(actor: WorkflowActor, definition: { nodes: readonly { type: string }[] }): void {
+  if (!canUseSqlNodes(actor, definition)) throw forbidden(SQL_NEEDS_MANAGE);
+}
+
 /** 传给下面各判断的流程行，members 只需包含操作人自己的那一行 */
 export type WorkflowAclRow = { ownerId: string; members: readonly { userId: string; role: string }[] };
 

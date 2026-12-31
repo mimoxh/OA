@@ -55,6 +55,14 @@ export function renameReferences(node: WorkflowNode, ids: IdMap): WorkflowNode {
       return { ...node, config: { ...node.config, args: values(node.config.args) } };
     case "skill":
       return { ...node, config: { ...node.config, args: values(node.config.args) } };
+    case "subflow":
+      return { ...node, config: { ...node.config, args: values(node.config.args) } };
+    case "js":
+      return { ...node, config: { ...node.config, inputs: values(node.config.inputs) } };
+    case "sql":
+      return node.config.source === "oa" ? { ...node, config: { ...node.config, params: values(node.config.params) } } : { ...node, config: { ...node.config, params: values(node.config.params) } };
+    case "delay":
+      return node.config.mode === "until" ? { ...node, config: { ...node.config, until: expr(node.config.until) } } : node;
     case "approval":
       return { ...node, config: { ...node.config, title: text(node.config.title), args: values(node.config.args) } };
     case "http":

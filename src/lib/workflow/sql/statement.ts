@@ -6,6 +6,7 @@
  * 按 SQLite 的词法切分后逐个检查，认不出的写法一律拒绝：不接受注释、加引号的标识符、带库名的表和清单外的函数。
  * 列名不在这里查，写错或未开放的列由 SQLite 报「no such column」。
  */
+import { MAX_STATEMENT_LENGTH } from "../sql-node-shared";
 import { MODEL_ACCESS, isOaTable, type OaTableName } from "./oa-tables";
 
 export class SqlStatementError extends Error {
@@ -17,7 +18,6 @@ export class SqlStatementError extends Error {
 
 export type OaStatement = { sql: string; tables: OaTableName[]; params: string[] };
 
-export const MAX_STATEMENT_LENGTH = 20_000;
 const MAX_DEPTH = 64;
 
 const words = (s: string): ReadonlySet<string> => new Set(s.split(" "));

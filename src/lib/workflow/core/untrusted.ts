@@ -1,8 +1,9 @@
 /**
- * 防提示注入：外部 MCP 返回的内容不能进入 AI 的系统提示词，经其他节点转手的也不行。
+ * 防提示注入：外部返回的内容（MCP、外部数据库、子流程）不能进入 AI 的系统提示词，经其他节点转手的也不行。
  *
- * 沿引用把「沾上 MCP 内容」的值标出来，直到不再变化。引用了就算，不看表达式怎么用它。
+ * 沿引用把「沾上外部内容」的值标出来，直到不再变化。引用了就算，不看表达式怎么用它。
  * HTTP 响应与 OA 只读数据来自别的系统，不因为请求里带了 MCP 内容而算沾上。
+ * 子流程里可能用了上面任何一种，看不出来，它的输出一律按外部内容处理。脚本与查 OA 数据的 SQL 会原样带回传入的值，传入的沾上了，输出就算沾上。
  * 开启了状态码分支的 HTTP 节点例外：对方的报错正文会交给后续节点，它的 body 与 contentType 按外部内容处理。没开启的不变，已发布的流程不受影响。
  */
 import { ExpressionError, parseExpression, parseTemplate } from "./expression";
@@ -13,7 +14,9 @@ export type UntrustedOptions = {
   actions?: ActionCatalog;
   /** 封装了 MCP 工具的 Skill 节点 id */
   sources?: ReadonlySet<string>;
-  /** Skill 节点 id → 会进入系统提示词的参数名 */
+  /** 按外部内容处理的开始节点输入，见 systemInputs */
+  inputs?: ReadonlySet<string>;
+  /** Skill 与子流程节点 id → 会进入系统提示词的参数名 */
   systemArgs?: ReadonlyMap<string, ReadonlySet<string>>;
 };
 
@@ -52,8 +55,16 @@ export function fieldsInTemplate(source: string, nodeId: string, keys: readonly 
   return new Set(keys.filter(uses));
 }
 
-export function untrustedSystemIssues(definition: WorkflowDefinition, { actions, sources, systemArgs }: UntrustedOptions = {}): ValidationIssue[] {
-  if (!sources?.size && !definition.nodes.some((n) => n.type === "mcp" || (n.type === "http" && n.config.statusBranches))) return [];
+const isSource = (n: WorkflowNode) => n.type === "mcp" || n.type === "subflow" || (n.type === "sql" && n.config.source === "external") || (n.type === "http" && !!n.config.statusBranches);
+
+/** 开始节点的哪些输入会进入系统提示词，经其他节点转手的也算。别的流程把它当作子流程时，这些输入不能传外部内容 */
+export function systemInputs(definition: WorkflowDefinition, options: Omit<UntrustedOptions, "inputs"> = {}): Set<string> {
+  const keys = definition.nodes.flatMap((n) => (n.type === "start" ? n.config.fields.map((f) => f.key) : []));
+  return new Set(keys.filter((key) => untrustedSystemIssues(definition, { ...options, inputs: new Set([key]) }).length));
+}
+
+export function untrustedSystemIssues(definition: WorkflowDefinition, { actions, sources, inputs, systemArgs }: UntrustedOptions = {}): ValidationIssue[] {
+  if (!sources?.size && !inputs?.size && !definition.nodes.some(isSource)) return [];
   const taints: Taints = { nodes: new Map(), loops: new Map() };
   const expression = (source: string) => !!source.trim() && safely(() => touches(parseExpression(source), taints));
   const template = (source: string) => safely(() => parseTemplate(source).some((p) => p.type === "expr" && touches(p.expr, taints)));
@@ -63,6 +74,15 @@ export function untrustedSystemIssues(definition: WorkflowDefinition, { actions,
     switch (node.type) {
       case "mcp":
         return true;
+      case "start":
+        return inputs ?? new Set();
+      case "subflow":
+        // status 与 runId 由系统给出
+        return new Set(["output"]);
+      case "sql":
+        return node.config.source === "external" || keysOf(node.config.params).size > 0 || new Set();
+      case "js":
+        return keysOf(node.config.inputs).size > 0 || new Set();
       case "http":
         return new Set(node.config.statusBranches ? ["body", "contentType"] : []);
       case "transform":
@@ -96,10 +116,11 @@ export function untrustedSystemIssues(definition: WorkflowDefinition, { actions,
     }
   }
 
-  const issue = (nodeId: string, field: string): ValidationIssue => ({ code: "untrusted_system", nodeId, field, message: "系统提示词不能引用 MCP 或开启了状态码分支的 HTTP 节点返回的内容（包括经其他节点转手的），外部内容可能夹带指令。请改放到提示词里" });
+  const issue = (nodeId: string, field: string): ValidationIssue => ({ code: "untrusted_system", nodeId, field, message: "系统提示词不能引用 MCP、外部数据库、子流程或开启了状态码分支的 HTTP 节点返回的内容（包括经其他节点转手的），外部内容可能夹带指令。请改放到提示词里" });
   return definition.nodes.flatMap((node) => {
     if (node.type === "ai" && template(node.config.system ?? "")) return [issue(node.id, "config.system")];
-    const guarded = node.type === "skill" ? systemArgs?.get(node.id) : undefined;
-    return guarded && node.type === "skill" ? node.config.args.flatMap((a, i) => (guarded.has(a.key) && expression(a.value) ? [issue(node.id, `config.args.${i}.value`)] : [])) : [];
+    if (node.type !== "skill" && node.type !== "subflow") return [];
+    const guarded = systemArgs?.get(node.id);
+    return guarded ? node.config.args.flatMap((a, i) => (guarded.has(a.key) && expression(a.value) ? [issue(node.id, `config.args.${i}.value`)] : [])) : [];
   });
 }
