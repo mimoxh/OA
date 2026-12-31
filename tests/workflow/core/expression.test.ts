@@ -107,11 +107,13 @@ describe("安全边界", () => {
     assert.equal(run(Array(900).fill("1").join("+")), 900, "平铺的长算式不算嵌套");
   });
 
-  it("求值步数超过 10000 报 limit", () => {
-    const big = { nodes: { a: { list: Array(6000).fill(0) } }, loops: {} };
-    assert.equal(run("contains(nodes.a.list, 1)", big), false);
-    assert.equal(code(() => run("contains(nodes.a.list, 1) || contains(nodes.a.list, 1)", big)), "limit");
-    assert.equal(code(() => run("default(contains(nodes.a.list, 1) || contains(nodes.a.list, 1), true)", big)), "limit", "default() 不吞上限错误");
+  it("求值步数超过 100000 报 limit，default() 不吞上限错误", () => {
+    const c = { nodes: { a: { list: Array(400).fill(0) } }, loops: {} };
+    assert.equal(run("contains(nodes.a.list, 1)", c), false);
+    const nested = "len(map(nodes.a.list, x => len(map(nodes.a.list, y => 1))))";
+    assert.throws(() => run(nested, c), (e: ExpressionError) => e.code === "limit" && e.message.includes("100000 步"));
+    assert.equal(code(() => run(`default(${nested}, 1)`, c)), "limit");
+    assert.equal(run("len(map(slice(nodes.a.list, 0, 90), x => len(map(nodes.a.list, y => 1))))", c), 90);
   });
 
   it("结果超过 64 KB 报 limit（按 UTF-8 字节，含中间结果）", () => {

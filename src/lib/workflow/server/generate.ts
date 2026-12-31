@@ -10,6 +10,7 @@ import "server-only";
 import { CHAT_TIMEOUT_MS, type AiChatMessage } from "@/lib/ai/client";
 import { agentEndpoint } from "@/lib/ai/runtime";
 import { hasPermission } from "@/lib/permissions";
+import { functionUsages } from "../core/expression";
 import { MAX_EDGES, MAX_NODES } from "../core/limits";
 import { SCHEMA_VERSION } from "../core/schema";
 import type { ValidationIssue, WorkflowDefinition, WorkflowNode } from "../core/types";
@@ -72,7 +73,9 @@ const SYSTEM = `你把用户的需求设计成 OA 工作流的流程定义。只
 type 的写法：{ "type": "string" | "number" | "boolean" | "any" }，{ "type": "array", "items": 类型 }，{ "type": "object", "fields": [{ "key", "type": 类型 }] }。
 
 # 表达式与模板
-- 表达式：nodes.<节点 id>.<字段>、下标、四则运算、比较、&& || !、三元；文字要加双引号，如 "\\"普通\\""。函数：len str num json lower upper trim startsWith endsWith contains join default。
+- 表达式：nodes.<节点 id>.<字段>、下标、四则运算、比较、&& || !、三元；文字要加双引号，如 "\\"普通\\""；列表写成 [a, b]，对象写成 { key: 值 }。
+- 只能用下面的函数，? 表示可以不写。=> 只能写在 map 与 filter 里：
+${functionUsages().map((u) => `  - ${u}`).join("\n")}
 - 类型严格，不会自动转换；文字拼接用 +，数字先用 str()。
 - 模板是文字，其中 {{ 表达式 }} 会被替换。
 - 只能引用上游节点。只在某个分支上执行的节点可能没有值，汇合之后引用要写成 default(nodes.a.text, "")；选填的输入同样要用 default()。

@@ -10,7 +10,7 @@ import { z } from "zod";
 import type { DbClient, Tx, db } from "@/lib/db";
 import { audit } from "@/lib/services/notify";
 import { ExpressionError, parseExpression, parseTemplate } from "../core/expression";
-import type { Expr } from "../core/expression/ast";
+import { childrenOf, type Expr } from "../core/expression/ast";
 import { MAX_NODE_PAYLOAD_BYTES } from "../core/limits";
 import { SCHEMA_VERSION, fieldKey, parseDefinitionJson, typeDecl, utf8Bytes } from "../core/schema";
 import type { WorkflowNode } from "../core/types";
@@ -137,34 +137,11 @@ export function toNode(c: SkillContent): SkillCallNode {
   }
 }
 
-function inputPositions(e: Expr, out: number[] = []): number[] {
-  switch (e.type) {
-    case "literal":
-      break;
-    case "ident":
-      if (e.name === SKILL_INPUTS) out.push(e.pos);
-      break;
-    case "member":
-      inputPositions(e.object, out);
-      break;
-    case "index":
-      inputPositions(e.object, out);
-      inputPositions(e.index, out);
-      break;
-    case "call":
-      for (const a of e.args) inputPositions(a, out);
-      break;
-    case "unary":
-      inputPositions(e.arg, out);
-      break;
-    case "binary":
-      inputPositions(e.left, out);
-      inputPositions(e.right, out);
-      break;
-    case "ternary":
-      for (const x of [e.test, e.then, e.else]) inputPositions(x, out);
-  }
-  return out;
+function inputPositions(e: Expr): number[] {
+  if (e.type === "ident") return e.name === SKILL_INPUTS ? [e.pos] : [];
+  // 参数也叫 inputs 时，=> 后面的 inputs 是列表里的一项
+  if (e.type === "each" && e.param === SKILL_INPUTS) return inputPositions(e.list);
+  return childrenOf(e).flatMap(inputPositions);
 }
 
 /** 在每个 inputs 变量前补上 nodes.；语法不对的原样返回，由后面的检查报错 */

@@ -20,7 +20,10 @@ export const MAX_AI_CALLS = 30;
 export const MAX_EXPRESSION_LENGTH = 2000;
 /** 括号、一元运算、三元、函数参数与下标的嵌套层数 */
 export const MAX_EXPRESSION_DEPTH = 32;
-export const MAX_EXPRESSION_STEPS = 10_000;
+/** 单次求值的步数：每个运算、处理的每一项、每 1 KB 文本各计一步 */
+export const MAX_EXPRESSION_STEPS = 100_000;
+/** 表达式能处理或产生的列表的项数 */
+export const MAX_EXPRESSION_ITEMS = 10_000;
 
 /** 定义 JSON 的嵌套层数，先于其他解析检查，防止深层嵌套撑爆调用栈 */
 export const MAX_DEFINITION_DEPTH = 64;

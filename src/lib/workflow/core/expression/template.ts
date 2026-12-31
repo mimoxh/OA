@@ -15,15 +15,18 @@ function shifted<T>(offset: number, fn: () => T): T {
   }
 }
 
-/** 从 from 起找结束的 }}，跳过引号内的内容；找不到为 -1 */
-function findClose(src: string, from: number): number {
+/** 从 from 起找结束的 }}，跳过引号内的内容与成对的花括号；找不到为 -1 */
+export function findClose(src: string, from: number): number {
   let quote = "";
+  let depth = 0;
   for (let i = from; i < src.length; i++) {
     const ch = src[i];
     if (quote) {
       if (ch === "\\") i++;
       else if (ch === quote) quote = "";
     } else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === "{") depth++;
+    else if (ch === "}" && depth) depth--;
     else if (ch === "}" && src[i + 1] === "}") return i;
   }
   return -1;

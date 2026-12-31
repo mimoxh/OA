@@ -5,7 +5,7 @@
  * HTTP 响应与 OA 只读数据来自别的系统，不因为请求里带了 MCP 内容而算沾上。
  */
 import { ExpressionError, parseExpression, parseTemplate } from "./expression";
-import type { Expr } from "./expression/ast";
+import { childrenOf, type Expr } from "./expression/ast";
 import type { ActionCatalog, ValidationIssue, WorkflowDefinition, WorkflowNode } from "./types";
 
 export type UntrustedOptions = {
@@ -32,20 +32,7 @@ function touches(e: Expr, taints: Taints): boolean {
     const taint = owners.get(path[0]);
     return taint === true || (!!taint && (path.length === 1 ? taint.size > 0 : taint.has(path[1])));
   }
-  switch (root.type) {
-    case "index":
-      return touches(root.object, taints) || touches(root.index, taints);
-    case "call":
-      return root.args.some((a) => touches(a, taints));
-    case "unary":
-      return touches(root.arg, taints);
-    case "binary":
-      return touches(root.left, taints) || touches(root.right, taints);
-    case "ternary":
-      return [root.test, root.then, root.else].some((x) => touches(x, taints));
-    default:
-      return false;
-  }
+  return childrenOf(root).some((x) => touches(x, taints));
 }
 
 /** 语法不对的由字段检查报错 */
