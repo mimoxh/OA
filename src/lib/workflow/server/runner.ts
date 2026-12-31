@@ -19,6 +19,7 @@ import { NODE_ADAPTERS, workflowActionCatalog } from "./nodes";
 import { runWorkflowMaintenance } from "./retention";
 import { queueRunUpdated, runUpdatePublisher } from "./run-events";
 import { pauseAfterLegacyDisable, runTriggerTick } from "./triggers";
+import { cancelSubflowRuns, wakeParentRun } from "./wait";
 
 export const LEASE_MS = 60_000;
 const HEARTBEAT_MS = 5_000;
@@ -150,6 +151,7 @@ export function startWorkflowRunner(opts: RunnerOptions & { client?: RootClient;
 /**
  * 取消运行：发起人、运行身份本人、流程所有者与 workflow:manage 可用。
  * 正在执行的由执行器在下次续租时发现并收尾，因此保留它的租约。
+ * 它发起的子流程一起取消；取消的是子流程时，等它的父节点失败。
  */
 export async function cancelWorkflowRun(root: RootClient, userId: string, runId: string, now = new Date()): Promise<void> {
   await root.$transaction(async (tx) => {
@@ -161,6 +163,8 @@ export async function cancelWorkflowRun(root: RootClient, userId: string, runId:
     const { count } = await tx.workflowRun.updateMany({ where: { id: runId, status: { in: ["QUEUED", "RUNNING", "WAITING"] } }, data: { status: "CANCELLED", finishedAt: now } });
     if (!count) throw new Error("运行已结束，不能取消");
     await tx.workflowNodeRun.updateMany({ where: { runId, status: { in: ["PENDING", "WAITING"] } }, data: { status: "CANCELLED", finishedAt: now } });
+    for (const id of await cancelSubflowRuns(tx, { runId }, now)) await queueRunUpdated(tx, id);
+    await wakeParentRun(tx, runId, now);
     await audit(tx, { entityType: "workflow", entityId: run.workflowId, action: "cancel_run", detail: `「${run.workflow.name}」：取消运行 ${runId}`, userId: actor.id });
     await queueRunUpdated(tx, runId);
   });

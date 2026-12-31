@@ -89,8 +89,8 @@ describe("迁移 0044：定时触发与事件 Outbox", () => {
 
   it("存量库从 0043 无损升级：既有流程与运行不变，默认值与级联删除生效", () => {
     withDir((dir) => {
-      const rows = (db: Database.Database) => [db.prepare(`SELECT * FROM "Workflow"`).all(), db.prepare(`SELECT * FROM "WorkflowRun"`).all()];
-      let before: unknown;
+      const rows = (db: Database.Database) => [db.prepare(`SELECT * FROM "Workflow"`).all(), db.prepare(`SELECT * FROM "WorkflowRun"`).all()] as Record<string, unknown>[][];
+      let before: Record<string, unknown>[][] = [];
       const dbFile = upgradeFrom0043(dir, (db) => {
         seedWorkflow(db);
         before = rows(db);
@@ -98,7 +98,8 @@ describe("迁移 0044：定时触发与事件 Outbox", () => {
       assertMatchesSchema(dbFile);
       withDb(dbFile, (db) => {
         db.pragma("foreign_keys = ON");
-        assert.deepEqual(rows(db), before);
+        // 之后的迁移会加列，只比原有的列
+        assert.deepEqual(rows(db).map((t, i) => t.map((r, j) => Object.fromEntries(Object.keys(before[i][j]).map((k) => [k, r[k]])))), before);
 
         const trigger = db.prepare(`INSERT INTO "WorkflowTrigger" (id, workflowId, kind, createdById, updatedAt) VALUES (?, ?, 'SCHEDULE', 'u1', ?)`);
         trigger.run("t1", "w1", now);

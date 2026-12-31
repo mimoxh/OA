@@ -3296,7 +3296,7 @@ model WorkflowRun {
   definitionJson String
   // TRIAL（试运行）| LIVE（正式运行）
   mode           String
-  // 触发方式，如 MANUAL
+  // 触发方式，如 MANUAL。子流程为 SUBFLOW；父运行有人在场时也记为 MANUAL
   triggerKind    String
   // 触发去重键：同一事件只产生一次运行；为空不去重
   dedupKey       String?           @unique
@@ -3312,6 +3312,12 @@ model WorkflowRun {
   chainDepth     Int               @default(0)
   // 重跑来源的 WorkflowRun.id
   retryOfId      String?
+  // 子流程的运行：父运行的 id，以及发起它的 WorkflowNodeRun.id（唯一，同一次节点执行至多一个子运行）
+  parentRunId    String?
+  parentNodeRunId String?          @unique
+  // 最外层运行的 id，子流程的 AI 调用与节点执行都计入它；自己就是最外层时为空
+  rootRunId      String?
+  // 最外层的运行含全部子流程的用量
   aiCallCount    Int               @default(0)
   nodeExecCount  Int               @default(0)
   // 只存错误类别代码，workflow:manage 可见；含业务数据的明细写 WorkflowNodeRun.error
@@ -3326,6 +3332,8 @@ model WorkflowRun {
   @@index([versionId])
   @@index([status, lockedUntil])
   @@index([startedById, createdAt])
+  @@index([parentRunId])
+  @@index([rootRunId])
 }
 
 // 单个节点的一次执行。inputJson / outputJson / error 含业务数据，读取须过 canReadRunPayload

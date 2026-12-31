@@ -33,7 +33,7 @@ export const WORKFLOW_NODE_STATUS: Record<string, StatusMeta> = {
   SKIPPED: { label: "已跳过", color: "gray" },
 };
 
-export const WORKFLOW_RUN_TRIGGER: Record<string, string> = { MANUAL: "手动", STEP: "单步", SCHEDULE: "定时", EVENT: "事件", WEBHOOK: "Webhook" };
+export const WORKFLOW_RUN_TRIGGER: Record<string, string> = { MANUAL: "手动", STEP: "单步", SCHEDULE: "定时", EVENT: "事件", WEBHOOK: "Webhook", SUBFLOW: "子流程" };
 
 /** 单步执行停在两个节点之间；运行本身的状态是 WAITING */
 export const RUN_PAUSED: StatusMeta = { label: "等待下一步", color: "yellow" };

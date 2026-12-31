@@ -20,6 +20,8 @@ export type WorkflowDependency =
   /** call：封装的调用有副作用时，送审单上对它的说明。封装的助手、连接、工具另列一项 */
   | { kind: "skill"; id: string; name: string; revision: number; effect: Effect; call?: Pick<SideEffectItem, "target" | "risks" | "handling"> }
   | { kind: "approval"; key: string; name: string }
+  /** id 是子流程的 Workflow.id，运行时只用 versionId 这个版本 */
+  | { kind: "subflow"; id: string; name: string; versionId: string; version: number }
   | { kind: "mcp"; serverId: string; serverName: string; toolName: string; schemaHash: string; effect: Effect };
 
 export type RiskLevel = "L1" | "L2" | "L3";
@@ -90,6 +92,8 @@ export const dependencyLabel = (d: WorkflowDependency): { name: string; detail: 
       return { name: `Skill ${d.name}`, detail: `r${d.revision}` };
     case "approval":
       return { name: `审批流程 ${d.name}`, detail: "" };
+    case "subflow":
+      return { name: `子流程 ${d.name}`, detail: `v${d.version}` };
     case "mcp":
       return { name: `${d.serverName} · ${d.toolName}`, detail: d.schemaHash.slice(0, 8) };
   }

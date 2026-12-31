@@ -10,6 +10,8 @@
  *   例外是失败的分支汇入了 onBranchFailure 为 continue 的节点：分支余下的节点跳过，其他分支照常走完。
  * - 审批、写动作与 Skill 可能「未通过」（core/exits.ts）：只走「未通过」出口，审批超时可以另走「超时」。没有接这个出口时后续跳过，
  *   其他分支走完后运行以 REJECTED 结束；循环体内只结束这一轮。
+ * - 子流程（nodes/subflow.ts）是另一次运行：AI 调用与节点执行同时计入最外层运行（rootRunId），上限按最外层算；
+ *   父运行停下时没结束的子运行一起取消，子运行结束时唤醒父节点。子运行失败不在这里通知，由父运行处理。
  */
 import "server-only";
 import type { Prisma, WorkflowNodeRun } from "@/generated/prisma/client";
@@ -26,6 +28,7 @@ import { validateDefinition } from "../core/validate";
 import { RUN_ERROR_LABELS, formatNodeError, parseNodeError, type RunErrorCode } from "../run-errors";
 import { handleRunFailed } from "./failure-notify";
 import { checkRunIdentity, handleAccessFailure, type RunIdentity, type RunMode, type WorkflowHooks } from "./identity";
+import { cancelSubflowRuns, wakeParentRun } from "./wait";
 
 export type RootClient = typeof db;
 
@@ -37,7 +40,7 @@ export type NodeEffect = "read" | "write";
 /** resumeAt 到期或被 wakeWaitingNodes 唤醒后调用 resume */
 export type NodeResult = { status: "done"; output: unknown } | { status: "waiting"; kind: string; refId: string | null; resumeAt: Date };
 
-export type NodeExecution<N extends WorkflowNode = WorkflowNode> = {
+export type NodeExecution<N = WorkflowNode> = {
   client: RootClient;
   node: N;
   input: unknown;
@@ -61,7 +64,7 @@ export type NodeProblem = { field: string; message: string };
 export type EffectContext = { client: DbClient; run: { mode: string; versionId: string | null } };
 
 /** 节点适配器。循环由执行器处理，没有适配器 */
-export type NodeAdapter<N extends WorkflowNode = WorkflowNode> = {
+export type NodeAdapter<N = WorkflowNode> = {
   effect(node: N, x: EffectContext): NodeEffect | Promise<NodeEffect>;
   /** 需要的 OA 权限；对应的应用也必须启用 */
   requires?(node: N): readonly Permission[];
@@ -116,6 +119,10 @@ export type NewRun = {
   chainDepth?: number;
   /** 重跑来源 */
   retryOfId?: string;
+  /** 子流程的运行：父运行、发起它的节点执行、最外层运行 */
+  parentRunId?: string;
+  parentNodeRunId?: string;
+  rootRunId?: string;
   /** 断点重跑沿用的节点记录，含已成功的开始节点；这时不用 input */
   carried?: Prisma.WorkflowNodeRunCreateManyRunInput[];
 };
@@ -192,6 +199,7 @@ async function effectOf(adapters: NodeAdapters, node: WorkflowNode | undefined, 
 async function settleLeftovers(tx: Tx, run: { id: string; mode: string; versionId: string | null; definitionJson: string }, adapters: NodeAdapters, now: Date): Promise<void> {
   const open = await tx.workflowNodeRun.findMany({ where: { runId: run.id, status: { in: ["PENDING", "RUNNING", "WAITING"] } }, select: { id: true, nodeId: true, status: true } });
   if (!open.length) return;
+  await cancelSubflowRuns(tx, { runId: run.id }, now);
   const parsed = parseDefinitionJson(run.definitionJson);
   const nodes = new Map(parsed.ok ? parsed.definition.nodes.map((n) => [n.id, n]) : []);
   const unknown: string[] = [];
@@ -423,7 +431,8 @@ class RunSession {
           await this.saveSkipped(tx);
           if (status === "WAITING") return this.cancelAbandoned(tx);
           await settleLeftovers(tx, this.run, this.opts.adapters, now);
-          if (code && !(await handleAccessFailure(tx, this.run, code, this.opts.hooks))) await handleRunFailed(tx, this.run, code);
+          if (this.run.parentRunId) await wakeParentRun(tx, this.run.id, now);
+          else if (code && !(await handleAccessFailure(tx, this.run, code, this.opts.hooks))) await handleRunFailed(tx, this.run, code);
         },
         { status, error: code, leaseToken: null, lockedUntil: null, ...(status === "WAITING" ? {} : { finishedAt: now }) },
       ),
@@ -450,7 +459,10 @@ class RunSession {
       const loop = parentId === undefined ? undefined : this.rows.get(keyOf(parentId, iterationKey.split(".").slice(0, -1).join(".")));
       return !!loop && (loop.status === "FAILED" || abandoned(loop));
     };
-    for (const row of this.rows.values()) if (row.status === "WAITING" && abandoned(row)) await this.updateRow(tx, row, { status: "CANCELLED", finishedAt: this.opts.now() });
+    const rows = [...this.rows.values()].filter((row) => row.status === "WAITING" && abandoned(row));
+    if (!rows.length) return;
+    await cancelSubflowRuns(tx, { nodeRunIds: rows.map((r) => r.id) }, this.opts.now());
+    for (const row of rows) await this.updateRow(tx, row, { status: "CANCELLED", finishedAt: this.opts.now() });
   }
 
   // ───────────── 推进 ─────────────
@@ -608,7 +620,9 @@ class RunSession {
     const { row, identity, error } = await this.transaction(
       true,
       async (tx) => {
-        const { nodeExecCount } = await tx.workflowRun.findUniqueOrThrow({ where: { id: this.run.id }, select: { nodeExecCount: true } });
+        const { rootRunId } = this.run;
+        if (rootRunId) await tx.workflowRun.updateMany({ where: { id: rootRunId }, data: { nodeExecCount: { increment: 1 } } });
+        const { nodeExecCount } = await tx.workflowRun.findUniqueOrThrow({ where: { id: rootRunId ?? this.run.id }, select: { nodeExecCount: true } });
         if (nodeExecCount > MAX_NODE_EXECUTIONS) throw new RunStop("node_execution_limit");
         const checked = await this.checkIdentity(tx, node);
         const error = checked instanceof NodeError ? checked : problem;
@@ -646,8 +660,9 @@ class RunSession {
 
   /** 身份失效抛 RunStop；只是节点缺权限则返回错误 */
   private async checkIdentity(tx: Tx, node: WorkflowNode): Promise<RunIdentity | NodeError> {
-    const { workflowId, runAsUserId } = this.run;
-    const checked = await checkRunIdentity(tx, { workflowId, runAsUserId, mode: this.mode }, adapterOf(this.opts.adapters, node)?.requires?.(node));
+    const { workflowId, runAsUserId, parentRunId } = this.run;
+    // 试运行里的子流程跑的是审批过的版本，不是草稿，只要求能运行
+    const checked = await checkRunIdentity(tx, { workflowId, runAsUserId, mode: parentRunId ? "LIVE" : this.mode }, adapterOf(this.opts.adapters, node)?.requires?.(node));
     if (checked.ok) return checked.identity;
     if (checked.scope === "run") throw new RunStop(checked.code);
     return new NodeError(checked.code, checked.message);
@@ -670,10 +685,16 @@ class RunSession {
   }
 
   private async countAiCall(): Promise<void> {
-    const { count } = await this.client.workflowRun.updateMany({ where: { id: this.run.id, leaseToken: this.leaseToken, status: "RUNNING", aiCallCount: { lt: MAX_AI_CALLS } }, data: { aiCallCount: { increment: 1 } } });
-    if (count) return;
-    await this.guard(this.client, true);
-    throw new NodeError("ai_call_limit", `单次运行最多调用 AI ${MAX_AI_CALLS} 次`);
+    const { id, rootRunId } = this.run;
+    // 超过上限时抛错，自己的计数一并回滚
+    await this.transaction(
+      true,
+      async (tx) => {
+        const { count } = await tx.workflowRun.updateMany({ where: { id: rootRunId ?? id, aiCallCount: { lt: MAX_AI_CALLS } }, data: { aiCallCount: { increment: 1 } } });
+        if (!count) throw new NodeError("ai_call_limit", `单次运行最多调用 AI ${MAX_AI_CALLS} 次${rootRunId ? "，子流程与父流程合计" : ""}`);
+      },
+      rootRunId ? { aiCallCount: { increment: 1 } } : {},
+    );
   }
 
   /** 在事务外执行，再写回结果 */

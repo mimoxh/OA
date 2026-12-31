@@ -12,12 +12,13 @@ import { USER_ACCESS_INCLUDE, userAccessOf } from "@/lib/auth/access";
 import type { DataScopeMap } from "@/lib/auth/data-scope";
 import { appName, moduleOfPermission } from "@/lib/apps";
 import { getDisabledApps } from "@/lib/apps-store";
-import type { Tx } from "@/lib/db";
+import type { DbClient, Tx } from "@/lib/db";
 import { hasPermission, type Permission } from "@/lib/permissions";
 import { audit, notify } from "@/lib/services/notify";
 import { workflowHref } from "../href";
 import { RUN_ERROR_LABELS, type RunErrorCode } from "../run-errors";
 import { canOnWorkflow } from "./access";
+import { findSubflowReferencers } from "./subflow-guard";
 
 export type RunMode = "LIVE" | "TRIAL";
 
@@ -33,7 +34,7 @@ const FAILURES_BEFORE_DISABLE = 3;
 export type IdentityCheck = { ok: true; identity: RunIdentity } | { ok: false; scope: "run" | "node"; code: RunErrorCode; message: string };
 
 /** requires 为节点所需权限；数据范围由节点按 identity.dataScopes 过滤 */
-export async function checkRunIdentity(tx: Tx, run: { workflowId: string; runAsUserId: string; mode: RunMode }, requires: readonly Permission[] = []): Promise<IdentityCheck> {
+export async function checkRunIdentity(tx: DbClient, run: { workflowId: string; runAsUserId: string; mode: RunMode }, requires: readonly Permission[] = []): Promise<IdentityCheck> {
   const stop = (code: RunErrorCode): IdentityCheck => ({ ok: false, scope: "run", code, message: RUN_ERROR_LABELS[code] });
 
   const user = await tx.user.findUnique({ where: { id: run.runAsUserId }, include: USER_ACCESS_INCLUDE });
@@ -61,10 +62,10 @@ export type WorkflowHooks = {
   disableTriggers: (tx: Tx, input: { workflowId: string; reason: RunErrorCode }) => Promise<void>;
 };
 
-/** 总开关与每个触发器、Webhook 都停用，恢复时要由人逐个启用 */
+/** 总开关与每个触发器、Webhook 都停用，恢复时要由人逐个启用。正被当作子流程的保留总开关，否则引用它的流程会跟着失败 */
 export const DEFAULT_HOOKS: WorkflowHooks = {
   disableTriggers: async (tx, { workflowId }) => {
-    await tx.workflow.updateMany({ where: { id: workflowId, enabled: true }, data: { enabled: false } });
+    if (!(await findSubflowReferencers(tx, workflowId)).length) await tx.workflow.updateMany({ where: { id: workflowId, enabled: true }, data: { enabled: false } });
     await tx.workflowTrigger.updateMany({ where: { workflowId, enabled: true }, data: { enabled: false } });
     await tx.workflowWebhook.updateMany({ where: { workflowId, enabled: true }, data: { enabled: false } });
   },
@@ -73,9 +74,10 @@ export const DEFAULT_HOOKS: WorkflowHooks = {
 /** id 为 null：触发前重验身份就没通过，没有建立运行 */
 type EndedRun = { id: string | null; workflowId: string; versionId: string | null; mode: string; triggerKind: string; runAsUserId: string };
 
-/** 定时、事件等没有人在场的运行；两种写法含义相同 */
+/** 定时、事件等没有人在场的运行 */
 export const isUnattended = (run: { mode: string; triggerKind: string }) => run.mode === "LIVE" && run.triggerKind !== "MANUAL";
-export const UNATTENDED_RUN = { mode: "LIVE", triggerKind: { not: "MANUAL" } } as const;
+/** 查询用，另外不含子流程的运行：它们的失败算在父运行上 */
+export const UNATTENDED_RUN = { mode: "LIVE", triggerKind: { not: "MANUAL" }, parentRunId: null } as const;
 
 /**
  * 运行因 code 失败（或因此没能触发）后的处理，与写入失败状态在同一事务。与身份、权限无关的错误不处理。

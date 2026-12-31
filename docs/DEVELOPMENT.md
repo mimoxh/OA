@@ -146,11 +146,12 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 - 人工审批的超时从发起时算起，到期经 `withdrawApproval` 撤回审批单，同一事务里把节点的 `waitKind` 改为 `approval_timeout`，恢复时据此区分到期与本人撤回。走哪个出口统一由 `core/exits.ts` 判断。
 - 每次触发都在同一事务写一行 `WorkflowTriggerHistory`（`src/lib/workflow/server/triggers.ts`），保留 90 天，条件不成立的 7 天。运行身份看不到的任务不写，历史里也不记对象 id：能看流程的人不一定能看任务。
 - 入站 Webhook（`server/webhooks.ts`，路由 `POST /api/workflow/hooks/<token>`）只靠签名鉴权：`X-OA-Timestamp` 为 Unix 秒，偏差超过 5 分钟拒绝；`X-OA-Signature` 为 `sha256=` 加 HMAC-SHA256（密钥，`<时间戳>.<原始请求体>`）的十六进制。带投递编号（`Idempotency-Key` 或 `X-OA-Delivery`，同时有时取前者）时签 `<时间戳>.<编号>.<原始请求体>`，重试用同一编号、新的时间戳重新签名，只会运行一次；没带编号时，内容相同且在同一秒内的两次请求算同一次。请求体是 JSON 对象，按开始节点声明的字段取值。成功返回 202 与 `runId`，由执行器异步运行。内部原因（如运行身份失效）只写进触发历史，不返回给调用方；密钥明文只在创建与轮换时返回一次。
+- 子流程（`server/nodes/subflow.ts`、`server/subflow-guard.ts`）是另一次运行，用 `parentRunId`、`parentNodeRunId`（唯一）、`rootRunId` 关联。始终用父流程的运行身份，并要求它能运行子流程；正式运行只用送审时锁定的版本。AI 调用与节点执行同时计入最外层运行，上限按它算；层数与事件触发共用 `chainDepth`，最多 3 层。有人在场的父运行，子运行的 `triggerKind` 也是 `MANUAL`，写操作仍由本人拍板。子运行失败由父运行通知，不停用子流程。新增会引用流程或改变版本的入口时，要调用 `assertSubflowsAllowed`，并在写过一次的事务里调用。生效、审批中或没结束的运行引用着的流程不能停用、归档，草稿的引用不算。
 - 未通过的节点在库里也是 `SUCCEEDED`，靠输出里的 `$rejected` 区分，清理过期输出时会留下这个标记。
 
 运维：
 
-- 数据库都是纯增量迁移：`0042` 核心表、`0043` 连接 / MCP / Skill、`0044` 触发器与事件、`0045` 导航「更多」的个人设置、`0046` AI 用量、`0047` 触发历史与触发器的事件类型、条件、固定输入（可空列；`eventType` 为空的旧触发器仍按 `configJson` 匹配）、`0049` 入站 Webhook。另给 `AiActionDraft` 加一个可空列 `workflowNodeRunId`，不改写已有数据。
+- 数据库都是纯增量迁移：`0042` 核心表、`0043` 连接 / MCP / Skill、`0044` 触发器与事件、`0045` 导航「更多」的个人设置、`0046` AI 用量、`0047` 触发历史与触发器的事件类型、条件、固定输入（可空列；`eventType` 为空的旧触发器仍按 `configJson` 匹配）、`0049` 入站 Webhook、`0050` 子流程的父运行与最外层运行。另给 `AiActionDraft` 加一个可空列 `workflowNodeRunId`，不改写已有数据。
 - **先停再查**：设 `AI_WORKFLOW_RUNNER=off` 并重启实时服务，触发、运行和定时维护都停，排队的运行留在库里，恢复后继续；停机期间错过的定时触发不补跑；页面仍可查看。只想停一条流程就在列表里停用它。只停 Webhook 触发就设 `WORKFLOW_HOOKS=off` 并重启 Web 服务；仅设 `AI_WORKFLOW_RUNNER=off` 时 Webhook 仍会接收并排队。
 - **旧版停用过的实例**：`AppSetting` 里 `workflow` 的停用记录不再起作用，但保留不删，回退到旧版时仍是停用。执行器首次发现它时停用全部触发器，取消由触发器排下、还没结束的运行，并通知超级管理员（`pauseAfterLegacyDisable`）；处理过的记在 `workflow:legacy-disable-handled`，不会重复。手动发起、还没结束的运行会继续执行。
 - **回退版本**：先设 `AI_WORKFLOW_RUNNER=off` 停下执行器，再换回旧版本。迁移不用撤销，旧版本不读这些表和列，**设了条件的事件触发器在旧版本里会不看条件、每次都触发**，回退前先停用它们；不要手动删表，重新升级后数据还在。升级前的自动备份在 `backups/`，只有要放弃升级后的全部数据时才用它恢复。
