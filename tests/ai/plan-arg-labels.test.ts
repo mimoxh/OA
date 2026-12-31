@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { db } from "@/lib/db";
 import type { Card } from "@/lib/im/types";
-import { AI_ACTION_DEFS, AI_PLAN_ACTION } from "@/lib/ai/actions/catalog";
+import { AI_PLAN_STEP_ACTIONS } from "@/lib/ai/actions/catalog";
 import { actionParameters } from "@/lib/ai/actions/registry";
 import { PLAN_ARG_LABELS, planArgLabel, planArgValue } from "@/lib/ai/actions/plan-shared";
 import { setupGateway, type Fixture } from "./gateway-fixture";
@@ -25,10 +25,9 @@ describe("计划卡参数中文标签", () => {
     assert.deepEqual([planArgLabel("startAt"), planArgLabel("endAt"), planArgLabel("dueDate"), planArgLabel("customerId")], ["开始时间", "结束时间", "截止日期", "客户"]);
   });
 
-  it("全部写动作的顶层参数都有中文标签（新增动作参数时必须补齐映射）", () => {
-    for (const d of AI_ACTION_DEFS) {
-      if (d.access !== "write" || d.name === AI_PLAN_ACTION) continue;
-      for (const k of Object.keys(actionParameters(d.name).properties ?? {})) assert.match(planArgLabel(k, d.name) ?? "", HAN, `${d.name}.${k}`);
+  it("可编排的写动作的顶层参数都有中文标签（新增动作参数时必须补齐映射）", () => {
+    for (const name of AI_PLAN_STEP_ACTIONS) {
+      for (const k of Object.keys(actionParameters(name).properties ?? {})) assert.match(planArgLabel(k, name) ?? "", HAN, `${name}.${k}`);
     }
     assert.ok(Object.values(PLAN_ARG_LABELS).every((v) => HAN.test(v)));
     assert.equal(planArgLabel("not_a_param"), undefined, "未知参数名交给调用方回退");

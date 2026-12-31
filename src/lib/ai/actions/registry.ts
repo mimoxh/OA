@@ -15,9 +15,10 @@ import { taskAttachmentActions } from "./domains/pms-attachments";
 import { crmActions } from "./domains/crm";
 import { orgActions } from "./domains/org";
 import { databaseActions } from "./domains/database";
+import { workflowActions } from "./domains/workflow";
 import { planActions } from "./domains/plan";
 
-const ALL: ActionDef[] = [...imActions, ...docsActions, ...databaseActions, ...calendarActions, ...oaActions, ...pmsActions, ...taskAttachmentActions, ...crmActions, ...orgActions, ...planActions];
+const ALL: ActionDef[] = [...imActions, ...docsActions, ...databaseActions, ...calendarActions, ...oaActions, ...pmsActions, ...taskAttachmentActions, ...crmActions, ...orgActions, ...workflowActions, ...planActions];
 
 const REGISTRY = new Map<string, ActionDef>(ALL.map((d) => [d.name, d]));
 

@@ -1,7 +1,7 @@
 /**
  * OA 只读动作与动作目录。只读动作以运行身份的权限与数据范围读取；写动作见 oa-write.ts。
  */
-import { AI_ACTION_DEFS, AI_PLAN_ACTION, aiActionMeta, isAiActionName, type AiActionName } from "@/lib/ai/actions/catalog";
+import { AI_ACTION_DEFS, AI_PLAN_ACTION, aiActionMeta, isAiActionName, isWorkflowToolAction, type AiActionName } from "@/lib/ai/actions/catalog";
 import { runActionCall } from "@/lib/ai/actions/gateway";
 import { actionDef, actionParameters } from "@/lib/ai/actions/registry";
 import { loadToolContext, type AiToolContext } from "@/lib/ai/tools/context";
@@ -13,10 +13,10 @@ import { actionRisks } from "../../publish-shared";
 import { STEP_TRIGGER, type NodeExecution, type NodeResult } from "../engine";
 import { NodeError, done } from "./value";
 
-/** 目录与实现都标明只读才算 */
+/** 目录与实现都标明只读才算；操作工作流自身的动作不给节点用 */
 export function isReadAction(name: string): name is AiActionName {
   const meta = aiActionMeta(name);
-  return isAiActionName(name) && meta?.access === "read" && meta.risk === "L0" && actionDef(name)?.access === "read";
+  return isAiActionName(name) && !isWorkflowToolAction(name) && meta?.access === "read" && meta.risk === "L0" && actionDef(name)?.access === "read";
 }
 
 // ───────────── 参数声明 ─────────────
@@ -50,10 +50,10 @@ export const workflowActionFields = (name: AiActionName): ParamField[] => paramF
 
 let cached: ActionCatalog | undefined;
 
-/** 流程校验用的动作目录。不含复合计划：流程本身就是编排 */
+/** 流程校验用的动作目录。不含复合计划：流程本身就是编排；也不含操作工作流自身的动作，流程不能改自己或运行自己 */
 export function workflowActionCatalog(): ActionCatalog {
   return (cached ??= new Map(
-    AI_ACTION_DEFS.filter((d) => d.name !== AI_PLAN_ACTION).map((d): [string, ActionSpec] => {
+    AI_ACTION_DEFS.filter((d) => d.name !== AI_PLAN_ACTION && !isWorkflowToolAction(d.name)).map((d): [string, ActionSpec] => {
       const inputs = workflowActionFields(d.name as AiActionName).map(({ key, type, required }) => ({ key, type, required }));
       return [d.name, { effect: isReadAction(d.name) ? "read" : "write", inputs }];
     }),

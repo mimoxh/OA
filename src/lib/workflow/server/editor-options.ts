@@ -18,13 +18,15 @@ import { approvalParamFields, isOpaqueId, refValues, type ParamField, type RefEn
 import { assertWorkflowAccess, assertWorkflowPermission } from "./access";
 import { listWorkflowAgents, workflowActionOptions } from "./nodes";
 import { findApprovalFlow } from "./nodes/approval";
+import { listWorkflowProviders } from "./model-providers";
 
 const byName = [{ name: "asc" }, { id: "asc" }] as { name?: "asc"; id?: "asc" }[];
 
 export async function loadEditorOptions(client: DbClient, userId: string): Promise<EditorOptions> {
   await assertWorkflowPermission(client, userId, "workflow:view");
-  const [agents, connections, tools, skills, flows] = await Promise.all([
+  const [agents, providers, connections, tools, skills, flows] = await Promise.all([
     listWorkflowAgents(client, userId),
+    listWorkflowProviders(client, userId),
     client.workflowConnection.findMany({ where: { enabled: true }, orderBy: byName }),
     client.workflowMcpTool.findMany({ where: { enabled: true, missingAt: null, server: { enabled: true } }, include: { server: { select: { name: true } } }, orderBy: [{ server: { name: "asc" } }, { name: "asc" }] }),
     client.workflowSkill.findMany({ where: { enabled: true }, orderBy: byName, select: { id: true, description: true } }),
@@ -33,6 +35,7 @@ export async function loadEditorOptions(client: DbClient, userId: string): Promi
   const resolved = await Promise.all(skills.map(async (s) => ({ ...s, skill: await resolveSkillRevision(client, s.id) })));
   return {
     agents,
+    providers,
     actions: workflowActionOptions(),
     connections: connections.map((c) => ({ id: c.id, name: c.name, baseUrl: c.baseUrl, methods: methodsOf(c) })),
     tools: tools.map((t) => ({ serverId: t.serverId, serverName: t.server.name, name: t.name, effect: t.effect === "READ" ? "READ" : "WRITE", params: paramsOf(t.inputSchemaJson), fields: mcpParamFields(t.inputSchemaJson) })),

@@ -39,7 +39,7 @@ before(async () => {
 after(() => f.close());
 
 describe("信任策略分组（trust-shared）", () => {
-  it("L3 永久锁定、L2 / 动态 L2 可开启、L1 与复合计划不参与；7 大业务模块；每分钟上限规整到 1~60", () => {
+  it("L3 永久锁定、L2 / 动态 L2 可开启、L1 与复合计划不参与；8 大业务模块；每分钟上限规整到 1~60", () => {
     for (const n of ["oa_decide_approval", "oa_publish_announcement", "crm_convert_opportunity_to_order", "crm_record_payment"]) {
       assert.equal(isTrustLockedAction(n), true, n);
       assert.equal(isTrustableAction(n), false, n);
@@ -49,7 +49,7 @@ describe("信任策略分组（trust-shared）", () => {
     for (const n of ["calendar_respond_event", "inbox_triage_notifications", "propose_action_plan", "docs_read", "not_an_action"]) assert.equal(isTrustableAction(n), false, n);
     assert.equal(trustTierOf(aiActionMeta("calendar_respond_event")!), "L1");
     assert.equal(trustTierOf(aiActionMeta("pms_create_task")!), "L2");
-    assert.deepEqual(TRUST_DOMAINS.map((d) => d.key), ["im", "docs", "calendar", "oa", "pms", "crm", "org"]);
+    assert.deepEqual(TRUST_DOMAINS.map((d) => d.key), ["im", "docs", "calendar", "oa", "pms", "crm", "org", "workflow"]);
     assert.ok(trustCatalog().every((g) => g.actions.every((a) => a.access === "write" && a.name !== "propose_action_plan")));
     assert.deepEqual([clampTrustRate(0), clampTrustRate(5.7), clampTrustRate(999), clampTrustRate("x")], [1, 5, 60, TRUST_DEFAULT_MAX_PER_MINUTE]);
   });

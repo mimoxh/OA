@@ -131,7 +131,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 
 几条约束：
 
-- 草稿改动只在画布上，保存、发布、运行都由人触发。画布「AI 生成」（`src/lib/workflow/server/generate.ts`）只返回校验过的定义，不保存；模型给的定义不合法时只列出问题，不进画布。
+- 草稿改动在画布上，或由本人让 AI 助手经动作网关修改；保存、发布、运行都由人触发或拍板。画布「AI 生成」（`src/lib/workflow/server/generate.ts`）只返回校验过的定义，不保存；模型给的定义不合法时只列出问题，不进画布。
 - 用描述修改现有流程时，模型只返回补丁，由纯函数 `core/patch.ts` 的 `applyPatch` 应用：任何一步不成立就整份作废，没提到的节点逐字节不变。应用后仍要跑 `validateDefinition`。发给模型的内容超过上限时直接报错，不截断。
 - 正式版本要经审批，审批后内容固定（`contentHash`）。运行与重跑以运行身份此刻的权限执行。
 - 送审预览与提交走同一套检查（`src/lib/workflow/server/publish.ts`）：逐个节点调用适配器的规则，再按连接、MCP 工具与 Skill 此刻的登记核对，回滚也一样。新增节点类型或限制时在这里接上，不能只靠前端。
@@ -141,6 +141,9 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 - MCP 返回的内容不能进入 AI 的系统提示词（`core/untrusted.ts`），开启了状态码分支的 HTTP 节点的响应内容同样不能。新增会转手外部内容的节点时，要在这里标出来。
 - 工作流里调用模型只走 `src/lib/workflow/server/usage.ts` 的 `callModel`：成功、失败、超时与取消都在 `WorkflowAiUsage` 记一行，不记提示词与回答，服务没返回的用量为空。各模型的输出上限与是否接受 `temperature` 集中在 `src/lib/ai/model-limits.ts`。
 - 无人值守（定时、事件等）的运行失败时通知所有者（`src/lib/workflow/server/failure-notify.ts`），同一流程同一错误类别 1 小时内合并为一条；身份失效与停用触发由 `identity.ts` 通知。通知里只写错误类别，不写节点的错误明细。
+- 给模型或外部接口用的工作流工具都走 `server/tools/`，不要在入口里另写权限、遮蔽或加锁。摘要只取编号、类型、名称与连线，`JSON.stringify` 后不超过 12000 字符；新增节点类型时不要往摘要里加配置内容。`patchWorkflowDraft` 返回的 `restore` 含完整原草稿，只能留在服务端。
+- AI 助手操作工作流的动作在 `src/lib/ai/actions/domains/workflow.ts`：修改本人独占（没有其他成员）的草稿为 L1，可撤销；新建草稿与修改有其他成员的草稿为 L2；送审与正式运行为 L3。目录里 `workflow` 域的动作（`WORKFLOW_TOOL_ACTIONS`）不进动作节点、复合计划，不能标 `unattendedL1`，以工作流的身份调用时网关拒绝，由 `tests/workflow/ai-tools-gateway.test.ts` 检查。
+- AI 节点有两种模式（`core/ai-mode.ts`）：没有 `mode` 时复用内置助手，`direct` 为直选模型服务，不需要 `ai:use`，也不带助手的提示词。能直选的是已启用的系统级服务与本人的个人服务，Hermes 除外；选项、保存、送审与运行都用 `server/model-providers.ts` 判断。草稿保留另一种模式填过的内容，送审时用 `currentModeOnly` 去掉。服务的地址与密钥不进选项、运行详情和错误。
 - HTTP 节点默认把非 2xx 当作失败。配置里有 `statusBranches` 时改为走分支（`core/exits.ts` 的 `matchStatusBranch`，精确状态码优先于 `4xx`、`5xx`，其余走 `else`），运行不算失败，也就没有失败通知；写请求的 502、504 仍是 `outcome_unknown`。`simulation` 只在试运行生效。两项都可省略，省略时定义哈希与旧版相同。
 - 草稿里的 Skill 节点可以用 `pin` 固定修订（`editor/skill-pin.ts`），没有时跟随最新；试运行与送审都按它。Skill 的「一键升级」（`connect/skills.ts` 的 `upgradeSkillInDrafts`）只把本人能编辑的草稿固定到最新修订，不改已发布版本，也不代为送审。
 - 人工审批的超时从发起时算起，到期经 `withdrawApproval` 撤回审批单，同一事务里把节点的 `waitKind` 改为 `approval_timeout`，恢复时据此区分到期与本人撤回。走哪个出口统一由 `core/exits.ts` 判断。

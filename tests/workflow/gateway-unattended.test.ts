@@ -203,8 +203,8 @@ const CASES: Partial<Record<AiActionName, () => Promise<{ args: Args; state: () 
 
 describe("目录契约", () => {
   const metas = AI_ACTION_DEFS as readonly AiActionMeta[];
-  it("能判为 L1 的写动作全部标记，且没有标在别的动作上", () => {
-    const canBeL1 = metas.filter((d) => d.access === "write" && (d.risk === "L1" || d.riskRange?.includes("L1"))).map((d) => d.name);
+  it("能判为 L1 的写动作除操作工作流的以外全部标记，且没有标在别的动作上", () => {
+    const canBeL1 = metas.filter((d) => d.access === "write" && d.domain !== "workflow" && (d.risk === "L1" || d.riskRange?.includes("L1"))).map((d) => d.name);
     const marked = metas.filter((d) => d.unattendedL1).map((d) => d.name);
     assert.deepEqual(marked, canBeL1);
     assert.deepEqual([...marked].sort(), Object.keys(CASES).sort(), "新标记的动作必须在 CASES 里补一个真实执行的用例");

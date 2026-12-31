@@ -20,7 +20,7 @@ import { audit } from "@/lib/services/notify";
 import { isUnattendedContext, loadToolContext, ToolDenied } from "../tools/context";
 import { actionCardText, buildActionCard, undoDeadline, unattendedNotice } from "./card";
 import { publishAiChanged, publishAiPending } from "./changed";
-import { AI_ACTION_UNDO_WINDOW_MS, AI_PLAN_ACTION, aiActionMeta, type AiActionName } from "./catalog";
+import { AI_ACTION_UNDO_WINDOW_MS, AI_PLAN_ACTION, aiActionMeta, isWorkflowToolAction, type AiActionName } from "./catalog";
 import { isBusinessError } from "./domains/common";
 import { receiptSinkOf, type ReceiptSink } from "./receipt-sink";
 import { actionDef, parseActionInput } from "./registry";
@@ -36,6 +36,8 @@ import { DRAFT_WAIT, wakeWaitingNodes } from "@/lib/workflow/server/wait";
 export class ActionGatewayError extends Error {}
 class AlreadyHandled extends ActionGatewayError {}
 
+const NOT_FROM_WORKFLOW = "工作流的步骤不能查看、修改、发布或运行工作流，请由本人在对话里或画布上操作";
+
 const label = (name: string) => aiActionMeta(name)?.label ?? name;
 
 function parse<T>(json: string | null | undefined): T | null {
@@ -50,6 +52,8 @@ function parse<T>(json: string | null | undefined): T | null {
 export async function runActionCall(ctx: ActionContext, name: AiActionName, rawArgs: Record<string, unknown>): Promise<unknown> {
   const def = actionDef(name);
   if (!def) throw new ToolDenied(`未知动作 ${name}`);
+  // 防递归：目录与校验已经排除，这里兜底，读写都拒绝
+  if (isWorkflowToolAction(name) && (ctx.source === "workflow" || ctx.workflowRun)) throw new ToolDenied(NOT_FROM_WORKFLOW);
   const input = parseActionInput(def, rawArgs);
   if (def.access === "read") return def.run(ctx, input);
   def.guard(ctx);
@@ -315,6 +319,7 @@ export async function confirmActionDraft(dbClient: DbClient, draft: AiActionDraf
   const client = dbClient as typeof Db;
   const def = actionDef(draft.actionName ?? "");
   if (!def || def.access !== "write") throw new ActionGatewayError("该动作已不可用");
+  if (isWorkflowToolAction(def.name) && (draft.source === "workflow" || draft.workflowNodeRunId)) throw new ActionGatewayError(NOT_FROM_WORKFLOW);
   if (draft.executionMode === "direct") throw new ActionGatewayError("该操作已直接执行，无需确认");
   if (draft.executionMode === "strong" && opts.strong !== true) throw new ActionGatewayError("高风险操作需要在卡片上二次确认后才能执行");
   const preview = parse<{ decision?: { suggested: "approve" | "reject" } | null }>(draft.diffJson);

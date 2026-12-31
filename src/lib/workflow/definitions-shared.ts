@@ -88,6 +88,15 @@ export type AgentOption = {
   models: string[];
 };
 
+/** AI 节点可以直选的模型服务。只有名称与模型：地址和密钥不能给编辑器 */
+export type ProviderOption = {
+  id: string;
+  name: string;
+  /** 服务的默认模型 */
+  model: string;
+  models: string[];
+};
+
 /** OA 动作节点可选的动作 */
 export type ActionOption = { key: string; label: string; description: string; effect: "read" | "write"; /** 可能的风险等级，只读为空 */ risks: RiskLevel[]; params: { key: string; type: TypeDecl; required: boolean; description: string | null }[]; /** 与 params 一一对应，带上填写用的控件 */ fields: ParamField[] };
 
@@ -95,6 +104,7 @@ export type ActionOption = { key: string; label: string; description: string; ef
 export type ApprovalFlowOption = { key: string; name: string; fields: { name: string; label: string; type: string; required: boolean; options?: string[] }[] };
 
 export type EditorOptions = Omit<SkillOptions, "tools"> & {
+  providers: ProviderOption[];
   /** 已启用的 MCP 工具，带上填写参数用的控件 */
   tools: (SkillOptions["tools"][number] & { fields: ParamField[] })[];
   /** 内容与 revision 取最新修订；草稿没有固定修订时，发布时固定 */
@@ -255,7 +265,7 @@ export type RunNodeDetail = {
   expired: boolean;
   input: unknown;
   output: unknown;
-  /** AI 节点的调用信息；usage 为 null 表示模型服务没有返回用量 */
-  ai: { agent: string; model: string; calls: number; usage: { inputTokens: number | null; outputTokens: number | null } | null } | null;
+  /** AI 节点的调用信息：用助手时有 agent，直选时有 provider，都是名称；usage 为 null 表示模型服务没有返回用量 */
+  ai: { agent?: string; provider?: string; model: string; calls: number; usage: { inputTokens: number | null; outputTokens: number | null } | null } | null;
   variables: { name: string; value: unknown }[];
 };

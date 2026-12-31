@@ -67,15 +67,21 @@ const nodeSchema = z.discriminatedUnion("type", [
   node(
     "ai",
     z.strictObject({
-      /** 使用的助手（AiAgent.id）。草稿可以先不选，运行前必须选 */
+      /** agent：复用内置助手；direct：直选模型服务，不经过助手。空为 agent（以前的定义都没有这一项） */
+      mode: z.enum(["agent", "direct"]).optional(),
+      /** 使用的助手（AiAgent.id），只用于 agent。草稿可以先不选，运行前必须选 */
       agentId: z.string().max(200).optional(),
-      /** 空为助手自己的模型 */
+      /** 直选的模型服务（AiProvider.id），只用于 direct。草稿可以先不选，运行前必须选 */
+      providerId: z.string().max(200).optional(),
+      /** 当前模式用的模型；空为助手或服务的默认模型 */
       modelId: z.string().optional(),
+      /** 另一种模式选过的模型，切换时与 modelId 对调（ai-mode.ts）。只留在草稿里，不送审 */
+      otherModelId: z.string().max(200).optional(),
       system: template.optional(),
       prompt: template,
       /** 输出的 token 上限，含模型的思考部分；空为服务默认（Anthropic 为 4096）。模型支持的上限在运行时检查 */
       maxTokens: z.int().positive().optional(),
-      /** 空为助手自己的温度；不接受温度的模型会忽略 */
+      /** 空为助手自己的温度，直选时为服务默认；不接受温度的模型会忽略 */
       temperature: z.number().min(0).max(2).optional(),
       /** 每次调用模型的时限（秒），修正重试另计；空为 DEFAULT_AI_TIMEOUT_SEC */
       timeoutSec: z.int().positive().max(MAX_AI_TIMEOUT_SEC).optional(),

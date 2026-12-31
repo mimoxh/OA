@@ -3,7 +3,7 @@ import "server-only";
 import type { WorkflowNode, WorkflowNodeType } from "../../core/types";
 import type { NodeAdapter, NodeAdapters, NodeProblem } from "../engine";
 import { actionNode } from "./action";
-import { aiNode } from "./ai";
+import { aiConfigProblem, aiNode } from "./ai";
 import { approvalNode } from "./approval";
 import { conditionNode } from "./condition";
 import { endNode } from "./end";
@@ -22,12 +22,13 @@ export { readRunInput } from "./start";
 export const NODE_ADAPTERS: NodeAdapters = { start: startNode, end: endNode, ai: aiNode, condition: conditionNode, transform: transformNode, action: actionNode, http: httpNode, mcp: mcpNode, skill: skillNode, approval: approvalNode };
 
 /** 适配器只说明原因的节点，问题都出在这个字段 */
-const MAIN_FIELD: Partial<Record<WorkflowNodeType, string>> = { ai: "config.agentId", action: "config.actionKey", skill: "config.skillId" };
+const MAIN_FIELD: Partial<Record<WorkflowNodeType, string>> = { action: "config.actionKey", skill: "config.skillId" };
 
 /** 送审前按适配器自己的规则检查配置，与运行前的检查相同，另给出字段。循环没有适配器 */
 export function nodeProblem(node: WorkflowNode): NodeProblem | null {
   if (node.type === "loop") return null;
   if (node.type === "http") return httpConfigProblem(node);
+  if (node.type === "ai") return aiConfigProblem(node);
   const message = (NODE_ADAPTERS[node.type] as NodeAdapter | undefined)?.validate(node);
   return message ? { field: MAIN_FIELD[node.type] ?? "config", message } : null;
 }

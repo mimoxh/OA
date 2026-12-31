@@ -139,7 +139,7 @@ function AiUsageLine({ ai }: { ai: NonNullable<RunNodeDetail["ai"]> }) {
   const count = (n: number | null | undefined) => (n === null || n === undefined ? "未知" : <span className="font-mono">{n}</span>);
   return (
     <span className="min-w-0 break-words text-[12.5px] text-ink-3" data-run-node-ai>
-      {ai.agent} · <span className="break-all font-mono">{ai.model}</span> · 调用 <span className="font-mono">{ai.calls}</span> 次 · 用量{" "}
+      {ai.agent ?? `模型服务 ${ai.provider}`} · <span className="break-all font-mono">{ai.model}</span> · 调用 <span className="font-mono">{ai.calls}</span> 次 · 用量{" "}
       {ai.usage ? (
         <>
           输入 {count(ai.usage.inputTokens)}、输出 {count(ai.usage.outputTokens)}

@@ -130,6 +130,8 @@ function resourcesOf(o: EditorOptions) {
   };
 }
 
+const withAgent = (config: Record<string, unknown>, agentId: string) => (config.mode === "direct" ? config : { ...config, agentId: config.agentId || agentId });
+
 /** 补上不需要模型给的内容：版本、坐标、连线 id，以及没有指定助手的 AI 节点 */
 function complete(raw: Record<string, unknown>, agentId: string): Record<string, unknown> {
   const list = (v: unknown, each: (x: Record<string, unknown>, i: number) => unknown) => (Array.isArray(v) ? v.map((x, i) => (isRecord(x) ? each(x, i) : x)) : v);
@@ -140,7 +142,7 @@ function complete(raw: Record<string, unknown>, agentId: string): Record<string,
       const node: Record<string, unknown> = { name: "", ...n, position: { x: 0, y: 0 } };
       delete node.size;
       if (node.parentId == null) delete node.parentId;
-      if (n.type === "ai" && isRecord(n.config)) node.config = { ...n.config, agentId: n.config.agentId || agentId };
+      if (n.type === "ai" && isRecord(n.config)) node.config = withAgent(n.config, agentId);
       return node;
     }),
     edges: list(raw.edges, (e, i) => ({ ...e, id: `edge_${i + 1}` })),
@@ -152,7 +154,13 @@ function resourceIssues(definition: WorkflowDefinition, o: EditorOptions): Valid
   const problem = (node: WorkflowNode): [field: string, message: string] | null => {
     switch (node.type) {
       case "ai": {
-        const { agentId, modelId } = node.config;
+        const { mode, agentId, providerId, modelId } = node.config;
+        if (mode === "direct") {
+          if (!providerId) return null;
+          const provider = o.providers.find((p) => p.id === providerId);
+          if (!provider) return ["config.providerId", "模型服务不存在或不可用"];
+          return modelId && modelId !== provider.model && !provider.models.includes(modelId) ? ["config.modelId", `模型服务「${provider.name}」没有模型「${modelId}」`] : null;
+        }
         const agent = o.agents.find((a) => a.id === agentId);
         if (!agent) return ["config.agentId", "助手不存在或不可用"];
         return modelId && modelId !== agent.model && !agent.models.includes(modelId) ? ["config.modelId", `助手「${agent.name}」没有模型「${modelId}」`] : null;
@@ -308,7 +316,7 @@ function completeOps(ops: unknown, agentId: string): unknown {
     delete node.position;
     delete node.size;
     if (node.parentId == null) delete node.parentId;
-    if (node.type === "ai" && isRecord(node.config)) node.config = { ...node.config, agentId: node.config.agentId || agentId };
+    if (node.type === "ai" && isRecord(node.config)) node.config = withAgent(node.config, agentId);
     return { ...rest, node };
   });
 }

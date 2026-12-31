@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, beforeEach, describe, it } from "node:test";
-import { AI_ACTION_DEFS, AI_PLAN_ACTION } from "@/lib/ai/actions/catalog";
+import { AI_ACTION_DEFS, AI_PLAN_ACTION, isWorkflowToolAction } from "@/lib/ai/actions/catalog";
 import { db } from "@/lib/db";
 import { MAX_AI_CALLS } from "@/lib/workflow/core/limits";
 import type { ActionCatalog } from "@/lib/workflow/core/types";
@@ -294,10 +294,10 @@ describe("OA 只读动作", () => {
     assert.match(bad.error("list")!.message, /status/);
   });
 
-  it("目录：读写属性与 AI 动作目录一致，不含复合计划", () => {
+  it("目录：读写属性与 AI 动作目录一致，不含复合计划与操作工作流的动作", () => {
     const catalog = workflowActionCatalog();
     assert.equal(catalog.has(AI_PLAN_ACTION), false);
-    for (const d of AI_ACTION_DEFS.filter((d) => d.name !== AI_PLAN_ACTION)) assert.equal(catalog.get(d.name)?.effect, d.access === "read" && d.risk === "L0" ? "read" : "write", d.name);
+    for (const d of AI_ACTION_DEFS.filter((d) => d.name !== AI_PLAN_ACTION && d.domain !== "workflow")) assert.equal(catalog.get(d.name)?.effect, d.access === "read" && d.risk === "L0" ? "read" : "write", d.name);
     assert.deepEqual(catalog.get("im_read_messages")?.inputs.find((i) => i.key === "conversationId"), { key: "conversationId", type: { type: "string" }, required: true });
     assert.deepEqual(catalog.get("calendar_check_availability")?.inputs[0], { key: "users", type: { type: "array", items: { type: "string" } }, required: true });
   });
@@ -306,7 +306,7 @@ describe("OA 只读动作", () => {
     const writes = AI_ACTION_DEFS.filter((d) => d.access === "write").map((d) => d.name);
     for (const name of writes) {
       const issues = validateDefinition(line(action("w", name)), { mode: "publish", stage: "A", actions: workflowActionCatalog() }).issues;
-      assert.ok(issues.some((i) => i.code === (name === AI_PLAN_ACTION ? "unknown_action" : "write_not_allowed")), name);
+      assert.ok(issues.some((i) => i.code === (name === AI_PLAN_ACTION || isWorkflowToolAction(name) ? "unknown_action" : "write_not_allowed")), name);
     }
     const create = action("w", "pms_create_task", [{ key: "title", value: '"不该出现"' }]);
     const forged: ActionCatalog = new Map([["pms_create_task", { effect: "read", inputs: [{ key: "title", type: { type: "string" }, required: true }] }]]);

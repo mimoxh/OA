@@ -1,67 +1,71 @@
 /**
- * AI 节点：用助手（AiAgent）的模型服务、模型、温度与系统提示词生成内容。
+ * AI 节点：复用助手（AiAgent）的模型服务、模型、温度与系统提示词，或直选一个模型服务生成内容。
  *
- * - 能否使用助手按运行身份判断；Hermes 助手自带的工具不受流程管控，首期不能用。
+ * - 能否使用助手或模型服务按运行身份判断；Hermes 自带的工具不受流程管控，首期不能用。
+ * - 直选不需要 ai:use，也不带任何助手的提示词与温度。
+ * - 服务的地址与密钥不能写进错误：节点的错误会显示在运行详情里。
  * - 不给模型提供任何工具：读写数据都由流程里的动作节点完成。
  * - 每次调用都经 callModel（../usage.ts），记一行用量。
  * - 指定字段时逐项校验返回的 JSON，不合格就带着错误让模型修正一次，仍不合格则失败。
  */
-import type { AiChatMessage, AiUsage } from "@/lib/ai/client";
+import { AiServiceError, type AiChatMessage, type AiEndpointConfig, type AiUsage } from "@/lib/ai/client";
 import { maxTokensProblem } from "@/lib/ai/model-limits";
 import { agentEndpoint, effectiveModel } from "@/lib/ai/runtime";
 import { parseStringArray } from "@/lib/ai/shared";
 import { isAgentVisibleTo, loadAiViewer, visibleAiAgentWhere } from "@/lib/ai/visibility";
 import type { DbClient } from "@/lib/db";
+import { parseUrlBounded } from "@/lib/url/bounded";
 import type { AgentOption } from "../../definitions-shared";
 import { DEFAULT_AI_TIMEOUT_SEC } from "../../core/limits";
 import { parseTemplate, renderTemplate, type ExpressionContext } from "../../core/expression";
+import type { AiConfig } from "../../core/ai-mode";
 import type { TypeDecl } from "../../core/types";
-import type { NodeAdapters, RootClient } from "../engine";
+import type { NodeAdapters, NodeProblem, RootClient } from "../engine";
+import { findUsableProvider, pickProviderModel } from "../model-providers";
 import { callModel, type AiCallPurpose } from "../usage";
 import { NodeError, conformFields, done, isRecord, type FieldDecl } from "./value";
 
 /** 输出里存放调用信息的键。字段名不允许以 $ 开头，因此不会与用户的字段冲突，表达式也引用不到 */
 export const AI_META_KEY = "$ai";
 /** usage 为 null 表示未知：至少有一次调用服务没有返回用量 */
-export type AiNodeMeta = { agent: string; model: string; calls: number; usage: AiUsage | null };
+export type AiNodeMeta = { agent?: string; provider?: string; model: string; calls: number; usage: AiUsage | null };
 
-type Input = { agentId: string; modelId?: string; system?: string; prompt: string };
+type Input = { agentId?: string; providerId?: string; modelId?: string; system?: string; prompt: string };
 
 export const aiNode: NodeAdapters["ai"] = {
   effect: () => "read",
-  requires: () => ["ai:use"],
-  validate: ({ config }) => (config.agentId ? limitProblem(config.modelId, config.maxTokens) : "请选择助手"),
+  requires: ({ config }) => (config.mode === "direct" ? [] : ["ai:use"]),
+  validate: (node) => aiConfigProblem(node)?.message ?? null,
   resolveInput({ config }, scope): Input {
     const system = render(config.system ?? "", scope);
-    return { agentId: config.agentId!, ...(config.modelId ? { modelId: config.modelId } : {}), ...(system ? { system } : {}), prompt: render(config.prompt, scope) };
+    return { ...(config.mode === "direct" ? { providerId: config.providerId! } : { agentId: config.agentId! }), ...(config.modelId ? { modelId: config.modelId } : {}), ...(system ? { system } : {}), prompt: render(config.prompt, scope) };
   },
   async execute(x) {
     const input = x.input as Input;
     const { output, maxTokens, temperature, timeoutSec = DEFAULT_AI_TIMEOUT_SEC } = x.node.config;
     if (!input.prompt) throw new NodeError("node_failed", "提示词为空");
-    const agent = await loadAgent(x.client, input.agentId, x.identity.userId);
-    const model = pickModel(agent, input.modelId);
-    // 没指定模型时，要到这里才知道助手用的是哪个
+    const { model, endpoint, providerId, systemPrompt, defaultTemperature, source } = await loadSource(x.client, input, x.identity.userId);
+    // 没指定模型时，要到这里才知道用的是哪个
     const problem = limitProblem(model, maxTokens);
     if (problem) throw new NodeError("node_failed", problem);
-    const endpoint = agentEndpoint(agent);
-    const owner = { workflowId: x.run.workflowId, runId: x.run.id, nodeRunId: x.nodeRunId, userId: x.identity.userId, providerId: agent.providerId };
+    const owner = { workflowId: x.run.workflowId, runId: x.run.id, nodeRunId: x.nodeRunId, userId: x.identity.userId, providerId };
 
-    const system = [agent.systemPrompt?.trim(), input.system, output.mode === "fields" ? formatInstructions(output.fields) : ""].filter(Boolean).join("\n\n");
+    const system = [systemPrompt, input.system, output.mode === "fields" ? formatInstructions(output.fields) : ""].filter(Boolean).join("\n\n");
     const messages: AiChatMessage[] = [...(system ? [{ role: "system" as const, content: system }] : []), { role: "user", content: input.prompt }];
     const usages: (AiUsage | undefined)[] = [];
     const call = async (purpose: AiCallPurpose) => {
       await x.countAiCall();
       const timeout = AbortSignal.timeout(timeoutSec * 1000);
       try {
-        const { content, usage } = await callModel(x.client, { endpoint, request: { model, messages, temperature: temperature ?? agent.temperature, maxTokens }, purpose, owner, timeout, cancel: x.signal });
+        const { content, usage } = await callModel(x.client, { endpoint, request: { model, messages, temperature: temperature ?? defaultTemperature, maxTokens }, purpose, owner, timeout, cancel: x.signal });
         usages.push(usage);
         return content;
       } catch (e) {
-        throw e === timeout.reason ? new NodeError("node_failed", `模型在 ${timeoutSec} 秒内没有完成回复`) : e;
+        if (e === timeout.reason) throw new NodeError("node_failed", `模型在 ${timeoutSec} 秒内没有完成回复`);
+        throw x.signal.aborted ? e : withoutEndpoint(e, endpoint);
       }
     };
-    const finish = (result: Record<string, unknown>) => done({ ...result, [AI_META_KEY]: { agent: agent.botUser.name, model, calls: usages.length, usage: totalUsage(usages) } satisfies AiNodeMeta });
+    const finish = (result: Record<string, unknown>) => done({ ...result, [AI_META_KEY]: { ...source, model, calls: usages.length, usage: totalUsage(usages) } satisfies AiNodeMeta });
 
     let content = await call("node");
     if (output.mode === "text") return finish({ text: content });
@@ -79,6 +83,53 @@ export const aiNode: NodeAdapters["ai"] = {
 const render = (source: string, scope: ExpressionContext) => renderTemplate(parseTemplate(source), scope).trim();
 
 const limitProblem = (model: string | undefined, maxTokens: number | undefined) => (model && maxTokens !== undefined ? maxTokensProblem(model, maxTokens) : null);
+
+/** 不查数据库就能发现的问题 */
+export function aiConfigProblem({ config }: { config: AiConfig }): NodeProblem | null {
+  if (config.mode === "direct") {
+    if (!config.providerId) return { field: "config.providerId", message: "请选择模型服务" };
+  } else if (!config.agentId) return { field: "config.agentId", message: "请选择助手" };
+  const message = limitProblem(config.modelId, config.maxTokens);
+  return message ? { field: "config.maxTokens", message } : null;
+}
+
+type Source = { model: string; endpoint: AiEndpointConfig; providerId: string; systemPrompt?: string; defaultTemperature: number | null; source: Pick<AiNodeMeta, "agent" | "provider"> };
+
+async function loadSource(client: RootClient, { agentId, providerId, modelId }: Input, userId: string): Promise<Source> {
+  if (providerId === undefined) {
+    const agent = await loadAgent(client, agentId!, userId);
+    return { model: pickModel(agent, modelId), endpoint: agentEndpoint(agent), providerId: agent.providerId, systemPrompt: agent.systemPrompt?.trim(), defaultTemperature: agent.temperature, source: { agent: agent.botUser.name } };
+  }
+  const usable = await findUsableProvider(client, providerId, userId);
+  if ("problem" in usable) throw new NodeError(usable.code, usable.problem);
+  const { provider } = usable;
+  const picked = pickProviderModel(provider, modelId);
+  if ("problem" in picked) throw new NodeError("node_failed", picked.problem);
+  return { model: picked.model, endpoint: agentEndpoint({ provider }), providerId, defaultTemperature: null, source: { provider: provider.name } };
+}
+
+const MASK = "••••";
+/** 末尾剩下的半个密钥或地址，少于这么多字就不算 */
+const MIN_PARTIAL = 4;
+
+/** text 的末尾有几个字正好是 secret 的开头 */
+function partialAtEnd(text: string, secret: string): number {
+  let n = Math.min(secret.length, text.length);
+  while (n >= MIN_PARTIAL && !text.endsWith(secret.slice(0, n))) n--;
+  return n >= MIN_PARTIAL ? n : 0;
+}
+
+/** 去掉错误里的服务地址与密钥：对方的报错可能回显请求，地址检查的报错会写出域名与解析到的 IP */
+function withoutEndpoint(e: unknown, { baseUrl, apiKey }: AiEndpointConfig): unknown {
+  if (e instanceof NodeError) return e;
+  if (!(e instanceof AiServiceError)) return new NodeError("node_failed", "无法请求模型服务，请检查它的地址与设置");
+  const url = parseUrlBounded(baseUrl);
+  const secrets = [apiKey, baseUrl, url?.host, url?.hostname].filter((s): s is string => !!s);
+  const clean = secrets.reduce((text, s) => text.replaceAll(s, MASK), e.message);
+  // 对方的报错只取前 200 个字，末尾可能剩下半个
+  const cut = Math.max(0, ...secrets.map((s) => partialAtEnd(clean, s)));
+  return new NodeError("node_failed", cut ? clean.slice(0, -cut) + MASK : clean);
+}
 
 /** userId 能用且 AI 节点支持的助手；画布的「AI 生成」与运行共用 */
 export async function loadAgent(client: RootClient, agentId: string, userId: string) {

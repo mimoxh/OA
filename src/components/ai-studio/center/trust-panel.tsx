@@ -87,7 +87,7 @@ function TrustRow({ a }: { a: TrustActionView }) {
   );
 }
 
-/** 个人信任策略：按 7 大业务模块列出本人有权使用的 AI 写动作；L2 可开启交互态免确认（每分钟限流），L3 永久锁定强确认 */
+/** 个人信任策略：按业务模块列出本人有权使用的 AI 写动作；L2 可开启交互态免确认（每分钟限流），L3 永久锁定强确认 */
 export function TrustPanel({ view }: { view: TrustSettingsView }) {
   const { run } = useAction();
   return (

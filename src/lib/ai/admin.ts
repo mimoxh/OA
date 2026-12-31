@@ -156,7 +156,7 @@ const agentFields = {
   /** Hermes 助手的人设提示词；不传表示保持不变，空串 / null 表示清除 */
   personaPrompt: z.string().max(HERMES_PERSONA_MAX * 2, `人设提示词不能超过 ${HERMES_PERSONA_MAX} 字`).nullish(),
   // 内置旧工具与网关动作：按业务域分组勾选，最多 80 项（全部能力约 50 项）
-  enabledTools: z.array(z.enum(AI_CAPABILITY_NAMES as [AiCapabilityName, ...AiCapabilityName[]])).max(80).default([]),
+  enabledTools: z.array(z.enum(AI_CAPABILITY_NAMES as [AiCapabilityName, ...AiCapabilityName[]])).max(AI_CAPABILITY_NAMES.length).default([]),
   visibility: z.enum(AI_AGENT_VISIBILITIES).default("PRIVATE"),
   visibleRoleIds: z.array(id).max(50).default([]),
   enabled: z.boolean().default(true),
