@@ -33,6 +33,10 @@ describe("节点配置面板", () => {
     inOrder(render("http", { ...http, method: "GET" }), "请求头", "按状态码分支", "默认真实请求");
   });
 
+  it("面板自己定位：里面 sr-only 的标签是绝对定位，否则会撑高整页", () => {
+    assert.match(render("http", { connectionId: "c", method: "GET", url: "/x", headers: [], body: "" }), /<aside[^>]*class="relative /);
+  });
+
   it("Skill：修订提示在参数之前", () => {
     inOrder(render("skill", { skillId: "s1", args: [], pin: { skillId: "s1", revision: 1 } }), 'data-skill-revision="1"', "升级到最新", "标题");
     inOrder(render("skill", { skillId: "s1", args: [] }), 'data-skill-revision="latest"', "标题");

@@ -49,7 +49,7 @@ export function Inspector() {
     <aside
       aria-label="配置"
       data-workflow-inspector={node?.id ?? ""}
-      className={cn("flex w-80 shrink-0 flex-col overflow-y-auto border-l border-line-chrome bg-canvas max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-10 max-lg:shadow-pop", !count && "max-lg:hidden")}
+      className={cn("relative flex w-80 shrink-0 flex-col overflow-y-auto border-l border-line-chrome bg-canvas max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-10 max-lg:shadow-pop", !count && "max-lg:hidden")}
     >
       {/* fieldset 一次性禁用全部控件：只读时能看不能改 */}
       <fieldset disabled={!canEdit} className="min-w-0">
