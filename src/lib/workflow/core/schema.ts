@@ -128,7 +128,8 @@ const nodeSchema = z.discriminatedUnion("type", [
   ),
   // 以下节点的输出类型未定，按 any 处理
   node("mcp", z.strictObject({ serverId: z.string().max(200), toolName: z.string().max(200), args })),
-  node("skill", z.strictObject({ skillId: z.string().max(200), args })),
+  /** pin：草稿固定的 Skill 修订，skillId 与节点的不同时无效；没有时用最新修订（editor/skill-pin.ts） */
+  node("skill", z.strictObject({ skillId: z.string().max(200), args, pin: z.strictObject({ skillId: z.string().max(200), revision: z.int().positive() }).optional() })),
   node("approval", z.strictObject({ flowKey: z.string().max(200), title: template, args })),
 ]);
 

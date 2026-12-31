@@ -25,6 +25,7 @@ export default async function WorkflowRunDetailPage({ params }: PageProps<"/stud
           { label: "AI 协作中心", ...(can(user, "ai:use") && { href: "/studio" }) },
           { label: "AI 工作流", href: "/studio/workflows" },
           { label: run.workflowName, ...(run.can.open && { href: `/studio/workflows/${id}` }) },
+          { label: "运行记录", href: `/studio/workflows/${id}/runs` },
           { label: "运行详情" },
         ]}
       />

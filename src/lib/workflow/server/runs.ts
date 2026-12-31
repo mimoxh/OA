@@ -11,7 +11,8 @@ import { REJECTED_KEY, canReject } from "../core/exits";
 import { parseDefinitionJson } from "../core/schema";
 import type { WorkflowDefinition } from "../core/types";
 import { validateDefinition } from "../core/validate";
-import type { RunDetail, RunListItem, RunNodeDetail } from "../definitions-shared";
+import type { RunDetail, RunListItem, RunNodeDetail, RunPage, RunsOverview } from "../definitions-shared";
+import { RERUN_FILTER, type RunFilter } from "../run-filter";
 import { RUN_ERROR_LABELS, parseNodeError, type RunErrorCode } from "../run-errors";
 import { WorkflowAccessError, assertWorkflowAccess, assertWorkflowRunRead, canCancelRun, canOnWorkflow, canReadRunAudits, canReadRunPayload } from "./access";
 import { WorkflowDefinitionError } from "./definitions";
@@ -132,14 +133,50 @@ const listItem = (r: RunRow, actorId: string, people: Awaited<ReturnType<typeof 
   finishedAt: r.finishedAt,
 });
 
-const RECENT = 10;
+export type { RunFilter };
+const RUN_PAGE_SIZE = 20;
 
-/** 流程最近的运行，新的在前 */
-export async function listWorkflowRuns(client: DbClient, userId: string, workflowId: string): Promise<RunListItem[]> {
+/** 游标是上一页最后一条的排序键「创建毫秒_id」，不用再查那一条，它被删掉也能接着翻 */
+const cursorOf = (r: Pick<RunRow, "id" | "createdAt">) => `${r.createdAt.getTime()}_${r.id}`;
+
+function afterCursor(cursor: string): Prisma.WorkflowRunWhereInput {
+  const [, ms, id] = /^(\d{1,15})_(.+)$/.exec(cursor) ?? [];
+  if (!id) throw new WorkflowDefinitionError("invalid_input", "翻页位置不正确，请刷新后重试");
+  const createdAt = new Date(Number(ms));
+  return { OR: [{ createdAt: { lt: createdAt } }, { createdAt, id: { lt: id } }] };
+}
+
+function runFilterWhere({ status, trigger, startedBy, from, before }: RunFilter): Prisma.WorkflowRunWhereInput {
+  return {
+    ...(status ? { status } : {}),
+    ...(trigger === RERUN_FILTER ? { retryOfId: { not: null } } : trigger ? { triggerKind: trigger, retryOfId: null } : {}),
+    ...(startedBy ? { startedById: startedBy } : {}),
+    ...(from || before ? { createdAt: { gte: from, lt: before } } : {}),
+  };
+}
+
+/** 流程的运行，新的在前。按 (createdAt, id) 接着上一页取，翻页途中有新运行也不会重复或遗漏 */
+export async function listWorkflowRuns(client: DbClient, userId: string, workflowId: string, filter: RunFilter = {}, cursor: string | null = null, pageSize = RUN_PAGE_SIZE): Promise<RunPage> {
   const { actor } = await assertWorkflowAccess(client, userId, workflowId, "view_meta");
-  const rows = await client.workflowRun.findMany({ where: { workflowId }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: RECENT, select: RUN_FIELDS });
-  const people = await peopleOf(client, rows);
-  return rows.map((r) => listItem(r, actor.id, people));
+  const rows = await client.workflowRun.findMany({
+    where: { AND: [{ workflowId }, runFilterWhere(filter), cursor === null ? {} : afterCursor(cursor)] },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    // 多取一条，用来判断还有没有下一页
+    take: pageSize + 1,
+    select: RUN_FIELDS,
+  });
+  const shown = rows.slice(0, pageSize);
+  const people = await peopleOf(client, shown);
+  return { items: shown.map((r) => listItem(r, actor.id, people)), nextCursor: rows.length > pageSize ? cursorOf(shown.at(-1)!) : null };
+}
+
+/** 运行记录页的页头与「发起人」选项，只含元数据 */
+export async function workflowRunsOverview(client: DbClient, userId: string, workflowId: string): Promise<RunsOverview> {
+  const { actor } = await assertWorkflowAccess(client, userId, workflowId, "view_meta");
+  const { name, ...acl } = await client.workflow.findUniqueOrThrow({ where: { id: workflowId }, select: { name: true, ownerId: true, members: { where: { userId: actor.id }, select: { userId: true, role: true } } } });
+  const started = await client.workflowRun.groupBy({ by: ["startedById"], where: { workflowId, startedById: { not: null } } });
+  const starters = await client.user.findMany({ where: { id: { in: started.map((r) => r.startedById!) } }, orderBy: [{ name: "asc" }, { id: "asc" }], select: { id: true, name: true } });
+  return { name, canOpen: canOnWorkflow(actor, acl, "view"), starters };
 }
 
 /** 执行过的在前，按开始时间；同一毫秒开始的按记录先后 */

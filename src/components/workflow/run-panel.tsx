@@ -12,7 +12,8 @@ import { useAction } from "@/components/ui/use-action";
 import { formatDateTime } from "@/lib/format";
 import type { StatusMeta } from "@/lib/labels";
 import type { ValidationIssue, WorkflowDefinition } from "@/lib/workflow/core/types";
-import { WORKFLOW_NODE_STATUS, WORKFLOW_RUN_MODE, WORKFLOW_RUN_TRIGGER, type RunDetail, type RunListItem } from "@/lib/workflow/definitions-shared";
+import { WORKFLOW_NODE_STATUS, WORKFLOW_RUN_MODE, WORKFLOW_RUN_TRIGGER, type RunDetail, type RunListItem, type RunPage } from "@/lib/workflow/definitions-shared";
+import type { RunFilterParams } from "@/lib/workflow/run-filter";
 import { RUN_ERROR_LABELS } from "@/lib/workflow/run-errors";
 import { RunNodeList, RunNodeView, RunStatus } from "./run-detail";
 import { RunInputForm, type StartField } from "./run-input-form";
@@ -84,10 +85,10 @@ export function RunProvider({ context, children }: { context: RunPanelContext; c
   useEffect(() => {
     if (!canEdit) return;
     let live = true;
-    void listWorkflowRunsAction(workflowId)
+    void listWorkflowRunsAction({ workflowId })
       .catch(() => null)
       .then((r) => {
-        const mine = live && r?.ok ? r.data.find((x) => x.mine && x.mode === "TRIAL" && isRunActive(x)) : undefined;
+        const mine = live && r?.ok ? r.data.items.find((x) => x.mine && x.mode === "TRIAL" && isRunActive(x)) : undefined;
         if (mine) setRunId((now) => now ?? mine.id);
       });
     return () => {
@@ -182,6 +183,13 @@ export function RunToolbar() {
   );
 }
 
+const RunsLink = ({ workflowId }: { workflowId: string }) => (
+  <Link href={`/studio/workflows/${workflowId}/runs`} target="_blank" className="inline-flex items-center gap-1 text-ink-3 hover:text-ink">
+    运行记录
+    <ExternalLink className="size-3" />
+  </Link>
+);
+
 /** 底部面板「试运行」页的内容 */
 export function RunPanel() {
   const { context, run, error } = useTrialRun();
@@ -205,6 +213,9 @@ export function RunPanel() {
           {error ?? (context.canEdit ? "点「试运行」跑完整个流程，或用「单步执行」一次走一个节点。每个节点的输入、输出、变量和耗时都会留在这里。" : "能编辑这个流程的成员才能试运行。")}
         </p>
         {context.canEdit && <p className="mt-1.5">{TRIAL_NOTE}。</p>}
+        <p className="mt-1.5">
+          <RunsLink workflowId={context.workflowId} />
+        </p>
       </div>
     );
   }
@@ -214,6 +225,7 @@ export function RunPanel() {
         <div className="flex h-9 shrink-0 items-center gap-2 border-b border-line px-3 text-[12.5px]">
           <RunStatus run={run} />
           <span className="flex-1" />
+          <RunsLink workflowId={run.workflowId} />
           <Link href={`/studio/workflows/${run.workflowId}/runs/${run.id}`} target="_blank" className="inline-flex items-center gap-1 text-ink-3 hover:text-ink">
             运行详情
             <ExternalLink className="size-3" />
@@ -249,6 +261,50 @@ export function RunPanel() {
   );
 }
 
+/** 触发方式一栏的文字：试运行还是正式运行、怎么触发的、谁发起的 */
+const runOrigin = (r: RunListItem) => `${WORKFLOW_RUN_MODE[r.mode] ?? r.mode} · ${r.retryOfId ? "重跑" : (WORKFLOW_RUN_TRIGGER[r.triggerKind] ?? r.triggerKind)}${r.startedBy ? ` · ${r.startedBy.name}` : ""}`;
+
+function RunRows({ workflowId, runs }: { workflowId: string; runs: readonly RunListItem[] }) {
+  return (
+    <ul className="mt-1 divide-y divide-line">
+      {runs.map((r) => (
+        <li key={r.id} data-workflow-run={r.id}>
+          <Link href={`/studio/workflows/${workflowId}/runs/${r.id}`} className="flex min-h-12 items-center gap-3 py-2 text-[13px] hover:bg-hover md:px-2">
+            <span className="shrink-0 md:w-24">
+              <RunStatus run={r} />
+            </span>
+            <span className="min-w-0 flex-1 truncate text-ink-2">{runOrigin(r)}</span>
+            <span className="shrink-0 font-mono text-[12px] text-ink-3">{formatDateTime(r.createdAt)}</span>
+            <ChevronRight className="size-4 shrink-0 text-ink-3" />
+          </Link>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** 运行记录页的列表：第一页由服务端给出，其余点「加载更多」。筛选变了要换 key 重新开始 */
+export function RunHistory({ workflowId, filter, initial }: { workflowId: string; filter: RunFilterParams; initial: RunPage }) {
+  const [{ items, nextCursor }, setLoaded] = useState(initial);
+  const { run: act, pending } = useAction();
+  const more = async () => {
+    const r = await act(() => listWorkflowRunsAction({ workflowId, filter, cursor: nextCursor }), { refresh: false });
+    if (r.ok) setLoaded({ items: [...items, ...r.data.items], nextCursor: r.data.nextCursor });
+  };
+  return (
+    <div data-workflow-run-history={workflowId}>
+      <RunRows workflowId={workflowId} runs={items} />
+      {nextCursor !== null && (
+        <div className="mt-3 flex justify-center">
+          <Button loading={pending} onClick={() => void more()} className="max-md:h-11 max-md:w-full">
+            加载更多
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** 手机只读页里的入口：最近的运行 */
 export function MobileRunEntry({ workflowId, runs, action }: { workflowId: string; runs: readonly RunListItem[]; action?: ReactNode }) {
   return (
@@ -258,21 +314,12 @@ export function MobileRunEntry({ workflowId, runs, action }: { workflowId: strin
         {action}
       </div>
       {runs.length ? (
-        <ul className="mt-1 divide-y divide-line">
-          {runs.map((r) => (
-            <li key={r.id}>
-              <Link href={`/studio/workflows/${workflowId}/runs/${r.id}`} className="flex min-h-12 items-center gap-3 py-2 text-[13px]">
-                <RunStatus run={r} />
-                <span className="min-w-0 flex-1 truncate text-ink-2">
-                  {WORKFLOW_RUN_MODE[r.mode] ?? r.mode} · {r.retryOfId ? "重跑" : (WORKFLOW_RUN_TRIGGER[r.triggerKind] ?? r.triggerKind)}
-                  {r.startedBy && ` · ${r.startedBy.name}`}
-                </span>
-                <span className="shrink-0 font-mono text-[12px] text-ink-3">{formatDateTime(r.createdAt)}</span>
-                <ChevronRight className="size-4 shrink-0 text-ink-3" />
-              </Link>
-            </li>
-          ))}
-        </ul>
+        <>
+          <RunRows workflowId={workflowId} runs={runs} />
+          <Link href={`/studio/workflows/${workflowId}/runs`} className="flex min-h-11 items-center text-[13px] text-ink-2">
+            查看全部运行记录
+          </Link>
+        </>
       ) : (
         <p className="mt-1 text-[13px] text-ink-3">还没有运行过。</p>
       )}

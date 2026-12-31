@@ -93,8 +93,8 @@ export type ActionOption = { key: string; label: string; description: string; ef
 export type ApprovalFlowOption = { key: string; name: string; fields: { name: string; label: string; type: string; required: boolean; options?: string[] }[] };
 
 export type EditorOptions = SkillOptions & {
-  /** 内容取最新修订；发布时固定 */
-  skills: { id: string; name: string; description: string | null; kind: SkillKind; params: SkillParam[] }[];
+  /** 内容与 revision 取最新修订；草稿没有固定修订时，发布时固定 */
+  skills: { id: string; name: string; revision: number; description: string | null; kind: SkillKind; params: SkillParam[] }[];
   approvalFlows: ApprovalFlowOption[];
 };
 
@@ -122,6 +122,11 @@ export type WorkflowSchedule = { timezone: string } & ({ schedule: "ONCE"; runAt
 // ───────────── 运行 ─────────────
 
 export type RunListItem = { id: string; mode: string; triggerKind: string; /** 重跑来源的运行 */ retryOfId: string | null; status: string; paused: boolean; mine: boolean; startedBy: Person | null; createdAt: Date; startedAt: Date | null; finishedAt: Date | null };
+
+/** nextCursor 为 null 表示已经到底 */
+export type RunPage = { items: RunListItem[]; nextCursor: string | null };
+/** 运行记录页的页头与筛选项 */
+export type RunsOverview = { name: string; canOpen: boolean; starters: { id: string; name: string }[] };
 
 export type RunNodeItem = {
   id: string;

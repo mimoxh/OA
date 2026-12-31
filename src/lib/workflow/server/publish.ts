@@ -21,6 +21,7 @@ import type { ValidationIssue, WorkflowDefinition, WorkflowNode, WorkflowStage }
 import { fieldsInTemplate, untrustedSystemIssues } from "../core/untrusted";
 import { validateDefinition } from "../core/validate";
 import { nodeTitle } from "../editor/node-catalog";
+import { pinnedRevision } from "../editor/skill-pin";
 import {
   PUBLISH_NOTE_MAX,
   SIDE_EFFECT_ITEMS_KEY,
@@ -117,7 +118,7 @@ export function summarizeVersionSideEffects(definition: WorkflowDefinition, depe
  * 固定版本引用的能力。助手按提交人（即运行身份）此刻能否使用检查；HTTP 连接须已登记且启用；
  * MCP 工具固定此刻登记的定义；回滚时定义与来源版本不一致就拒绝，来源版本的参数是按旧定义写的。
  * 审批流程只查此刻能否发起，运行时按当时的流程；OA 写动作须有能发回执与待拍板卡的助手。
- * Skill 固定此刻最新的修订，回滚时沿用来源版本的修订；它封装的助手、连接与工具按同样的规则一并固定。
+ * Skill 固定草稿指定的修订，没有指定时为此刻最新的，回滚时沿用来源版本的修订；它封装的助手、连接与工具按同样的规则一并固定。
  */
 async function resolveDependencies(client: DbClient, userId: string, definition: WorkflowDefinition, pinned: readonly WorkflowDependency[]) {
   const issues: ValidationIssue[] = [];
@@ -152,10 +153,12 @@ async function resolveDependencies(client: DbClient, userId: string, definition:
       case "skill": {
         const { skillId, args } = node.config;
         const from = pinned.find((d) => d.kind === "skill" && d.id === skillId);
-        const skill = await resolveSkillRevision(client, skillId, from?.kind === "skill" ? from.revision : undefined);
+        const skill = await resolveSkillRevision(client, skillId, from?.kind === "skill" ? from.revision : pinnedRevision(node.config));
         const problem = "problem" in skill ? skill.problem : checkSkillArgs(skill.content.params, args.map((a) => a.key));
         if ("problem" in skill || problem) return { field: "config.skillId", problem: `不能使用：${problem}` };
         const { id, name, revision } = skill;
+        const locked = found.get(`skill:${id}`);
+        if (locked?.kind === "skill" && locked.revision !== revision) return { field: "config.skillId", problem: `和别的步骤把 Skill「${name}」固定在两个修订（r${locked.revision}、r${revision}），请升级到同一个` };
         skills.set(node.id, skill.content);
         const inner = toNode(skill.content);
         const blocked = await resolve(inner);
