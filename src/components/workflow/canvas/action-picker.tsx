@@ -37,9 +37,8 @@ function groupActions(actions: readonly ActionOption[], module: ActionModule | u
   );
 }
 
-/** 弹层里的内容：筛选框一直持有焦点，上下键移动，回车选中；Esc 由弹层处理 */
-export function ActionList({ actions, module, value, onPick }: { actions: readonly ActionOption[]; module?: ActionModule; value: string; onPick: (key: string) => void }) {
-  const id = useId();
+/** 弹层里的内容。listId 供触发它的按钮指明控制的是哪个列表。筛选框一直持有焦点，上下键移动，回车选中；Esc 由弹层处理 */
+export function ActionList({ listId: id, actions, module, value, onPick }: { listId: string; actions: readonly ActionOption[]; module?: ActionModule; value: string; onPick: (key: string) => void }) {
   const [query, setQuery] = useState("");
   const groups = groupActions(actions, module, query);
   const flat = groups.flatMap((g) => g.items);
@@ -115,6 +114,7 @@ export function ActionList({ actions, module, value, onPick }: { actions: readon
 /** problem：动作不属于节点的模块。已存的动作照样显示，由编辑者自己改 */
 export function ActionField({ actions, module, value, problem, onChange }: { actions: readonly ActionOption[]; module?: ActionModule; value: string; problem: string | null; onChange: (key: string) => void }) {
   const c = useFieldControl("config.actionKey");
+  const listId = useId();
   const [open, setOpen] = useState(false);
   const chosen = actions.find((a) => a.key === value);
   const errors = [...new Set([...c.errors, ...(problem ? [problem] : [])])];
@@ -125,7 +125,10 @@ export function ActionField({ actions, module, value, problem, onChange }: { act
           <button
             type="button"
             {...c.props}
+            role="combobox"
             aria-haspopup="listbox"
+            aria-expanded={open}
+            aria-controls={listId}
             aria-invalid={errors.length > 0}
             aria-describedby={errors.length ? c.errorId : undefined}
             className={cn(
@@ -140,6 +143,7 @@ export function ActionField({ actions, module, value, problem, onChange }: { act
         </PopoverTrigger>
         <PopoverContent align="end" className="w-76 max-w-[calc(100vw-1rem)] p-1.5">
           <ActionList
+            listId={listId}
             actions={actions}
             module={module}
             value={value}

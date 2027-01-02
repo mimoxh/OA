@@ -1,6 +1,7 @@
 /* @xyflow/react 的外观换成 OA 的变量。只随编辑器加载；库自带样式在 xyflow 层（src/app/layers.css），这里不分层，直接盖过 */
 .oa-wf {
-  --xy-background-color: var(--surface-panel-soft);
+  /* 透明，透出外层 oa-paper 的玻璃与壁纸 */
+  --xy-background-color: transparent;
   --xy-background-pattern-color: var(--line-strong);
   --xy-edge-stroke: var(--ink-4);
   --xy-edge-stroke-width: 1.5;
@@ -18,21 +19,64 @@
   font-family: var(--font-sans);
 }
 
+/* 画布两侧的面板，文字多，底色比画布实一些 */
+.oa-wf-side {
+  background: var(--glass-paper);
+}
+/* 窄屏上属性面板浮在画布上面，不能透出节点 */
+@media (width < 64rem) {
+  .oa-wf-side {
+    background: var(--surface-panel);
+  }
+}
+
+/* 业务模块的颜色只在这里定义，组件只写 data-module */
+[data-module="im"] {
+  --wf-module: var(--dot-blue);
+}
+[data-module="docs"] {
+  --wf-module: var(--dot-teal);
+}
+[data-module="calendar"] {
+  --wf-module: var(--dot-amber);
+}
+[data-module="oa"] {
+  --wf-module: var(--dot-violet);
+}
+[data-module="pms"] {
+  --wf-module: var(--dot-brown);
+}
+[data-module="crm"] {
+  --wf-module: var(--dot-pink);
+}
+/* --dot-gray 在浅底上对比度不够 */
+[data-module="org"] {
+  --wf-module: var(--ink-3);
+}
+[data-module] .oa-wf-tile {
+  background: color-mix(in srgb, var(--wf-module) 9%, var(--surface-panel));
+  color: var(--wf-module);
+}
+
+/* 节点自己不加 backdrop-filter：模糊由外层提供，几十个节点各自模糊会拖慢画布 */
 .oa-wf-node {
   position: relative;
   height: 100%;
   border: 1px solid var(--line-strong);
-  border-radius: 10px;
-  background: var(--surface-panel);
-  box-shadow: var(--keycap-shadow);
+  border-radius: var(--radius);
+  background: var(--glass-paper);
+  box-shadow: var(--glass-shadow);
   color: var(--ink-1);
   transition:
     border-color var(--duration-instant) var(--ease-standard),
     box-shadow var(--duration-instant) var(--ease-standard);
 }
+/* 优先级要低于下面的悬停、选中与出错：红边必须盖得过模块颜色 */
+.oa-wf-node:where([data-module]) {
+  border-color: color-mix(in srgb, var(--wf-module) 34%, var(--line-strong));
+}
 .oa-wf-node[data-kind="loop"] {
   border-style: dashed;
-  border-radius: 14px;
   background: var(--surface-hover);
   box-shadow: none;
 }
@@ -41,7 +85,9 @@
 }
 .react-flow__node.selected > .oa-wf-node {
   border-color: var(--ink-2);
-  box-shadow: 0 0 0 3px var(--surface-pressed);
+  box-shadow:
+    0 0 0 3px var(--surface-pressed),
+    var(--glass-shadow);
 }
 .oa-wf-node[data-invalid],
 .react-flow__node:hover > .oa-wf-node[data-invalid],
@@ -51,6 +97,22 @@
 .react-flow__node:focus-visible > .oa-wf-node {
   outline: 2px solid var(--ink-2);
   outline-offset: 3px;
+}
+
+/* 左上角的标牌，写明业务模块 */
+.oa-wf-plate {
+  position: absolute;
+  top: -12px;
+  left: 16px;
+  display: flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-panel);
+  line-height: 1;
+  white-space: nowrap;
 }
 
 .oa-wf .react-flow__handle {

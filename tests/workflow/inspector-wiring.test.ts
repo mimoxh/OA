@@ -41,7 +41,7 @@ describe("节点配置面板", () => {
   });
 
   it("面板自己定位：里面 sr-only 的标签是绝对定位，否则会撑高整页", () => {
-    assert.match(render("http", { connectionId: "c", method: "GET", url: "/x", headers: [], body: "" }), /<aside[^>]*class="relative /);
+    assert.match(render("http", { connectionId: "c", method: "GET", url: "/x", headers: [], body: "" }), /<aside[^>]*class="[^"]*\brelative /);
   });
 
   it("Skill：修订提示在参数之前", () => {

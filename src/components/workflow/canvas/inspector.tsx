@@ -14,7 +14,7 @@ import { connect, connectProblem, nextSteps, placeProblem, removeElements, setPa
 import { approvalParamFields } from "@/lib/workflow/editor/param-fields";
 import { actionHandling } from "@/lib/workflow/publish-shared";
 import { SKILL_KIND_LABELS } from "@/lib/workflow/connect/skills-shared";
-import { NodeIcon } from "../node-icon";
+import { NodeTile } from "../node-icon";
 import { ActionField, RiskBadges } from "./action-picker";
 import { AiTuningFields } from "./ai-tuning-fields";
 import { DelayConfig, JsConfig, SqlConfig, SubflowConfig } from "./code-flow-fields";
@@ -53,7 +53,7 @@ export function Inspector() {
     <aside
       aria-label="配置"
       data-workflow-inspector={node?.id ?? ""}
-      className={cn("relative flex w-80 shrink-0 flex-col overflow-y-auto border-l border-line-chrome bg-canvas max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-10 max-lg:shadow-pop", !count && "max-lg:hidden")}
+      className={cn("oa-wf-side relative flex w-80 shrink-0 flex-col overflow-y-auto border-l border-line-chrome max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-10 max-lg:shadow-pop", !count && "max-lg:hidden")}
     >
       {/* fieldset 一次性禁用全部控件：只读时能看不能改 */}
       <fieldset disabled={!canEdit} className="min-w-0">
@@ -137,8 +137,8 @@ function NodeInspector({ node }: { node: WorkflowNode }) {
   const kind = nodeKindOf(node);
   return (
     <FieldNode.Provider value={node.id}>
-      <header className="flex items-start gap-2.5 border-b border-line px-4 py-3">
-        <NodeIcon kind={kind} className="mt-1 size-4 shrink-0 text-ink-2" />
+      <header className="flex items-start gap-2.5 border-b border-line px-4 py-3" data-module={kind.module}>
+        <NodeTile kind={kind} className="mt-1" />
         <div className="min-w-0 flex-1">
           <h2 className="text-[15px] font-semibold text-ink">{kind.label}</h2>
           <p className="break-all font-mono text-[12px] text-ink-3">{node.id}</p>

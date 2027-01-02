@@ -7,8 +7,9 @@ import { Dot, StatusBadge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import type { WorkflowDefinition } from "@/lib/workflow/core/types";
 import { RUN_PAUSED, WORKFLOW_NODE_STATUS, WORKFLOW_RUN_STATUS, type RunDetail, type RunNodeDetail, type RunNodeItem } from "@/lib/workflow/definitions-shared";
-import { nodeTitle } from "@/lib/workflow/editor/node-catalog";
+import { nodeKindOf, nodeTitle } from "@/lib/workflow/editor/node-catalog";
 import { RUN_ERROR_LABELS } from "@/lib/workflow/run-errors";
+import { NodeIcon } from "./node-icon";
 
 export const formatDuration = (ms: number) => (ms < 1000 ? `${ms} ms` : ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`);
 
@@ -35,6 +36,7 @@ export function RunNodeList({ content, selected, onSelect, renderSelected }: { c
       {content.nodes.map((n) => {
         const status = WORKFLOW_NODE_STATUS[n.status] ?? { label: n.status, color: "gray" };
         const active = selected === n.id;
+        const node = content.definition?.nodes.find((x) => x.id === n.nodeId);
         return (
           <li key={n.id}>
             <button
@@ -47,8 +49,9 @@ export function RunNodeList({ content, selected, onSelect, renderSelected }: { c
               className={cn("oa-row-hover flex w-full items-center gap-2 rounded-[7px] py-1.5 pr-2.5 text-left text-[13px] focus-visible:outline-2 focus-visible:outline-ink/35 max-md:min-h-11", active && "bg-active")}
             >
               <Dot color={status.color} />
+              {node && <NodeIcon kind={nodeKindOf(node)} className="size-3.5 shrink-0 text-ink-3" />}
               <span className="min-w-0 flex-1 truncate text-ink">
-                {titleOf(content.definition, n.nodeId)}
+                {node ? nodeTitle(node) : n.nodeId}
                 {n.iterationKey && (
                   <span className="ml-1.5 text-[12px] text-ink-3">
                     第 <span className="font-mono">{roundOf(n.iterationKey)}</span> 轮

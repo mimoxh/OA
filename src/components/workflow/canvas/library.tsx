@@ -17,7 +17,7 @@ export function NodeLibrary() {
   const [query, setQuery] = useState("");
   const groups = searchLibrary(query);
   return (
-    <aside className="oa-context flex w-58 shrink-0 flex-col border-r border-line-chrome" aria-label="节点库">
+    <aside className="oa-wf-side flex w-58 shrink-0 flex-col border-r border-line-chrome" aria-label="节点库">
       <div className="shrink-0 px-2 pb-2 pt-3">
         <SearchBox value={query} onChange={setQuery} placeholder="搜索节点或动作" className="h-8" />
       </div>

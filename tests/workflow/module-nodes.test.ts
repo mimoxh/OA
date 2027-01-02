@@ -1,14 +1,21 @@
 // #238：OA 业务节点在节点库、画布、属性面板与列表里的样子，以及旧版「OA 动作」节点的兼容
 import "./setup-db";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { ReactFlowProvider } from "@xyflow/react";
 import { EditorContext, type EditorContextValue } from "@/components/workflow/canvas/context";
 import { ActionList } from "@/components/workflow/canvas/action-picker";
 import { Inspector } from "@/components/workflow/canvas/inspector";
 import { NodeLibrary } from "@/components/workflow/canvas/library";
+import { nodeTypes } from "@/components/workflow/canvas/nodes";
+import { PatchPreview } from "@/components/workflow/canvas/patch-preview";
+import { NodeList } from "@/components/workflow/node-list";
+import { RunNodeList } from "@/components/workflow/run-detail";
 import { ACTION_MODULES, ACTION_MODULE_META, type ActionModule } from "@/lib/workflow/core/action-modules";
+import { diffDefinitions } from "@/lib/workflow/core/patch";
 import type { WorkflowDefinition, WorkflowNode } from "@/lib/workflow/core/types";
 import { validateDefinition } from "@/lib/workflow/core/validate";
 import { checkDraft } from "@/lib/workflow/editor/checks";
@@ -128,7 +135,7 @@ describe("属性面板", () => {
     return renderToStaticMarkup(createElement(EditorContext.Provider, { value }, createElement(Inspector)));
   }
   const listed = (module?: ActionModule) => {
-    const html = renderToStaticMarkup(createElement(ActionList, { actions, module, value: "", onPick: () => {} }));
+    const html = renderToStaticMarkup(createElement(ActionList, { listId: "list", actions, module, value: "", onPick: () => {} }));
     return {
       html,
       keys: [...html.matchAll(/data-action="([^"]+)"/g)].map((m) => m[1]),
@@ -215,5 +222,65 @@ describe("旧节点升级", () => {
     const read = updateNode(d, { ...node, config: { ...node.config, actionKey: "crm_get_customer_360" } });
     assert.ok(!("module" in actionOf(read, "a").config));
     assert.deepEqual(read.edges.filter((e) => e.source === "a").map((e) => e.target), ["ok"]);
+  });
+});
+
+describe("画布与列表的外观", () => {
+  const css = readFileSync("src/components/workflow/canvas/canvas.css", "utf8");
+  const globals = readFileSync("src/app/globals.css", "utf8");
+  const plain = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  const crm = { ...moduleNode("a", "crm", "crm_record_payment"), name: "收款" } as unknown as WorkflowNode;
+  const old = { ...action("b", "crm_record_payment"), name: "旧的" } as unknown as WorkflowNode;
+  function draw(node: WorkflowNode, errors = 0) {
+    const Node = nodeTypes[node.type === "loop" ? "loop" : "step"];
+    const props = { id: node.id, data: { node, summary: "摘要", errors, status: null, canEdit: false } } as unknown as Parameters<typeof Node>[0];
+    return renderToStaticMarkup(createElement(ReactFlowProvider, null, createElement(Node, props)));
+  }
+
+  it("模块节点带 data-module 与模块名标牌；旧节点不上色，标牌写「OA 动作（旧版）」；其他节点没有标牌", () => {
+    assert.match(draw(crm), /class="oa-wf-node"[^>]*data-module="crm"/);
+    assert.match(plain(draw(crm)), /^CRM 客户商机 收款 摘要/);
+    assert.ok(!draw(old).includes("data-module"));
+    assert.match(plain(draw(old)), /^OA 动作（旧版） 旧的 摘要/);
+    for (const n of [set("t"), raw("l", "loop", { mode: "forEach", items: "", result: "" })]) assert.ok(!/data-module|oa-wf-plate/.test(draw(n as unknown as WorkflowNode)), n.type);
+  });
+
+  it("每个模块都在 canvas.css 里指定了颜色，且是 globals.css 里有的 token，互不重复", () => {
+    const tokens = ACTION_MODULES.map((m) => {
+      const token = css.match(new RegExp(`\\[data-module="${m}"\\][^{]*\\{\\s*--wf-module:\\s*var\\((--[a-z0-9-]+)\\)`))?.[1];
+      assert.ok(token && globals.includes(`${token}:`), m);
+      return token;
+    });
+    assert.equal(new Set(tokens).size, ACTION_MODULES.length);
+  });
+
+  it("模块边框写在悬停、选中、出错之前且优先级更低，出错的红边总能盖过它", () => {
+    const at = (selector: string) => {
+      const i = css.indexOf(selector);
+      assert.ok(i >= 0, selector);
+      return i;
+    };
+    const tint = at(".oa-wf-node:where([data-module])");
+    for (const later of [".react-flow__node:hover > .oa-wf-node {", ".react-flow__node.selected > .oa-wf-node {", ".oa-wf-node[data-invalid]"]) assert.ok(at(later) > tint, later);
+    assert.ok(!/\.oa-wf-node\[data-module/.test(css), "不能用优先级更高的写法");
+    assert.match(draw(crm, 2), /data-module="crm"[^>]*data-invalid/);
+  });
+
+  it("节点列表、运行轨迹与修改预览都用模块名和图标", () => {
+    const d = wf([crm as never, old as never]);
+    const list = renderToStaticMarkup(createElement(NodeList, { definition: d }));
+    assert.match(plain(list), /收款 CRM 客户商机 a .*旧的 OA 动作 b/);
+    assert.ok(list.includes("lucide-handshake") && list.includes("lucide-clipboard-list"));
+
+    const nodes = ["a", "b", "gone"].map((nodeId) => ({ id: nodeId, nodeId, iterationKey: "", status: "SUCCEEDED", durationMs: 1, attempt: 1, carried: false, error: null, startedAt: null }));
+    const trace = renderToStaticMarkup(createElement(RunNodeList, { content: { definition: d, nodes } as never, selected: null, onSelect: () => {} }));
+    const rows = trace.split("<li").slice(1);
+    assert.match(rows[0], /rounded-full[\s\S]*lucide-handshake[\s\S]*收款/, "状态点在前，图标紧挨节点名");
+    assert.ok(rows[1].includes("lucide-clipboard-list"));
+    assert.ok(!rows[2].includes("lucide") && rows[2].includes("gone"), "流程里已经没有的节点只写编号");
+
+    const after = upgradeActionNode(d, "b");
+    const preview = renderToStaticMarkup(createElement(PatchPreview, { before: d, after, diff: diffDefinitions(d, after), labels: (_, key) => key }));
+    assert.match(plain(preview), /旧的 CRM 客户商机 b config\.module 原来 （空） 改为 crm/);
   });
 });
