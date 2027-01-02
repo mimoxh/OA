@@ -24,12 +24,12 @@ import { NODE_ADAPTERS } from "@/lib/workflow/server/nodes";
 import { previewWorkflowPublish, submitWorkflowVersion } from "@/lib/workflow/server/publish";
 import { definitionHash } from "@/lib/workflow/server/publish-approval";
 import { runWorkflowTick } from "@/lib/workflow/server/runner";
-import { getWorkflowRunNode } from "@/lib/workflow/server/runs";
+import { getWorkflowRunNode, startTrialRun } from "@/lib/workflow/server/runs";
+import { patchWorkflowDraft } from "@/lib/workflow/server/tools";
 import { ai, def, end, raw, start } from "./core/helpers";
 
 const NOW = new Date("2027-01-04T02:00:00Z");
 const WF = "wf";
-/** 没有 ai:use */
 const PERMS = ["workflow:view", "workflow:edit", "workflow:run", "workflow:publish"];
 const AGENT_SYSTEM = "助手自己的系统提示词";
 const KEY = "sk-very-secret-key-123456";
@@ -56,7 +56,8 @@ before(async () => {
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   await db.department.create({ data: { id: "dept", name: "研发" } });
-  for (const [id, perms] of [["owner", PERMS], ["other", PERMS], ["aiuser", [...PERMS, "ai:use"]], ["boss", ["oa:view"]]] as const) {
+  // other 没有 ai:use；aiadmin 只有系统级服务的管理权限
+  for (const [id, perms] of [["owner", [...PERMS, "ai:use"]], ["other", PERMS], ["aiadmin", [...PERMS, "settings:ai"]], ["root", ["admin"]], ["aiuser", [...PERMS, "ai:use"]], ["boss", ["oa:view"]]] as const) {
     await db.role.create({ data: { id: `role-${id}`, key: `k-${id}`, name: id, permissions: JSON.stringify(perms), permVersion: 2 } });
     await db.user.create({ data: { id, email: `${id}@x.test`, name: id, passwordHash: "h", roleId: `role-${id}`, departmentId: "dept" } });
   }
@@ -78,7 +79,7 @@ beforeEach(async () => {
   reply = "好的";
   await db.workflow.deleteMany();
   await db.approvalInstance.deleteMany();
-  await db.workflow.create({ data: { id: WF, name: "周报", ownerId: "owner", enabled: true, draftJson: JSON.stringify(def([start([]), end()], ["start>end"])), draftRevision: 1, members: { create: [{ userId: "other", role: "EDITOR" }, { userId: "aiuser", role: "EDITOR" }] } } });
+  await db.workflow.create({ data: { id: WF, name: "周报", ownerId: "owner", enabled: true, draftJson: JSON.stringify(def([start([]), end()], ["start>end"])), draftRevision: 1, members: { create: [{ userId: "other", role: "EDITOR" }, { userId: "aiuser", role: "EDITOR" }, { userId: "aiadmin", role: "EDITOR" }, { userId: "root", role: "EDITOR" }] } } });
 });
 
 const DIRECT = { mode: "direct", providerId: "sys", prompt: "写一段话", output: { mode: "text" } };
@@ -122,7 +123,7 @@ const issue = (e: unknown) => {
 const caught = (p: Promise<unknown>) => p.then(() => assert.fail("应当拒绝"), (e: unknown) => e);
 
 describe("直选模型服务", () => {
-  it("没有 ai:use、没有任何助手也能执行，请求体里只有节点自己的内容", async () => {
+  it("没有任何助手也能执行，请求体里只有节点自己的内容", async () => {
     assert.equal(await db.aiAgent.count(), 0);
     await execute(direct({ system: "你是编辑", modelId: "m2", temperature: 0.5, maxTokens: 1000 }));
     assert.deepEqual(calls.map(({ model, messages, temperature, max_tokens }) => ({ model, messages, temperature, max_tokens })), [
@@ -176,7 +177,7 @@ describe("旧定义", () => {
     const r = await run({ ...OLD, temperature: undefined }, "aiuser");
     assert.deepEqual([r.status, r.detail.ai], ["SUCCEEDED", { agent: "小助手", model: "m2", calls: 1, usage: { inputTokens: 3, outputTokens: 2 } }]);
     assert.deepEqual([calls[0].messages![0], calls[0].temperature], [{ role: "system", content: `${AGENT_SYSTEM}\n\n你是编辑` }, 0.2]);
-    assert.equal((await run(OLD, "owner")).error?.code, "permission_denied");
+    assert.equal((await run(OLD, "other")).error?.code, "permission_denied");
     assert.equal((await run({ ...OLD, mode: "agent" }, "aiuser")).status, "SUCCEEDED");
   });
 
@@ -212,7 +213,7 @@ describe("不能用的服务", () => {
     assert.deepEqual(providers, [{ id: "mine", name: "服务mine", model: "m1", models: [...models, "embed"] }, { id: "sys", name: "服务sys", model: "m1", models }]);
     const json = JSON.stringify(await loadEditorOptions(db, "owner"));
     for (const secret of [baseUrl, "127.0.0.1", KEY, "baseUrl\":\"http", "apiKey"]) assert.ok(!json.includes(secret), secret);
-    assert.deepEqual((await loadEditorOptions(db, "other")).providers.map((p) => p.id), ["theirs", "sys"].sort((a, b) => (a === "theirs" ? -1 : b === "theirs" ? 1 : 0)));
+    assert.deepEqual((await loadEditorOptions(db, "other")).providers.map((p) => p.id), ["theirs"], "没有 ai:use 只列本人的");
   });
 
   for (const [id, why] of [["theirs", /不存在，或你无权使用|不存在或无权使用/], ["gone", /不存在，或你无权使用|不存在或无权使用/], ["off", /已停用/], ["hermes", /Hermes/]] as const) {
@@ -245,6 +246,60 @@ describe("不能用的服务", () => {
     await caught(previewWorkflowPublish(db, "other", WF, { baseRevision: await revision() }));
     await save({ ...DIRECT, mode: undefined, providerId: "theirs" });
     assert.match(String(await caught(save(direct({ providerId: "theirs" })))), /无权使用/, "从助手模式切过来算新选的");
+  });
+});
+
+describe("系统级服务的权限", () => {
+  const listed = async (userId: string) => (await loadEditorOptions(db, userId)).providers.map((p) => p.id);
+  const patch = async (userId: string) => patchWorkflowDraft(db, userId, WF, { baseRevision: await revision(), ops: [{ op: "add_node", node: { id: "ai", type: "ai", name: "", config: direct() } }] });
+
+  for (const [userId, who] of [["aiuser", "有 ai:use"], ["aiadmin", "能管理系统级服务"], ["root", "超级管理员"]] as const) {
+    it(`${who}：能选、能保存与打补丁、能送审、能运行`, async () => {
+      assert.ok((await listed(userId)).includes("sys"));
+      await patch(userId);
+      await save(direct(), userId);
+      await db.workflow.update({ where: { id: WF }, data: { ownerId: userId } });
+      await previewWorkflowPublish(db, userId, WF, { baseRevision: await revision() });
+      assert.equal((await run(direct(), userId)).status, "SUCCEEDED");
+    });
+  }
+
+  it("都没有：列表里没有，保存、打补丁、送审、试运行与运行都拒绝，不调用也不透露服务", async () => {
+    assert.deepEqual(await listed("other"), ["theirs"]);
+    const errors = [await caught(save(direct(), "other")), await caught(patch("other"))];
+    assert.equal(await revision(), 1);
+    await putDraft(direct());
+    await db.workflow.update({ where: { id: WF }, data: { ownerId: "other" } });
+    for (const attempt of [previewWorkflowPublish, submitWorkflowVersion]) errors.push(await caught(attempt(db, "other", WF, { baseRevision: 1 })));
+    for (const e of errors) {
+      assert.deepEqual(issue(e), [["ai", "config.providerId"]]);
+      assert.match(String(e), /不存在，或你无权使用|不存在或无权使用/);
+    }
+    assert.equal(await db.workflowVersion.count(), 0);
+
+    const trial = await startTrialRun(db, "other", WF, { input: {}, baseRevision: 1, step: false });
+    await runWorkflowTick(db, NOW);
+    const node = await db.workflowNodeRun.findFirstOrThrow({ where: { runId: trial.id, nodeId: "ai" } });
+    const failed = [parseNodeError(node.error), (await run(direct(), "other")).error];
+    for (const e of failed) assert.equal(e?.code, "permission_denied");
+    assert.equal(calls.length, 0);
+    const text = errors.map(String).join() + JSON.stringify([failed, errors]);
+    for (const secret of ["服务sys", baseUrl, "127.0.0.1", KEY]) assert.ok(!text.includes(secret), secret);
+  });
+
+  it("本人的个人服务不要求 ai:use", async () => {
+    await save(direct({ providerId: "theirs" }), "other");
+    assert.equal((await run(direct({ providerId: "theirs" }), "other")).status, "SUCCEEDED");
+  });
+
+  it("送审后被收回 ai:use：运行时按此刻的权限拒绝", async () => {
+    const role = { where: { id: "role-aiuser" } };
+    await db.role.update({ ...role, data: { permissions: JSON.stringify(PERMS) } });
+    try {
+      assert.equal((await run(direct(), "aiuser")).error?.code, "permission_denied");
+    } finally {
+      await db.role.update({ ...role, data: { permissions: JSON.stringify([...PERMS, "ai:use"]) } });
+    }
   });
 });
 
