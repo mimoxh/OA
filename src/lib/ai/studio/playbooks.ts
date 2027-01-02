@@ -1,6 +1,6 @@
 /**
  * 高频协作场景模板（Scenario Playbooks，客户端 / 服务端共用，不依赖数据库与 next/*）：
- * 在「AI 协作中心」首页与 AI Studio 侧栏空状态 / 模板面板中按当前用户实际拥有的模块权限展示，点击后把结构化引导提示词交给 AI Studio，
+ * 在 AI Studio 侧栏空状态 / 模板面板中按当前用户实际拥有的模块权限展示，点击后把结构化引导提示词交给 AI Studio，
  * 由助手按提示读取数据并以 propose_action_plan 一次提交多步复合计划（写操作仍按 L1 / L2 / L3 治理，由本人批准后执行）。
  */
 import { hasPermission, type ModuleKey, type Permission } from "@/lib/permissions";

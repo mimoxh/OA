@@ -23,8 +23,7 @@ const SPECIAL: [pattern: RegExp, parents: string[]][] = [
   [/^\/settings$/, ["/me"]],
   [/^\/settings\/[^/]+$/, ["/settings", "/me"]],
   [/^\/inbox$/, ["/work"]],
-  // 工作台与协作中心都有入口
-  [/^\/workflows$/, ["/work", "/studio"]],
+  [/^\/workflows$/, ["/work"]],
   [/^\/workflows\/[^/]+$/, [workflowHref()]],
   [/^\/pms\/projects$/, ["/pms"]],
   [/^\/pms\/projects\/[^/]+$/, ["/pms", "/work"]],

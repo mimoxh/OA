@@ -73,7 +73,7 @@ An all-in-one workplace that brings messaging, documents, projects, approvals, c
 
 ![The workflow canvas: seven OA modules on the left, the flow in the middle, the selected node's inspector on the right](docs/assets/screenshots/05-workflow-v2.webp)
 
-Workflows have their own home at `/workflows`. Build a flow on the canvas, try it out, then submit it for approval. Live runs use only approved versions.
+Workflows have their own home at `/workflows`. Build a flow on the canvas, try it out, then publish it. A flow that belongs only to you and touches no outside system goes live at once; anything else needs approval first. Live runs use only published versions.
 
 | Capability | Details |
 | --- | --- |

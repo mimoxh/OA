@@ -265,7 +265,6 @@ describe("QA 复验回归守卫（Dock 居中 / 虚拟行高 / 减动效 / 退�
 
     for (const rel of [
       "src/components/base/base-workspace.tsx",
-      "src/components/ai-studio/center/studio-tabs.tsx",
       "src/components/ui/tabs.tsx",
     ]) {
       const text = read(rel);
@@ -286,8 +285,8 @@ describe("QA 复验回归守卫（Dock 居中 / 虚拟行高 / 减动效 / 退�
   it("AI 卡片风险/状态圆点统一 7px 去框，待拍板列表无双层灰框叠套，且倒计时避免 SSR Date.now() 水合差异", () => {
     const actionCard = read("src/components/ai/action-card.tsx");
     const planCard = read("src/components/ai/plan-card.tsx");
-    const activityPanel = read("src/components/ai-studio/center/activity-panel.tsx");
-    const inboxPanel = read("src/components/ai-studio/center/inbox-panel.tsx");
+    const activityPanel = read("src/components/inbox/activity-panel.tsx");
+    const inboxPanel = read("src/components/inbox/pending-panel.tsx");
 
     assert.doesNotMatch(actionCard, /size-\[6px\]|size-\[5\.5px\]|size-\[5px\]/);
     assert.doesNotMatch(planCard, /size-\[6px\]|size-\[5\.5px\]|size-\[5px\]/);
@@ -295,9 +294,9 @@ describe("QA 复验回归守卫（Dock 居中 / 虚拟行高 / 减动效 / 退�
     assert.doesNotMatch(actionCard, /useState\(\(\)\s*=>\s*Date\.now\(\)\)/);
     assert.doesNotMatch(planCard, /useState\(\(\)\s*=>\s*Date\.now\(\)\)/);
 
-    const articleLine = inboxPanel.match(/<article[\s\S]*?data-inbox-item/);
-    assert.ok(articleLine, "inbox-panel.tsx 缺少 article[data-inbox-item]");
-    assert.doesNotMatch(articleLine[0], /border-line|bg-panel-soft/, "待拍板条目外层不得再套灰底细框容器");
+    const cardWrap = inboxPanel.match(/<div className="[^"]*" data-pending-card/);
+    assert.ok(cardWrap, "pending-panel.tsx 缺少 data-pending-card");
+    assert.doesNotMatch(cardWrap[0], /border-line|bg-panel-soft/, "待拍板条目外层不得再套灰底细框容器");
   });
 
   it("任务抽屉与交付物版本号显式启用 tabular-nums", () => {

@@ -1,4 +1,4 @@
-// PRJ001-31 B6：版本快照、每次发布与回滚都审批、自审控制、送审单逐项列明有副作用的操作
+// PRJ001-31 B6：版本快照、必审版本的送审与回滚、自审控制、送审单逐项列明有副作用的操作
 import "./setup-db";
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
@@ -77,7 +77,7 @@ async function act(approvalId: string, userId: string, action: "APPROVE" | "REJE
 async function publish(value?: string) {
   if (value) await save(value);
   const v = await submit();
-  await act(v.approvalId, "boss");
+  await act(v.approvalId!, "boss");
   return v;
 }
 async function code(fn: () => Promise<unknown>): Promise<string | null> {
@@ -98,12 +98,12 @@ describe("送审与审批结果", () => {
     assert.deepEqual(JSON.parse(row.definitionJson), draftOf("1"));
     assert.match(row.contentHash, /^[0-9a-f]{64}$/);
     assert.deepEqual(JSON.parse(row.dependenciesJson), []);
-    const inst = await instance(v.approvalId);
+    const inst = await instance(v.approvalId!);
     assert.deepEqual([inst.bizType, inst.bizId, inst.applicantId, inst.flow.key, inst.flow.system, inst.status], ["workflow_version", v.id, "editor", FLOW, true, "PENDING"]);
     assert.deepEqual(inst.tasks.map((t) => t.approverId), ["boss"]);
     assert.equal((await workflow()).publishedVersionId, null);
 
-    await act(v.approvalId, "boss");
+    await act(v.approvalId!, "boss");
     assert.equal((await workflow()).publishedVersionId, v.id);
     assert.equal((await version(v.id)).status, "APPROVED");
     assert.deepEqual(await actions(), ["workflow_version_submitted:editor", "workflow_version_published:boss"]);
@@ -113,10 +113,10 @@ describe("送审与审批结果", () => {
     const first = await publish();
     await save("2");
     const second = await submit();
-    await act(second.approvalId, "boss", "REJECT");
+    await act(second.approvalId!, "boss", "REJECT");
     assert.equal((await version(second.id)).status, "REJECTED");
     const third = await submit();
-    await db.$transaction((tx) => withdrawApproval(tx, { instanceId: third.approvalId, userId: "editor" }));
+    await db.$transaction((tx) => withdrawApproval(tx, { instanceId: third.approvalId!, userId: "editor" }));
     assert.equal((await version(third.id)).status, "WITHDRAWN");
     const w = await workflow();
     assert.equal(w.publishedVersionId, first.id);
@@ -134,7 +134,7 @@ describe("送审与审批结果", () => {
   it("审批中改草稿不影响送审快照", async () => {
     const v = await submit();
     await save("2");
-    await act(v.approvalId, "boss");
+    await act(v.approvalId!, "boss");
     assert.deepEqual(JSON.parse((await version(v.id)).definitionJson), draftOf("1"));
     assert.equal((await workflow()).publishedVersionId, v.id);
   });
@@ -142,8 +142,8 @@ describe("送审与审批结果", () => {
   it("快照内容在审批期间被改动时，通过会失败并回滚", async () => {
     const v = await submit();
     await db.workflowVersion.update({ where: { id: v.id }, data: { definitionJson: JSON.stringify(draftOf("666")) } });
-    await assert.rejects(() => act(v.approvalId, "boss"), /内容/);
-    assert.equal((await instance(v.approvalId)).status, "PENDING");
+    await assert.rejects(() => act(v.approvalId!, "boss"), /内容/);
+    assert.equal((await instance(v.approvalId!)).status, "PENDING");
     assert.equal((await workflow()).publishedVersionId, null);
   });
 
@@ -159,7 +159,7 @@ describe("送审与审批结果", () => {
   });
 });
 
-describe("零免审", () => {
+describe("必审的流程不能绕过审批", () => {
   it("流程步骤被清空或停用：拒绝送审，什么也不留下", async () => {
     await setSteps([]);
     assert.equal(await code(() => submit()), "approval_unavailable");
@@ -184,8 +184,8 @@ describe("零免审", () => {
   it("普通申请人自审：抛错，版本、审批单、审批任务都不变", async () => {
     await setSteps([approver("editor")]);
     const v = await submit();
-    await assert.rejects(() => act(v.approvalId, "editor"), /不能审批自己/);
-    const inst = await instance(v.approvalId);
+    await assert.rejects(() => act(v.approvalId!, "editor"), /不能审批自己/);
+    const inst = await instance(v.approvalId!);
     assert.deepEqual([inst.status, inst.tasks.map((t) => t.status)], ["PENDING", ["PENDING"]]);
     assert.equal((await version(v.id)).status, "PENDING");
     assert.equal((await workflow()).publishedVersionId, null);
@@ -196,15 +196,15 @@ describe("零免审", () => {
   it("多步审批里任何一步是自审都不放行", async () => {
     await setSteps([approver("editor", "一"), approver("boss", "二")]);
     const v = await submit();
-    await act(v.approvalId, "editor");
-    await assert.rejects(() => act(v.approvalId, "boss"), /不能审批自己/);
+    await act(v.approvalId!, "editor");
+    await assert.rejects(() => act(v.approvalId!, "boss"), /不能审批自己/);
     assert.equal((await workflow()).publishedVersionId, null);
   });
 
   it("超级管理员自审：放行并写 self_approved 审计", async () => {
     // 没有主管时引擎交给超级管理员，正好是本人
     const v = await submit("root");
-    await act(v.approvalId, "root");
+    await act(v.approvalId!, "root");
     assert.equal((await workflow()).publishedVersionId, v.id);
     assert.deepEqual(await actions(), ["workflow_version_submitted:root", "self_approved:root", "workflow_version_published:root"]);
   });
@@ -219,10 +219,10 @@ describe("回滚", () => {
     assert.equal((await workflow()).publishedVersionId, second.id);
     const [a, b] = [await version(first.id), await version(back.id)];
     assert.deepEqual([b.definitionJson, b.contentHash, b.status, b.runAsUserId], [a.definitionJson, a.contentHash, "PENDING", "owner"]);
-    assert.match((await instance(back.approvalId)).title, /回滚到 v1/);
+    assert.match((await instance(back.approvalId!)).title, /回滚到 v1/);
     assert.equal(await code(() => submit()), "version_pending");
 
-    await act(back.approvalId, "boss");
+    await act(back.approvalId!, "boss");
     const w = await workflow();
     assert.equal(w.publishedVersionId, back.id);
     assert.deepEqual(JSON.parse(w.draftJson), draftOf("2"));
@@ -232,7 +232,7 @@ describe("回滚", () => {
     const first = await publish();
     await save("2");
     const second = await submit();
-    await act(second.approvalId, "boss", "REJECT");
+    await act(second.approvalId!, "boss", "REJECT");
     await db.workflowVersion.create({ data: { id: "other", workflow: { create: { name: "别的", ownerId: "outsider" } }, version: 1, definitionJson: "{}", contentHash: "h", runAsUserId: "outsider", submittedById: "outsider", status: "APPROVED" } });
     for (const versionId of [first.id, second.id, "other", "nope"]) assert.equal(await code(() => rollbackWorkflowVersion(db, "owner", WF, { versionId })), "invalid_input", versionId);
     assert.equal(await db.approvalInstance.count(), 2);
@@ -451,7 +451,7 @@ describe("有副作用的操作逐项列明", () => {
     const p = await preview();
     assert.deepEqual(p.dependencies, [{ kind: "http", id: "c1", name: "订单系统", baseUrl: "https://api.test/v1" }]);
     const v = await submitWorkflowVersion(db, "editor", WF, { baseRevision: 1, note: "接入订单" }, { stage: "B" });
-    const inst = await instance(v.approvalId);
+    const inst = await instance(v.approvalId!);
     const form = JSON.parse(inst.formData) as Record<string, unknown>;
     assert.deepEqual(form.sideEffectItems, p.sideEffects);
     assert.equal(p.sideEffects.length, 2);

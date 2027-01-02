@@ -1,7 +1,8 @@
 /**
  * 版本：送审、回滚、历史（不依赖 next/*）。
  *
- * - 每个版本都新建一张审批单，回滚也一样，没有免审路径；通过后才切换 Workflow.publishedVersionId（publish-approval.ts）。
+ * - 提交时按 publish-tier.ts 判级。必审：新建一张审批单，通过后才切换 Workflow.publishedVersionId（publish-approval.ts）。
+ *   免审与回滚例外：同一事务里直接切换，没有审批单，依据、修改说明与回滚来源写进审计，在版本历史里可见。
  * - 版本内容取自服务端草稿或历史版本，运行身份固定为提交发布的人；两者都不接受客户端传值。
  * - 一个流程同时只有一个审批中的版本，否则后通过的旧内容会盖掉新内容。
  * - 自动执行的熔断按版本 id 记录（ai/actions/unattended.ts）。发布和回滚都生成新的版本 id，审批通过后即按新版本重新计数，
@@ -10,9 +11,11 @@
 import "server-only";
 import { aiActionMeta, isAiActionName } from "@/lib/ai/actions/catalog";
 import { loadToolContext } from "@/lib/ai/tools/context";
+import type { WorkflowVersion } from "@/generated/prisma/client";
 import type { DbClient, Tx } from "@/lib/db";
 import { parseFormData } from "@/lib/oa/form";
 import { hasPermission } from "@/lib/permissions";
+import { audit } from "@/lib/services/notify";
 import { parseSteps, startApproval, type ApprovalStep, type FormField } from "@/lib/services/approval";
 import { APPROVAL_FLOW_TEMPLATES, approvalFlowTemplateData } from "@/lib/setup/defaults";
 import { DATABASE_ACCESS_LABELS, DATABASE_KINDS } from "../connect/databases-shared";
@@ -30,6 +33,7 @@ import { pinnedRevision } from "../editor/skill-pin";
 import { SqlStatementError, statementEffect, validateExternalStatement } from "../sql/statement";
 import {
   PUBLISH_NOTE_MAX,
+  REASONS_FIELD,
   REVIEW_FIELD,
   REVIEW_ITEMS_KEY,
   SIDE_EFFECT_ITEMS_KEY,
@@ -45,6 +49,7 @@ import {
   type WorkflowDependency,
   type WorkflowVersionItem,
 } from "../publish-shared";
+import { TIER_BASIS, publishTier, tierReasonLine, type FlowFacts, type PublishMode, type PublishTier, type RollbackFacts } from "../publish-tier";
 import { assertSqlAllowed, assertWorkflowAccess, canOnWorkflow, type WorkflowActor } from "./access";
 import { WorkflowDefinitionError, openForChange } from "./definitions";
 import { unreachableParamIssues } from "./editor-options";
@@ -55,10 +60,13 @@ import { findApprovalFlow } from "./nodes/approval";
 import { unavailableReason } from "./nodes/oa-read";
 import { sqlNode } from "./nodes/sql-node";
 import { lockSubflowVersion } from "./nodes/subflow";
-import { auditVersion, definitionHash } from "./publish-approval";
+import { activateVersion, auditVersion, definitionHash, humanApprovals } from "./publish-approval";
+import { MAX_SUBFLOW_DEPTH } from "./subflow-guard";
 
 export const PUBLISH_FLOW_KEY = "workflow_publish";
 export const VERSION_BIZ_TYPE = "workflow_version";
+/** 免审与回滚例外的审计：entityId 是版本 id，detail 是整句依据，版本历史原样显示 */
+const EXEMPT_ACTION = "workflow_version_exempt";
 
 const PERSON = { id: true, name: true, avatarColor: true } as const;
 const HISTORY = 50;
@@ -68,7 +76,10 @@ export type PublishOptions = { stage?: WorkflowStage };
 /** 送审当前草稿（baseRevision 对不上说明草稿已被别人改过），或回滚到某个通过过审批的版本 */
 export type PublishTarget = { baseRevision: number } | { versionId: string };
 
-export type SubmittedVersion = { id: string; version: number; approvalId: string };
+/** approvalId 为空：免审或回滚例外，已经生效 */
+export type SubmittedVersion = { id: string; version: number; mode: PublishMode; approvalId: string | null };
+/** expectedMode 是提交人在预览里看到的判级，和提交时不一致就拒绝 */
+type SubmitInput = { note?: string; expectedMode?: PublishMode };
 
 // ───────────── 有副作用的操作 ─────────────
 
@@ -358,11 +369,53 @@ async function loadSource(client: DbClient, workflowId: string, publishedVersion
   if ("versionId" in target) {
     const v = await client.workflowVersion.findFirst({ where: { id: target.versionId, workflowId, status: "APPROVED" } });
     if (!v || v.id === publishedVersionId) throw versionMissing();
-    return { json: v.definitionJson, pinned: JSON.parse(v.dependenciesJson) as WorkflowDependency[], rollbackFrom: v.version };
+    return { json: v.definitionJson, pinned: JSON.parse(v.dependenciesJson) as WorkflowDependency[], rollbackFrom: v };
   }
   const { draftJson, draftRevision } = await client.workflow.findUniqueOrThrow({ where: { id: workflowId }, select: { draftJson: true, draftRevision: true } });
   if (draftRevision !== target.baseRevision) throw new WorkflowDefinitionError("draft_conflict", "草稿已被其他人更新，请刷新后再提交发布");
   return { json: draftJson, pinned: [], rollbackFrom: null };
+}
+
+// ───────────── 判级 ─────────────
+
+const ACL = { ownerId: true, members: { select: { userId: true, user: { select: { name: true } } }, orderBy: { userId: "asc" } } } as const;
+type AclRow = { ownerId: string; members: { userId: string; user: { name: string } }[] };
+
+/**
+ * 判级要看的事实。子流程看本次锁定的版本的完整定义，逐层往下；dependency.effects 不含 HTTP GET 与只读的 MCP、SQL，不能用来判级。
+ * path 是从最外层到这里的流程，用来认出互相引用。
+ */
+async function flowFacts(client: DbClient, { ownerId, members }: AclRow, definition: WorkflowDefinition, dependencies: readonly WorkflowDependency[], path: readonly string[]): Promise<FlowFacts> {
+  const subflows = new Map<string, FlowFacts | null>();
+  for (const node of definition.nodes) {
+    const id = node.type === "subflow" ? node.config.workflowId : undefined;
+    if (id && !subflows.has(id)) subflows.set(id, await subflowFacts(client, id, subflowOf(id, dependencies)?.versionId, path));
+  }
+  return { ownerId, memberNames: members.filter((m) => m.userId !== ownerId).map((m) => m.user.name), definition, subflows };
+}
+
+async function subflowFacts(client: DbClient, id: string, versionId: string | undefined, path: readonly string[]): Promise<FlowFacts | null> {
+  if (!versionId || path.includes(id) || path.length > MAX_SUBFLOW_DEPTH) return null;
+  const version = await client.workflowVersion.findFirst({ where: { id: versionId, workflowId: id }, select: { definitionJson: true, dependenciesJson: true, workflow: { select: ACL } } });
+  if (!version) return null;
+  const parsed = parseDefinitionJson(version.definitionJson);
+  return parsed.ok ? flowFacts(client, version.workflow, parsed.definition, JSON.parse(version.dependenciesJson) as WorkflowDependency[], [...path, id]) : null;
+}
+
+/** 免审版本也是 APPROVED，所以要查到真人点过同意的任务；来源自己没有审批单时，同流程里内容、能力、运行身份都相同的版本也算 */
+async function rollbackFacts(client: DbClient, source: WorkflowVersion, definition: WorkflowDefinition, dependencies: readonly WorkflowDependency[]): Promise<RollbackFacts> {
+  const capabilities = definitionHash(JSON.parse(source.dependenciesJson));
+  const same = await client.workflowVersion.findMany({
+    where: { workflowId: source.workflowId, status: "APPROVED", contentHash: source.contentHash, runAsUserId: source.runAsUserId, approvalInstanceId: { not: null } },
+    select: { approvalInstanceId: true, dependenciesJson: true },
+  });
+  const approvals = same.filter((v) => definitionHash(JSON.parse(v.dependenciesJson)) === capabilities).map((v) => v.approvalInstanceId!);
+  return {
+    humanApproved: (await humanApprovals(client, approvals)).length > 0,
+    sameContent: definitionHash(definition) === source.contentHash,
+    sameCapabilities: definitionHash(dependencies) === capabilities,
+    runAsUserId: source.runAsUserId,
+  };
 }
 
 /** 预览与送审共用：权限、来源、校验与逐项清单 */
@@ -382,16 +435,19 @@ async function prepareVersion(client: DbClient, userId: string, workflowId: stri
   const { dependencies, issues } = await resolveDependencies(client, actor, workflowId, definition, source.pinned);
   if (issues.length) throw invalid(issues);
 
-  const [last, current, runAs] = await Promise.all([
+  const [last, current, runAs, acl] = await Promise.all([
     client.workflowVersion.findFirst({ where: { workflowId }, orderBy: { version: "desc" }, select: { version: true } }),
     workflow.publishedVersionId ? client.workflowVersion.findUnique({ where: { id: workflow.publishedVersionId }, select: { version: true } }) : null,
     client.user.findUniqueOrThrow({ where: { id: actor.id }, select: PERSON }),
+    client.workflow.findUniqueOrThrow({ where: { id: workflowId }, select: ACL }),
   ]);
+  const facts = await flowFacts(client, acl, definition, dependencies, [workflowId]);
   const preview: PublishPreview = {
     workflowName: workflow.name,
     currentVersion: current?.version ?? null,
     nextVersion: (last?.version ?? 0) + 1,
-    rollbackFrom: source.rollbackFrom,
+    rollbackFrom: source.rollbackFrom?.version ?? null,
+    tier: publishTier(facts, actor.id, source.rollbackFrom ? await rollbackFacts(client, source.rollbackFrom, definition, dependencies) : undefined),
     runAs,
     sideEffects: summarizeVersionSideEffects(definition, dependencies),
     contents: reviewItems(definition, dependencies),
@@ -404,8 +460,10 @@ async function prepareVersion(client: DbClient, userId: string, workflowId: stri
 
 const FLOW_TEMPLATE = APPROVAL_FLOW_TEMPLATES.find((f) => f.key === PUBLISH_FLOW_KEY)!;
 
-function usableSteps(flow: { enabled: boolean; steps: string }): ApprovalStep[] {
+/** 停用「工作流发布」会停掉全部发布，免审的也一样；没有步骤只影响必审。免审时返回空 */
+function usableSteps(flow: { enabled: boolean; steps: string }, { mode }: PublishTier): ApprovalStep[] {
   if (!flow.enabled) throw new WorkflowDefinitionError("approval_unavailable", "「工作流发布」审批流程已停用，请联系管理员在「流程管理」中启用");
+  if (mode !== "review") return [];
   const steps = parseSteps(flow.steps);
   // 没有步骤时审批引擎会直接通过，等于免审
   if (!steps.length) throw new WorkflowDefinitionError("approval_unavailable", "「工作流发布」审批流程没有审批节点，请联系管理员在「流程管理」中设置");
@@ -425,6 +483,7 @@ function approvalForm(p: PublishPreview, note: string): Record<FormField["name"]
     runAs: `${p.runAs.name}（提交发布的人），定时与事件触发时使用其权限与数据范围`,
     sideEffects: p.sideEffects.length ? p.sideEffects.map((i, n) => `${n + 1}. ${sideEffectLine(i)}`).join("\n") : "没有：只读取数据，不写入也不调用外部写接口",
     unattended: UNATTENDED_RULES.join("\n"),
+    [REASONS_FIELD.name]: p.tier.reasons.map((r, n) => `${n + 1}. ${tierReasonLine(r)}`).join("\n"),
     ...(note ? { note } : {}),
     ...(p.dependencies.length ? { dependencies: p.dependencies.map((d) => Object.values(dependencyLabel(d)).filter(Boolean).join(" ")).join("\n") } : {}),
     [SIDE_EFFECT_ITEMS_KEY]: p.sideEffects,
@@ -433,7 +492,7 @@ function approvalForm(p: PublishPreview, note: string): Record<FormField["name"]
   };
 }
 
-async function submit(root: RootClient, userId: string, workflowId: string, target: PublishTarget, rawNote: string | undefined, options: PublishOptions): Promise<SubmittedVersion> {
+async function submit(root: RootClient, userId: string, workflowId: string, target: PublishTarget, { note: rawNote, expectedMode }: SubmitInput, options: PublishOptions): Promise<SubmittedVersion> {
   const note = rawNote?.trim() ?? "";
   if (note.length > PUBLISH_NOTE_MAX) throw new WorkflowDefinitionError("invalid_input", `修改说明不能超过 ${PUBLISH_NOTE_MAX} 个字`);
   // 先过权限再开写事务，外人不会占用写锁
@@ -442,8 +501,10 @@ async function submit(root: RootClient, userId: string, workflowId: string, targ
     // 第一条语句就写：先拿到 SQLite 写锁，后面对「审批中的版本」与版本号的读取才不会过期
     const flow = await ensurePublishFlow(tx);
     const { definition, preview } = await prepareVersion(tx, userId, workflowId, target, options);
-    usableSteps(flow);
-    const { nextVersion, rollbackFrom, sideEffects, workflowName } = preview;
+    const { nextVersion, rollbackFrom, sideEffects, workflowName, tier } = preview;
+    // 打开预览后流程可能刚加了成员，或引用的能力刚改过：不悄悄换一条路，让提交人重新看过再提交
+    if (expectedMode && expectedMode !== tier.mode) throw new WorkflowDefinitionError("publish_mode_changed", "这次发布是否需要审批刚刚有变化，请关闭后重新打开再提交");
+    usableSteps(flow, tier);
     const version = await tx.workflowVersion.create({
       data: {
         workflowId,
@@ -457,6 +518,12 @@ async function submit(root: RootClient, userId: string, workflowId: string, targ
       include: { workflow: { select: { name: true } } },
     });
     const what = rollbackFrom === null ? "" : `，回滚到 v${rollbackFrom}`;
+    if (tier.mode !== "review") {
+      await activateVersion(tx, version, preview.runAs.id);
+      const how = `${tier.mode === "exempt" ? "免审发布" : "免审回滚"}：${TIER_BASIS[tier.mode]}`;
+      await audit(tx, { entityType: VERSION_BIZ_TYPE, entityId: version.id, action: EXEMPT_ACTION, detail: `「${workflowName}」v${nextVersion}${what}，${how}${note && `。修改说明：${note}`}`, userId: preview.runAs.id });
+      return { id: version.id, version: nextVersion, mode: tier.mode, approvalId: null };
+    }
     const approval = await startApproval(tx, {
       flowKey: PUBLISH_FLOW_KEY,
       // 消息卡片只显示标题，在这里提醒审批人有副作用
@@ -468,23 +535,23 @@ async function submit(root: RootClient, userId: string, workflowId: string, targ
     });
     await tx.workflowVersion.update({ where: { id: version.id }, data: { approvalInstanceId: approval.id } });
     await auditVersion(tx, version, "workflow_version_submitted", preview.runAs.id, what);
-    return { id: version.id, version: nextVersion, approvalId: approval.id };
+    return { id: version.id, version: nextVersion, mode: tier.mode, approvalId: approval.id };
   });
 }
 
-/** 把服务端草稿固化成新版本并送审 */
-export const submitWorkflowVersion = (root: RootClient, userId: string, workflowId: string, input: { baseRevision: number; note?: string }, options: PublishOptions = {}) =>
-  submit(root, userId, workflowId, { baseRevision: input.baseRevision }, input.note, options);
+/** 把服务端草稿固化成新版本：必审的送审，免审的直接生效 */
+export const submitWorkflowVersion = (root: RootClient, userId: string, workflowId: string, input: { baseRevision: number } & SubmitInput, options: PublishOptions = {}) =>
+  submit(root, userId, workflowId, { baseRevision: input.baseRevision }, input, options);
 
-/** 用历史版本的内容生成新版本并送审；不改草稿 */
-export const rollbackWorkflowVersion = (root: RootClient, userId: string, workflowId: string, input: { versionId: string; note?: string }, options: PublishOptions = {}) =>
-  submit(root, userId, workflowId, { versionId: input.versionId }, input.note, options);
+/** 用历史版本的内容生成新版本，同样先判级；不改草稿 */
+export const rollbackWorkflowVersion = (root: RootClient, userId: string, workflowId: string, input: { versionId: string } & SubmitInput, options: PublishOptions = {}) =>
+  submit(root, userId, workflowId, { versionId: input.versionId }, input, options);
 
-/** 送审前给提交人看的内容，与审批单一致；只读。steps 供页面算出实际审批人 */
+/** 提交前给提交人看的内容，与审批单一致；只读。steps 供页面算出实际审批人，免审时为空 */
 export async function previewWorkflowPublish(client: DbClient, userId: string, workflowId: string, target: PublishTarget, options: PublishOptions = {}): Promise<PublishPreview & { steps: ApprovalStep[] }> {
   const { preview } = await prepareVersion(client, userId, workflowId, target, options);
   const flow = await client.approvalFlow.findUnique({ where: { key: PUBLISH_FLOW_KEY } });
-  return { ...preview, steps: usableSteps(flow ?? { enabled: true, steps: JSON.stringify(FLOW_TEMPLATE.steps) }) };
+  return { ...preview, steps: usableSteps(flow ?? { enabled: true, steps: JSON.stringify(FLOW_TEMPLATE.steps) }, preview.tier) };
 }
 
 // ───────────── 历史 ─────────────
@@ -502,9 +569,10 @@ export async function listWorkflowVersions(client: DbClient, userId: string, wor
       versions: { orderBy: { version: "desc" }, take: HISTORY, select: { id: true, version: true, status: true, contentHash: true, submittedById: true, createdAt: true, approvalInstanceId: true } },
     },
   });
-  const [people, approvals] = await Promise.all([
+  const [people, approvals, exempted] = await Promise.all([
     client.user.findMany({ where: { id: { in: versions.map((v) => v.submittedById) } }, select: PERSON }),
     client.approvalInstance.findMany({ where: { id: { in: versions.flatMap((v) => v.approvalInstanceId ?? []) } }, select: { id: true, formData: true } }),
+    client.auditLog.findMany({ where: { entityType: VERSION_BIZ_TYPE, action: EXEMPT_ACTION, entityId: { in: versions.map((v) => v.id) } }, select: { entityId: true, detail: true } }),
   ]);
   const forms = new Map(approvals.map((a) => [a.id, parseFormData(a.formData)]));
   const canPublish = canOnWorkflow(actor, workflow, "publish") && !workflow.archivedAt && !versions.some((v) => v.status === "PENDING");
@@ -518,6 +586,7 @@ export async function listWorkflowVersions(client: DbClient, userId: string, wor
       rollbackFrom: typeof form?.rollbackFrom === "number" ? form.rollbackFrom : null,
       submittedBy: people.find((p) => p.id === submittedById) ?? null,
       approvalId: approvalInstanceId,
+      exemption: exempted.find((a) => a.entityId === v.id)?.detail ?? null,
       canRollback: canPublish && v.status === "APPROVED" && !current,
     };
   });

@@ -32,7 +32,7 @@ import { rescheduleTriggers } from "./trigger-config";
 
 type RootClient = typeof db;
 
-export type WorkflowDefinitionErrorCode = "invalid_input" | "invalid_definition" | "draft_conflict" | "archived" | "not_published" | "version_pending" | "approval_unavailable";
+export type WorkflowDefinitionErrorCode = "invalid_input" | "invalid_definition" | "draft_conflict" | "archived" | "not_published" | "version_pending" | "approval_unavailable" | "publish_mode_changed";
 
 export class WorkflowDefinitionError extends Error {
   constructor(

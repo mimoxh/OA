@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   FileText,
   GitBranch,
+  Workflow,
   Inbox,
   ListTodo,
   Megaphone,
@@ -18,7 +19,7 @@ import {
 import type { ReactNode } from "react";
 import { db } from "@/lib/db";
 import { can, getEnabledApps, requireUser } from "@/lib/auth/dal";
-import { NAV_MODULES, studioEntry } from "@/lib/nav";
+import { NAV_MODULES, workflowEntry } from "@/lib/nav";
 import { MODULES, type ModuleKey } from "@/lib/permissions";
 import { TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import { formatMoney, formatRelative } from "@/lib/format";
@@ -44,7 +45,8 @@ import { loadToolContext } from "@/lib/ai/tools";
 import { collectDailyReport } from "@/lib/ai/daily-report";
 import { DAILY_REPORT_COLLAPSED_COOKIE, isDailyReportCollapsed } from "@/lib/ai/daily-report-prefs";
 import { RegisterPageContext } from "@/components/ai-studio/page-context";
-import { AiStudioMobileEntry } from "@/components/ai-studio/mobile-entry";
+import { countInbox } from "@/lib/inbox/pending";
+import { WORKFLOW_TODO_HREF } from "@/lib/inbox/shared";
 import { canShowOrcaNavEntry } from "@/lib/orca/guard";
 import { countOrcaAttention } from "@/lib/orca/v3/overview";
 
@@ -243,7 +245,7 @@ export default async function WorkPage() {
     ? { AND: [await taskVisibleWhere(db, user), { assigneeId: user.id, status: { not: "DONE" } }] }
     : { id: { in: [] } };
 
-  const [dailyReport, approvals, approvalCount, tasks, taskCount, events, docs, announcements, inboxUnread, unreadAnnouncements] = await Promise.all([
+  const [dailyReport, approvals, approvalCount, tasks, taskCount, events, docs, announcements, inbox, unreadAnnouncements] = await Promise.all([
     perm.oa || perm.pms
       ? loadToolContext(db, user.id).then((ctx) => (ctx ? collectDailyReport({ ...ctx, now }) : null))
       : none(null),
@@ -301,7 +303,7 @@ export default async function WorkPage() {
           take: 4,
         })
       : none([]),
-    db.notification.count({ where: { userId: user.id, read: false } }),
+    countInbox(db, user),
     perm.oa ? db.announcement.count({ where: { reads: { none: { userId: user.id } } } }) : none(0),
   ]);
 
@@ -352,7 +354,7 @@ export default async function WorkPage() {
   const receivable = receivables.reduce((s, i) => s + i.amount - i.paidAmount, 0);
 
   const metrics: Record<string, { value: ReactNode; hint: string; href?: string }> = {
-    oa: { value: approvalCount, hint: "待我审批", href: "/oa/approvals" },
+    oa: { value: approvalCount, hint: "待我审批", href: `${WORKFLOW_TODO_HREF}&source=approval` },
     crm: { value: newCustomers, hint: "本月新增客户", href: "/crm/customers" },
     erp: { value: pendingSales + pendingPurchase, hint: `待处理订单（销售 ${pendingSales} · 采购 ${pendingPurchase}）`, href: "/erp" },
     finance: { value: formatMoney(receivable), hint: "未结清应收", href: "/finance/invoices" },
@@ -360,7 +362,7 @@ export default async function WorkPage() {
     tms: { value: inTransit, hint: "运输中", href: "/tms/orders" },
     pms: { value: activeProjects, hint: "进行中的项目", href: "/pms" },
   };
-  const studioLink = studioEntry(user.permissions);
+  const workflows = workflowEntry(user.permissions);
   const modules = NAV_MODULES.filter((m) => enabled.has(m.key as ModuleKey) && can(user, m.perm));
   const todoTotal = approvalCount + taskCount;
   const today = startOfDay(now);
@@ -521,10 +523,10 @@ export default async function WorkPage() {
             </div>,
           )}
 
-        {/* 手机：收件箱、AI Studio、任务中心、审批、公告快捷入口 */}
+        {/* 手机：收件箱、工作流、任务中心、审批、公告快捷入口 */}
         <div className="mt-4 space-y-2 md:hidden" data-mobile-work-entries>
           <Link
-            href="/inbox"
+            href={WORKFLOW_TODO_HREF}
             className="flex items-center gap-3 rounded-[10px] border border-line bg-canvas p-3 active:bg-panel-soft"
           >
             <span className="flex size-10 shrink-0 items-center justify-center rounded-[8px] border border-line bg-panel-soft text-ink">
@@ -532,16 +534,16 @@ export default async function WorkPage() {
             </span>
             <span className="min-w-0 flex-1">
               <span className="block text-[14px] font-medium text-ink">收件箱</span>
-              <span className="block truncate text-xs text-ink-3">审批、评论、@提及、任务等通知</span>
+              <span className="block truncate text-xs text-ink-3">{inbox.pending > 0 ? `${inbox.pending} 件待你处理` : "审批、评论、@提及、任务等通知"}</span>
             </span>
-            {inboxUnread > 0 && (
+            {inbox.total > 0 && (
               <span className="oa-obsidian-badge rounded-full px-2 py-0.5 text-[11px] font-semibold">
-                {inboxUnread > 99 ? "99+" : inboxUnread}
+                {inbox.total > 99 ? "99+" : inbox.total}
               </span>
             )}
             <ArrowRight className="size-4 text-ink-4" />
           </Link>
-          {studioLink && <AiStudioMobileEntry href={studioLink.href} ai={studioLink.ai} />}
+          {workflows && <MobileEntry href={workflows} icon={<Workflow className="size-5" />} color="var(--dot-violet)" label="工作流" hint="流程的编辑、运行与发布" />}
           {showOrca && orcaMetric && (
             <MobileEntry
               href="/orca"

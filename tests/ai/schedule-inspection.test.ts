@@ -15,7 +15,7 @@ import { confirmDraft } from "@/lib/ai/drafts";
 import { undoActionDraft } from "@/lib/ai/actions/gateway";
 import { setTrustPolicy } from "@/lib/ai/actions/trust";
 import { AI_DEFAULT_AGENT_TOOLS, isAiWriteTool } from "@/lib/ai/shared";
-import { countPending, filterInbox, loadPendingInbox } from "@/lib/ai/studio/center";
+import { countInbox, filterPending, loadPendingItems } from "@/lib/inbox/pending";
 import type { Card } from "@/lib/im/types";
 import { setupGateway, type Fixture } from "./gateway-fixture";
 
@@ -170,14 +170,15 @@ describe("定时巡检：只读查询 + 写动作只生成待拍板卡", () => {
     assert.equal(await db.message.count({ where: { conversationId: ids.group } }), before);
   });
 
-  it("产出的待拍板卡自动汇聚进 /studio 收件箱：来源筛选「定时巡检」、显示巡检任务名称", async () => {
-    const inbox = await loadPendingInbox(db, ids.alice);
-    const fromSchedule = filterInbox(inbox.items, { source: "schedule" });
+  it("产出的待拍板卡自动汇聚进收件箱「待我处理」：来源筛选「定时巡检」、显示巡检任务名称", async () => {
+    const alice = { id: ids.alice, permissions: ["ai:use"] };
+    const items = await loadPendingItems(db, alice);
+    const fromSchedule = filterPending(items, { source: "schedule" }).flatMap((i) => (i.kind === "ai" ? [i.item] : []));
     assert.ok(fromSchedule.length >= 4, `巡检卡 ${fromSchedule.length}`);
     assert.ok(fromSchedule.every((i) => i.reminder?.name === "商机停滞巡检"));
     assert.ok(fromSchedule.some((i) => i.kind === "plan"));
-    assert.ok((await countPending(db, ids.alice)).total >= fromSchedule.length);
-    assert.deepEqual(filterInbox(inbox.items, { source: "schedule", module: "crm" }).every((i) => i.modules.includes("crm")), true);
+    assert.ok((await countInbox(db, alice)).pending >= fromSchedule.length);
+    assert.deepEqual(filterPending(items, { source: "schedule", module: "crm" }).every((i) => i.kind === "ai" && i.item.modules.includes("crm")), true);
   });
 
   it("只读助手（未启用写动作）：巡检照常只读，不提供写工具，提示本次不能执行写操作", async () => {

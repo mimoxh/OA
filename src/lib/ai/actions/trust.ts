@@ -1,10 +1,11 @@
 /**
  * 个人 L2 信任策略（AiTrustPolicy）：本人在交互会话中触发自己开启了「免确认」的 L2 动作时，网关跳过待确认卡直接执行。
- * 不依赖 next/*：网关、/studio 的 Server Action 与单元测试共用。
+ * 不依赖 next/*：网关、/settings/ai 的 Server Action 与单元测试共用。
  *
  * 安全边界：
  * - 只能读写本人的策略（userId 一律来自登录会话 / 工具上下文，超级管理员同样不能查看或代改他人的策略）；
  * - L3 高危动作与复合计划元动作不能写入（API 层拒绝），执行层即使查到记录也强制忽略（见 activeTrustRule）；
+ * - 只对本人独占的对象生效，涉及他人的仍待确认，发消息例外（见 gateway.ts 的 executeTrusted 与 ./own-target）；
  * - 只在交互态生效：定时巡检等无人值守上下文一律退回待拍板卡，工作流的运行（含手动）也不适用；
  * - 操作工作流的动作（WORKFLOW_TOOL_ACTIONS）只在 OA 自己的对话里可以免确认：经 Hermes MCP 与 REST API 发起的 L2 一律待拍板；
  * - 每分钟最多 maxPerMinute 次（默认 10），超出时网关退回待确认卡并提示触发限流保护；
@@ -22,7 +23,10 @@ import {
   TRUST_DEFAULT_MAX_PER_MINUTE,
   TRUST_RATE_WINDOW_MS,
   trustCatalog,
+  trustLayerOf,
+  trustScopeOf,
   trustTierOf,
+  type TrustLayer,
   type TrustTier,
 } from "./trust-shared";
 
@@ -64,8 +68,12 @@ export type TrustActionView = {
   risk: AiRiskLevel | "dynamic";
   riskHint: string | null;
   tier: TrustTier;
-  /** 可开启免确认（L2 分组） */
+  /** 说明页上放在哪一层，见 trustLayerOf */
+  layer: TrustLayer;
+  /** 可开启免确认 */
   trustable: boolean;
+  /** 开启后在什么范围内生效；没有开关时为 null */
+  scope: string | null;
   /** L3 永久强确认门禁 */
   locked: boolean;
   autoApprove: boolean;
@@ -77,6 +85,8 @@ export type TrustActionView = {
 export type TrustSettingsView = {
   groups: { key: string; label: string; emoji: string; actions: TrustActionView[] }[];
   enabledCount: number;
+  /** 以前开启过、现在不再生效的动作数：设置还在库里，只是执行时不再使用 */
+  retiredCount: number;
   defaultMaxPerMinute: number;
 };
 
@@ -111,7 +121,9 @@ export async function loadTrustSettings(client: DbClient, userId: string, now = 
             risk: a.risk,
             riskHint: a.riskHint ?? null,
             tier,
+            layer: trustLayerOf(a),
             trustable,
+            scope: trustScopeOf(a.name),
             locked: tier === "L3",
             // L3 / 不可信任的动作即使库里有记录也显示为未开启
             autoApprove: trustable && !!p?.autoApprove,
@@ -121,7 +133,8 @@ export async function loadTrustSettings(client: DbClient, userId: string, now = 
         }),
     }))
     .filter((g) => g.actions.length > 0);
-  return { groups, enabledCount: groups.reduce((n, g) => n + g.actions.filter((a) => a.autoApprove).length, 0), defaultMaxPerMinute: TRUST_DEFAULT_MAX_PER_MINUTE };
+  const retiredCount = rows.filter((r) => r.autoApprove && !isTrustableAction(r.actionName)).length;
+  return { groups, enabledCount: groups.reduce((n, g) => n + g.actions.filter((a) => a.autoApprove).length, 0), retiredCount, defaultMaxPerMinute: TRUST_DEFAULT_MAX_PER_MINUTE };
 }
 
 export type TrustPolicyInput = { actionName: string; autoApprove: boolean; maxPerMinute?: number | null };
@@ -131,7 +144,7 @@ export async function setTrustPolicy(client: DbClient, userId: string, input: Tr
   const meta = aiActionMeta(input.actionName);
   if (!meta || meta.access !== "write") throw new TrustPolicyError("未知的 AI 写动作");
   if (isTrustLockedAction(meta.name)) throw new TrustPolicyError(`「${meta.label}」是 L3 高危动作，永久强确认门禁，不能开启免确认`);
-  if (!isTrustableAction(meta.name)) throw new TrustPolicyError(`「${meta.label}」默认已直接执行（L1，可撤销），不需要信任策略`);
+  if (!isTrustableAction(meta.name)) throw new TrustPolicyError(trustLayerOf(meta) === "others" ? `「${meta.label}」总会涉及他人，每次都要本人确认` : `「${meta.label}」只影响本人时已经直接执行，涉及他人时要确认，没有免确认开关`);
   const ctx = await loadToolContext(client, userId);
   if (!ctx) throw new TrustPolicyError("当前账号不可用");
   const probe: AiToolContext = { ...ctx, chat: { conversationId: "", botUserId: "", replyToId: null, threadRootId: null } };
@@ -153,7 +166,9 @@ export async function setTrustPolicy(client: DbClient, userId: string, input: Tr
     risk: meta.risk,
     riskHint: meta.riskHint ?? null,
     tier: trustTierOf(meta),
+    layer: trustLayerOf(meta),
     trustable: true,
+    scope: trustScopeOf(meta.name),
     locked: false,
     autoApprove: row.autoApprove,
     maxPerMinute: clampTrustRate(row.maxPerMinute),

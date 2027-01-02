@@ -33,6 +33,9 @@ import { botSettingsHref } from "@/lib/bots/settings-shared";
 import { audit } from "@/lib/services/notify";
 import { canManageAgent, type AiActor } from "./admin";
 import { canUseAi, isAgentVisibleTo, loadAiViewer, type AiViewer } from "./visibility";
+import { actionForLegacyTool } from "./actions/catalog";
+import { parseStringArray } from "./shared";
+import { pendingByInspection } from "./studio/pending";
 import { ToolDenied, type AiToolContext } from "./tools/context";
 import {
   describeSchedule,
@@ -397,6 +400,8 @@ export async function loadProactiveView(client: DbClient, actor: AiActor, agentI
     personalTaskLimit: PROACTIVE_PERSONAL_TASK_LIMIT,
     myActivePersonalTasks: myActive,
     timezone: PROACTIVE_DEFAULT_TIMEZONE,
+    pendingCards: await pendingByInspection(client, actor.id, tasks.filter((t) => t.ownerId === actor.id).map((t) => t.id)),
+    tools: parseStringArray(agent.enabledTools).map((n) => actionForLegacyTool(n) ?? n),
     updatedAt: config?.updatedAt.toISOString() ?? null,
   };
 }
@@ -778,10 +783,12 @@ export type SendMessageDraftPayload = {
   targetLabel: string;
   agentId: string;
   agentName: string;
+  /** 本可免确认、因次数用完改为确认时的说明，显示在卡片上 */
+  notice?: string | null;
 };
 
 /** 确认人（草稿发起人本人）以当前身份重新校验后，以助手身份发送；助手不在群里时以确认人身份拉群 */
-export async function executeSendMessageDraft(ctx: AiToolContext, payload: SendMessageDraftPayload, now = new Date()): Promise<{ title: string; href: string }> {
+export async function executeSendMessageDraft(ctx: AiToolContext, payload: SendMessageDraftPayload, now = new Date(), how: "经确认" | "按免确认设置" = "经确认"): Promise<{ title: string; href: string }> {
   const { client } = ctx;
   const agent = await loadProactiveAgent(client, payload.agentId);
   try {
@@ -792,11 +799,11 @@ export async function executeSendMessageDraft(ctx: AiToolContext, payload: SendM
     const target = await askerTarget(client, agent, viewer, payload.targetKind, payload.refId);
     const config = await loadConfig(client, agent.id);
     const out = await deliverProactive(client, { agent, target, text: composePushText(payload.content, payload.messageTitle), source: "draft", limits: config }, now);
-    await auditProactive(client, agent.id, "message_sent", `助手 ${agent.botUser.name} 经确认发送 → ${target.kind === "dm" ? "私聊" : "群聊"}`, ctx.user.id);
+    await auditProactive(client, agent.id, "message_sent", `助手 ${agent.botUser.name} ${how}发送 → ${target.kind === "dm" ? "私聊" : "群聊"}`, ctx.user.id);
     return { title: `已发送到${target.label.replace(/^(私聊|群聊)：/, "「")}」`, href: `/messages/${out.conversationId}` };
   } catch (e) {
     if (e instanceof PushDenied) {
-      await auditProactive(client, payload.agentId, deniedAction(e), `助手 ${payload.agentName} 确认发送：${e.message}`, ctx.user.id);
+      await auditProactive(client, payload.agentId, deniedAction(e), `助手 ${payload.agentName} ${how}发送：${e.message}`, ctx.user.id);
       throw new ToolDenied(e.message);
     }
     throw e;

@@ -371,9 +371,11 @@ const createTask = defineWriteAction({
       main,
       subtasks,
     };
-    const risk = standalone && !subtasks.length && main.assigneeId === user.id && !collaboratorIds.length ? "L1" : "L2";
+    const mine = standalone && !collaboratorIds.length && [main, ...subtasks].every((t) => t.assigneeId === user.id);
     return {
-      risk,
+      risk: mine && !subtasks.length ? "L1" : "L2",
+      // 子任务挂在已有的任务下时，那个任务可能还有别的参与人
+      ownTarget: mine && !parent,
       payload,
       preview: {
         title: main.title,
@@ -661,6 +663,7 @@ const createProject = defineWriteAction({
     };
     return {
       risk: "L2",
+      ownTarget: owner.id === ctx.user.id && !members.length && visibility === "PRIVATE",
       payload: { input: data, ownerName: owner.name, memberNames: members.map((m) => m.name), customerName: customer?.name ?? null } satisfies ProjectPayload,
       preview: {
         title: `新建项目「${data.name}」`,
@@ -691,6 +694,10 @@ async function requireManage(ctx: ActionContext, projectId: string, projectName:
   if (!(await canManageProject(ctx.user, projectId, ctx.client))) throw new ToolDenied(`只有项目「${projectName}」的负责人或项目管理员可以管理里程碑`);
 }
 
+/** 本人负责、没有其他成员、也不公开的项目 */
+const ownsProject = async (ctx: ActionContext, id: string) =>
+  !!(await ctx.client.project.findFirst({ where: { id, ownerId: ctx.user.id, visibility: "PRIVATE", members: { none: { userId: { not: ctx.user.id } } } }, select: { id: true } }));
+
 const milestoneLabel = (s: string) => MILESTONE_STATUS[s as keyof typeof MILESTONE_STATUS]?.label ?? s;
 
 const createMilestone = defineWriteAction({
@@ -714,6 +721,7 @@ const createMilestone = defineWriteAction({
     const dueDate = dateInput(input.dueDate, "截止日期") ?? null;
     return {
       risk: "L2",
+      ownTarget: await ownsProject(ctx, project.id),
       payload: { projectId: project.id, projectName: project.name, input: { name: input.name.trim(), description: input.description?.trim() || null, dueDate } satisfies pms.MilestoneInput },
       preview: {
         title: `新建里程碑「${input.name.trim()}」`,
@@ -789,6 +797,7 @@ const updateMilestone = defineWriteAction({
     if (!diff.length) throw new ToolDenied("没有需要修改的字段（与当前值相同）");
     return {
       risk: "L2",
+      ownTarget: await ownsProject(ctx, m.projectId),
       payload: { milestoneId: m.id, projectId: m.projectId, name: m.name, patch, before } satisfies MilestonePayload,
       preview: { title: `更新里程碑「${m.name}」`, summary: m.project.name, diff, href: projectHref(m.projectId), confirmLabel: "确认更新" },
       context: { entityType: "project", entityId: m.projectId },

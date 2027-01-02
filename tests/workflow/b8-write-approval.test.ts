@@ -237,7 +237,7 @@ describe("OA 写动作（定时触发，无人值守）", () => {
   it("带 module 的节点：送审、审批、运行与不带时相同；L3 仍等本人拍板，取消后走「未通过」", async () => {
     const wf = await addFlow(flow({ ...L3, config: { module: "oa", ...L3.config } }), { publish: false });
     const v = await submitWorkflowVersion(db, "editor", wf.workflowId, { baseRevision: 0 });
-    const task = await db.approvalTask.findFirstOrThrow({ where: { instanceId: v.approvalId } });
+    const task = await db.approvalTask.findFirstOrThrow({ where: { instanceId: v.approvalId! } });
     await db.$transaction((tx) => actOnApproval(tx, { taskId: task.id, userId: "boss", action: "APPROVE" }));
     const { id } = await startPublishedRun(db, "editor", wf.workflowId, {});
     await runWorkflowTick(db, new Date());
@@ -474,11 +474,11 @@ describe("阶段 B 放开", () => {
   it("送审 → 审批通过 → 手动填参运行 → 人工审批通过 → 完成", async () => {
     const { workflowId } = await addFlow(full(), { publish: false });
     const v = await submitWorkflowVersion(db, "editor", workflowId, { baseRevision: 0 });
-    const pending = await db.approvalInstance.findUniqueOrThrow({ where: { id: v.approvalId }, include: { tasks: true } });
+    const pending = await db.approvalInstance.findUniqueOrThrow({ where: { id: v.approvalId! }, include: { tasks: true } });
     const items = (JSON.parse(pending.formData) as { sideEffectItems: { kind: string }[] }).sideEffectItems;
     assert.deepEqual(items.map((i) => i.kind), ["http", "mcp", "skill", "action", "approval"]);
     for (let i = 0; i < 5; i++) {
-      const task = await db.approvalTask.findFirst({ where: { instanceId: v.approvalId, status: "PENDING", approverId: "boss" } });
+      const task = await db.approvalTask.findFirst({ where: { instanceId: v.approvalId!, status: "PENDING", approverId: "boss" } });
       if (!task) break;
       await db.$transaction((tx) => actOnApproval(tx, { taskId: task.id, userId: "boss", action: "APPROVE" }));
     }

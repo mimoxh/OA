@@ -3,7 +3,7 @@ import "./setup-db";
 import assert from "node:assert/strict";
 import { before, beforeEach, describe, it } from "node:test";
 import { db } from "@/lib/db";
-import { studioEntry } from "@/lib/nav";
+import { workflowEntry } from "@/lib/nav";
 import { validateDefinition } from "@/lib/workflow/core/validate";
 import { WorkflowAccessError } from "@/lib/workflow/server/access";
 import {
@@ -294,11 +294,9 @@ describe("成员", () => {
   });
 });
 
-describe("「AI 协作」入口", () => {
-  it("有 ai:use 进协作中心；只有 workflow:view 的成员直接进入工作流", () => {
-    assert.deepEqual(studioEntry(["workflow:view"]), { href: "/workflows", ai: false, workflows: true });
-    for (const perms of [["ai:use", "workflow:view"], ["admin"]]) assert.deepEqual(studioEntry(perms), { href: "/studio", ai: true, workflows: true });
-    assert.deepEqual(studioEntry(["ai:use"]), { href: "/studio", ai: true, workflows: false });
-    for (const perms of [["docs:view"], []]) assert.equal(studioEntry(perms), null);
+describe("「工作流」入口", () => {
+  it("只看 workflow:view，与能不能使用 AI 助手无关", () => {
+    for (const perms of [["workflow:view"], ["ai:use", "workflow:view"], ["admin"]]) assert.equal(workflowEntry(perms), "/workflows");
+    for (const perms of [["ai:use"], ["docs:view"], []]) assert.equal(workflowEntry(perms), null);
   });
 });

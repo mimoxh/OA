@@ -1,6 +1,7 @@
 /**
  * 内置 AI 的主动发消息 / 定时任务工具（聊天中由模型调用，以提问人的身份校验；不受 Agent「内置工具」勾选影响）：
- * - send_im_message：白名单目标 + 已开启 + 提问人已获授权 → 直接发送；否则提问人自己能发的目标 → 生成「发送消息」待确认卡片；其余拒绝；
+ * - send_im_message：白名单目标 + 已开启 + 提问人已获授权 → 直接发送；否则提问人自己能发的目标 → 本人开启了发消息免确认时直接发送并留回执，
+ *   没开启或超过每分钟上限时生成「发送消息」待确认卡片；其余拒绝；
  * - schedule_im_reminder：给提问人自己建个人定时任务（默认，不要求开启主动推送）；白名单目标且提问人是助手管理员 → 直接建共享任务；
  *   其余群聊（提问人在群内）/ 同事私聊（提问人是助手管理员）→ 生成「创建定时任务」待确认卡片，确认后创建并启用；
  * - list / update / delete_im_reminders：只能看到 / 修改当前助手下提问人可见、可编辑的任务；
@@ -10,6 +11,8 @@
 import type { AiAgentProactiveTarget } from "@/generated/prisma/client";
 import { PushDenied } from "@/lib/bots/push";
 import { composePushText, PUSH_CONTENT_MAX, PUSH_TITLE_MAX, type PushTargetKind } from "@/lib/bots/push-shared";
+import { executeTrusted } from "./actions/gateway";
+import { actionDef } from "./actions/registry";
 import { canManageAgent } from "./admin";
 import { createDraftCard } from "./drafts";
 import { isAgentVisibleTo, loadAiViewer, type AiViewer } from "./visibility";
@@ -26,6 +29,7 @@ import {
   deliverProactive,
   deniedAction,
   describeTargets,
+  executeSendMessageDraft,
   isBuiltinAgent,
   loadConfig,
   loadProactiveAgentByBot,
@@ -148,6 +152,33 @@ const denied = (e: unknown): never => {
   throw e;
 };
 
+/**
+ * 本人为「发消息」开启了免确认时直接以助手身份发出，回执与限频都走网关：回执是带 actionName 的已执行草稿，按它计入每分钟次数。
+ * 不适用时返回 null；次数用完时返回 notice，改发待确认卡。定时巡检不会走到这里。
+ */
+async function sendTrusted(ctx: AiToolContext, p: SendMessageDraftPayload): Promise<{ sent: unknown } | { notice: string } | null> {
+  const def = actionDef("im_send_message");
+  if (!def || def.access !== "write") return null;
+  const trusted = await executeTrusted(
+    ctx,
+    { ...def, execute: async (c) => ({ result: await executeSendMessageDraft(c, p, ctx.now, "按免确认设置") }) },
+    {
+      risk: "L2",
+      payload: p,
+      preview: {
+        title: p.title,
+        summary: p.content.length > 300 ? `${p.content.slice(0, 299)}…` : p.content,
+        fields: [
+          { label: "发送到", value: p.targetLabel },
+          { label: "发送身份", value: `${p.agentName}（助手）` },
+        ],
+      },
+      context: { entityType: "conversation", entityId: p.targetKind === "group" ? p.refId : null },
+    },
+  );
+  return trusted && "executed" in trusted ? { sent: { ok: true, mode: "sent", targetLabel: p.targetLabel, ...(trusted.executed as object) } } : trusted;
+}
+
 export async function sendImMessageTool(ctx: AiToolContext, args: Args) {
   const c = await chatAgentContext(ctx);
   const content = str(args.content, PUSH_CONTENT_MAX + 1);
@@ -197,13 +228,17 @@ export async function sendImMessageTool(ctx: AiToolContext, args: Args) {
     agentId: agent.id,
     agentName: agent.botUser.name,
   };
-  const draft = await createDraftCard(ctx, "send_message", payload);
+  const trusted = await sendTrusted(ctx, payload);
+  if (trusted && "sent" in trusted) return trusted.sent;
+  const notice = trusted?.notice ?? null;
+  const draft = await createDraftCard(ctx, "send_message", { ...payload, notice });
   return {
     ok: true,
     mode: "pending_confirmation",
     draftId: draft.id,
     targetLabel: target.label,
-    note: "该目标不在免确认白名单内（或你未获授权），已在会话中发出「发送消息」待确认卡片。只有用户本人点击「确认发送」后才会发出；请简短告知用户核对卡片内容后确认，不要声称已经发送。",
+    ...(notice ? { trustRateLimited: true } : {}),
+    note: notice ? "用户对发消息开启了免确认，但 1 分钟内自动发送次数已达上限，本次已转为待确认卡片；请提示用户核对后确认，不要声称已经发送。" : "该目标不在免确认白名单内（或你未获授权），已在会话中发出「发送消息」待确认卡片。只有用户本人点击「确认发送」后才会发出；请简短告知用户核对卡片内容后确认，不要声称已经发送。",
   };
 }
 

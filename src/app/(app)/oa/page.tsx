@@ -6,6 +6,7 @@ import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/dal";
 import { parseSteps } from "@/lib/services/approval";
 import { formatRelative } from "@/lib/format";
+import { WORKFLOW_TODO_HREF } from "@/lib/inbox/shared";
 import { approvalTabWhere } from "@/lib/oa/server";
 import { CATEGORY_COLOR } from "@/lib/oa/types";
 import { Card, Page, PageHeader, Section, StatCard, TopBar } from "@/components/ui/page";
@@ -13,6 +14,8 @@ import { LinkButton } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Avatar } from "@/components/ui/avatar";
 import { ModuleEntries } from "@/components/mobile/module-entries";
+
+const TODO_HREF = `${WORKFLOW_TODO_HREF}&source=approval`;
 
 function MoreLink({ href, children = "查看全部" }: { href: string; children?: string }) {
   return (
@@ -75,7 +78,7 @@ export default async function OaHomePage() {
         <PageHeader icon="🗂️" title="OA 工作台" description="审批、公告与日程，一处掌握" />
         <ModuleEntries moduleKey="oa" permissions={user.permissions} />
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <StatCard label="待我审批" value={todoCount} icon={<ClipboardCheck />} href="/oa/approvals" hint={todoCount ? "请尽快处理" : "全部处理完毕"} />
+          <StatCard label="待我审批" value={todoCount} icon={<ClipboardCheck />} href={TODO_HREF} hint={todoCount ? "请尽快处理" : "全部处理完毕"} />
           <StatCard label="我发起的进行中" value={mineCount} icon={<Send />} href="/oa/approvals?tab=mine&status=PENDING" />
           <StatCard label="未读公告" value={unreadAnn} icon={<Bell />} href="/oa/announcements?status=unread" />
           <StatCard label="今日日程" value={todayEvents.length} icon={<CalendarDays />} href="/oa/calendar" hint={`本周共 ${events.length} 项`} />
@@ -101,7 +104,7 @@ export default async function OaHomePage() {
 
         <div className="grid grid-cols-1 gap-x-8 lg:grid-cols-2">
           <div>
-            <Section title={`待我审批 ${todoCount || ""}`} actions={<MoreLink href="/oa/approvals" />}>
+            <Section title={`待我审批 ${todoCount || ""}`} actions={<MoreLink href={TODO_HREF} />}>
               <Card className="divide-y divide-line">
                 {todo.length === 0 && <div className="px-4 py-8 text-center text-[13px] text-ink-3">🎉 没有待处理的审批</div>}
                 {todo.map((a) => (

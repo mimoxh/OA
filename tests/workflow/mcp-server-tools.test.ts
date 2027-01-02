@@ -151,7 +151,7 @@ async function pending(r: Reply, risk: "L2" | "L3", who = "alice") {
   assert.deepEqual([r.value.status, r.value.risk], ["pending_confirmation", risk], r.text);
   const d = await db.aiActionDraft.findUniqueOrThrow({ where: { id: r.value.draftId } });
   assert.deepEqual([d.status, d.executionMode, d.autoApproved], ["PENDING", risk === "L3" ? "strong" : "confirm", false]);
-  assert.ok(JSON.stringify(await loadPendingInbox(db, f.ids[who])).includes(d.id), "列在 AI 协作中心");
+  assert.ok(JSON.stringify(await loadPendingInbox(db, f.ids[who])).includes(d.id), "列在收件箱");
   return d;
 }
 
@@ -281,15 +281,16 @@ describe("写入", () => {
     assert.ok(!(await row()).draftJson.includes("加一"));
   });
 
-  it("免确认不放行 MCP：共享草稿与新建都待拍板；同一条策略在聊天里仍然生效", async () => {
+  it("免确认不放行 MCP：共享草稿与新建都待拍板；新建的策略在聊天里仍然生效，共享草稿在聊天里也要确认", async () => {
     await share();
-    for (const actionName of ["workflow_patch_draft", "workflow_create_draft"]) await setTrustPolicy(db, f.ids.alice, { actionName, autoApprove: true });
+    await setTrustPolicy(db, f.ids.alice, { actionName: "workflow_create_draft", autoApprove: true });
     const args = { workflowId: WF, baseRevision: REV, ops: RENAME };
     const d = await pending(await mcp("workflow_patch_draft", args), "L2");
     assert.equal(d.source, "mcp");
     await pending(await mcp("workflow_create_draft", { name: "新流程" }), "L2");
     assert.deepEqual([(await row()).draftRevision, await db.workflow.count()], [REV, 1]);
-    const inChat = await chat("workflow_patch_draft", args);
+    await pending(await chat("workflow_patch_draft", args), "L2");
+    const inChat = await chat("workflow_create_draft", { name: "新流程" });
     assert.deepEqual([inChat.value.status, inChat.value.trusted], ["executed", true], inChat.text);
   });
 
@@ -531,11 +532,11 @@ describe("聊天、REST API 与 MCP 三个入口一致", () => {
   });
 
   it("免确认策略：聊天里可用，REST 与 MCP 来源的工作流动作一律不用", async () => {
-    await setTrustPolicy(db, f.ids.alice, { actionName: "workflow_patch_draft", autoApprove: true });
+    await setTrustPolicy(db, f.ids.alice, { actionName: "workflow_create_draft", autoApprove: true });
     const ctx = await f.ctx("alice");
     const rule = (source: "im" | "studio" | "api" | "mcp", name: string) => activeTrustRule({ ...ctx, source }, name);
-    assert.ok(await rule("im", "workflow_patch_draft"));
-    assert.ok(await rule("studio", "workflow_patch_draft"));
+    assert.ok(await rule("im", "workflow_create_draft"));
+    assert.ok(await rule("studio", "workflow_create_draft"));
     for (const source of ["api", "mcp"] as const) for (const name of WORKFLOW_TOOL_ACTIONS) assert.equal(await rule(source, name), null, `${source} ${name}`);
   });
 });

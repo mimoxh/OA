@@ -2,13 +2,13 @@
  * Unified Action Gateway：内置 AI（function calling）与 Hermes MCP 调用业务动作的唯一入口。
  * - L0 只读：直接返回数据；
  * - L1 低风险个人可逆：直接执行（同一事务内落执行记录 + 审计 + 回执卡），10 分钟内可一键撤销；
- * - L2 跨人协作 / 重要变更：生成 Diff 待确认卡，发起人本人确认后执行；本人为该动作开启了个人信任策略（AiTrustPolicy）时，
- *   交互态下以本人当前权限二次鉴权后直接执行并发「⚡ 已按个人信任策略自动执行」回执（每分钟限流，超出退回待确认卡）；
+ * - L2 跨人协作 / 重要变更：生成 Diff 待确认卡，发起人本人确认后执行；本人为该动作开启了个人信任策略（AiTrustPolicy）、
+ *   且目标只属于本人（发消息例外）时，交互态下以本人当前权限二次鉴权后直接执行并发「⚡ 已按个人信任策略自动执行」回执（每分钟限流，超出退回待确认卡）；
  * - L3 高危：生成强确认卡，服务端硬校验必须带卡片上的二次确认（strong），任何路径（含信任策略）都不能免确认执行；
  * - 无人值守（定时巡检 source = schedule）：任何写动作（含 L1 与已开启信任策略的 L2）一律只生成待拍板卡片，绝不静默写库；
  * - 工作流（source = workflow）：定时 / 事件触发的运行自动执行目录里标了 unattendedL1 的 L1（回执卡 + 10 分钟撤销），
  *   受频控与熔断约束（见 ./unattended）；超限、熔断、运行信息不全以及 L2 / L3 都退回待拍板。信任策略在工作流中（含手动运行）不生效。
- * 回执与待确认卡经 ReceiptSink 送出（见 ./receipt-sink）：聊天里发卡片，工作流里进收件箱，REST API 的列在 AI 协作中心。
+ * 回执与待确认卡经 ReceiptSink 送出（见 ./receipt-sink）：聊天里发卡片，工作流里进收件箱，REST API 的同样列在收件箱。
  * prepare 以提问人身份校验实时权限 / 数据范围 / 应用启停并判级；确认（或 L1 直执）时以确认人当前身份再次校验后执行。
  */
 import type { AiActionDraft } from "@/generated/prisma/client";
@@ -25,6 +25,8 @@ import { isBusinessError } from "./domains/common";
 import { receiptSinkOf, type ReceiptSink } from "./receipt-sink";
 import { actionDef, parseActionInput } from "./registry";
 import { activeTrustRule, countTrustedRuns, TrustRateLimited, type TrustRule } from "./trust";
+import { TRUST_MESSAGE_ACTION } from "./trust-shared";
+import { isOwnTarget } from "./own-target";
 import { assertAutoRunAllowed, autoRunOf, AutoRunHeld, draftOfNodeRun, recordAutoRunFailure, recordAutoRunUndo, TRIGGER_LABELS, type AutoRun } from "./unattended";
 import { applyUndo, isExternalUndo } from "./undo";
 import { isReadShortcut, RISK_MODE, type ActionContext, type ActionMode, type ActionPlan, type ActionResult, type ConfirmOptions, type ExecuteOutput, type UndoSpec, type WriteActionDef } from "./types";
@@ -129,22 +131,16 @@ async function callWrite(ctx: ActionContext, def: WriteActionDef, input: Paramet
       risk,
       draftId: draft.id,
       title: plan.preview.title,
-      note: ctx.source === "workflow" && !ctx.proactiveRun ? "这是无人值守的工作流运行：写操作没有执行，已生成待拍板卡片，运行身份本人确认后才会执行。" : "这是无人值守的定时巡检：写操作没有执行，已生成待拍板卡片（发到任务所有人与你的私聊，并汇聚到「AI 协作中心」）。请在回复中简要说明你提出了哪些待拍板建议，不要声称已经完成。",
+      note: ctx.source === "workflow" && !ctx.proactiveRun ? "这是无人值守的工作流运行：写操作没有执行，已生成待拍板卡片，运行身份本人确认后才会执行。" : "这是无人值守的定时巡检：写操作没有执行，已生成待拍板卡片（发到任务所有人与你的私聊，并汇聚到收件箱的「待我处理」）。请在回复中简要说明你提出了哪些待拍板建议，不要声称已经完成。",
     };
   }
   if (risk === "L1") return executeDirect(ctx, sink, def, plan);
   let notice: string | null = null;
   if (risk === "L2") {
     // 个人信任策略：只对本人开启了免确认的 L2 动作生效（L3 / 不可信任的动作即使查到记录也强制忽略）
-    const rule = await activeTrustRule(ctx, def.name);
-    if (rule) {
-      try {
-        return await executeDirect(ctx, sink, def, plan, { trust: rule });
-      } catch (e) {
-        if (!(e instanceof TrustRateLimited)) throw e;
-        notice = `⚠️ 已触发信任策略限流保护：该动作 1 分钟内已自动执行 ${e.count} 次（上限 ${e.max} 次），本次转为待确认`;
-      }
-    }
+    const trusted = await executeTrusted(ctx, def, plan);
+    if (trusted && "executed" in trusted) return trusted.executed;
+    notice = trusted?.notice ?? null;
   }
   const draft = await createPendingCard(ctx, sink, def, { ...plan, risk }, notice);
   return {
@@ -160,6 +156,23 @@ async function callWrite(ctx: ActionContext, def: WriteActionDef, input: Paramet
           ? "用户对该动作开启了免确认信任策略，但 1 分钟内自动执行次数已达上限，本次已转为待确认卡片（含变更对比）；请提示用户核对后确认，不要声称已经完成。"
           : "已在会话中发出待确认卡片（含变更对比）。只有用户本人点击「确认」后才会执行；请简短提示用户核对后确认，不要声称已经完成。",
   };
+}
+
+/**
+ * 本人为这个动作开启了免确认，而且目标只属于本人（发消息例外）时直接执行；不适用时返回 null，
+ * 每分钟次数用完时返回 notice，由调用方退回待确认卡。内置助手发消息走 override，不经过 callWrite，也调用这里。
+ */
+export async function executeTrusted(ctx: ActionContext, def: WriteActionDef, plan: ActionPlan): Promise<{ executed: unknown } | { notice: string } | null> {
+  const rule = await activeTrustRule(ctx, def.name);
+  const sink = rule && receiptSinkOf(ctx);
+  if (!rule || !sink) return null;
+  if (def.name !== TRUST_MESSAGE_ACTION && !(await isOwnTarget(ctx, def.name, plan))) return null;
+  try {
+    return { executed: await executeDirect(ctx, sink, def, plan, { trust: rule }) };
+  } catch (e) {
+    if (!(e instanceof TrustRateLimited)) throw e;
+    return { notice: `⚠️ 已触发信任策略限流保护：该动作 1 分钟内已自动执行 ${e.count} 次（上限 ${e.max} 次），本次转为待确认` };
+  }
 }
 
 /** 自动执行失败计入熔断；记录失败不能盖住原来的错误 */
@@ -205,7 +218,7 @@ async function createPendingCard(ctx: ActionContext, sink: ReceiptSink, def: Wri
     }),
   );
   await flush();
-  // 「AI 协作中心」待拍板角标实时 +1
+  // 「待我处理」角标实时 +1
   await publishAiPending(ctx.user.id);
   return result;
 }

@@ -78,10 +78,10 @@ describe("Phase 4 动作目录与风险分级", () => {
     assert.match(actionDescription("crm_record_payment"), /强确认/);
   });
 
-  it("信任分组：L3 永久锁定不可免确认；新增 L2 / 动态动作可开启；L1 个人偏好无需信任策略", () => {
+  it("信任分组：L3 永久锁定不可免确认；只影响本人时有用的才有开关", () => {
     for (const n of ["crm_convert_opportunity_to_order", "crm_record_payment", "oa_publish_announcement"]) assert.deepEqual([isTrustLockedAction(n), isTrustableAction(n)], [true, false], n);
-    for (const n of ["docs_insert_database_rows", "docs_move_document", "im_create_group", "pms_log_work_hours", "crm_update_contact", "oa_withdraw_approval"]) assert.equal(isTrustableAction(n), true, n);
-    assert.equal(isTrustableAction("im_update_conversation_pref"), false);
+    for (const n of ["docs_delete_database_row", "pms_create_milestone", "crm_update_contact"]) assert.equal(isTrustableAction(n), true, n);
+    for (const n of ["docs_insert_database_rows", "docs_move_document", "pms_log_work_hours", "im_create_group", "oa_withdraw_approval", "im_update_conversation_pref"]) assert.equal(isTrustableAction(n), false, n);
   });
 
   it("新增写动作都声明了复合计划可引用的产出，且都能作为计划步骤；参数都有中文标签", () => {

@@ -163,10 +163,7 @@ export const APPROVAL_FLOW_TEMPLATES: ApprovalFlowTemplate[] = [
       { name: "budget", label: "预算（元）", type: "number" },
       { name: "reason", label: "出差事由", type: "textarea", required: true },
     ],
-    steps: [
-      { name: "直属主管审批", approverType: "manager" },
-      { name: "总经理审批", approverType: "role", roleKey: "manager" },
-    ],
+    steps: [{ name: "直属主管审批", approverType: "manager" }],
   },
   {
     key: "general",
@@ -198,11 +195,12 @@ export const APPROVAL_FLOW_TEMPLATES: ApprovalFlowTemplate[] = [
     name: "工作流发布",
     category: "业务单据",
     icon: "🧩",
-    description: "工作流每次发布与回滚时自动发起，通过后切换当前版本",
+    description: "工作流发布与回滚需要审批时自动发起，通过后切换当前版本",
     system: true,
     formSchema: [
       { name: "version", label: "版本", type: "text" },
       { name: "runAs", label: "运行身份", type: "text" },
+      { name: "reviewReasons", label: "需要审批的原因", type: "textarea" },
       { name: "sideEffects", label: "有副作用的操作", type: "textarea" },
       { name: "contents", label: "脚本、SQL、等待与子流程", type: "textarea" },
       { name: "unattended", label: "无人值守时", type: "textarea" },
@@ -251,11 +249,11 @@ export async function ensureWorkspaceDefaults(client: DbClient) {
   }
 }
 
-/** 工作流改名前的默认说明 */
-const OLD_PUBLISH_DESCRIPTION = "AI 工作流每次发布与回滚时自动发起，通过后切换当前版本";
+/** 以前的默认说明 */
+const OLD_PUBLISH_DESCRIPTIONS = ["AI 工作流每次发布与回滚时自动发起，通过后切换当前版本", "工作流每次发布与回滚时自动发起，通过后切换当前版本"];
 
 /** 已有的库里，还是旧默认值的说明换成新名称；管理员改过的不动。可重复执行 */
 export async function refreshRenamedDefaults(client: DbClient) {
   const flow = APPROVAL_FLOW_TEMPLATES.find((f) => f.key === "workflow_publish")!;
-  await client.approvalFlow.updateMany({ where: { key: flow.key, description: OLD_PUBLISH_DESCRIPTION }, data: { description: flow.description } });
+  await client.approvalFlow.updateMany({ where: { key: flow.key, description: { in: OLD_PUBLISH_DESCRIPTIONS } }, data: { description: flow.description } });
 }

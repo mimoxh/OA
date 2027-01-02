@@ -1,9 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { ArrowUpRight, Copy, Trash2, X } from "lucide-react";
 import { Button, IconButton } from "@/components/ui/button";
 import { Checkbox, Label, Select } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { botSettingsHref } from "@/lib/bots/settings-shared";
 import { aiModeOf, switchAiMode, type AiMode } from "@/lib/workflow/core/ai-mode";
 import { ACTION_MODULE_META, moduleIssues, moduleOfAction } from "@/lib/workflow/core/action-modules";
 import { typeName, typeOfDecl } from "@/lib/workflow/core/expression/value-type";
@@ -283,7 +285,19 @@ function AiConfig({ node, update }: { node: NodeOf<"ai">; update: Update }) {
           label="助手"
           required
           value={config.agentId ?? ""}
-          hint={agents.length ? "运行时按运行身份判断能否使用。" : "你还没有可用的助手，可以在「AI 协作中心」创建，或请管理员共享。暂不支持 Hermes 助手。"}
+          hint={
+            agents.length ? (
+              "运行时按运行身份判断能否使用。"
+            ) : (
+              <>
+                你还没有可用的助手，可以在
+                <Link href={botSettingsHref({ kind: "ai", create: "ai" })} target="_blank" className="text-ink underline underline-offset-2">
+                  我的机器人
+                </Link>
+                创建，或请管理员共享。暂不支持 Hermes 助手。
+              </>
+            )
+          }
           onChange={(id) => set({ agentId: id || undefined, modelId: keepModel(agents.find((a) => a.id === id)) }, "agentId")}
         >
           <option value="">选择助手</option>

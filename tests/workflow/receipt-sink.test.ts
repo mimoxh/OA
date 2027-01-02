@@ -127,7 +127,7 @@ describe("没有 ai:use、也没有任何 AI 助手", () => {
   });
 
   for (const [risk, node, count] of [["L2", L2, () => db.task.count()], ["L3", L3, () => db.announcement.count()]] as const) {
-    it(`${risk} 进入审批待办，本人确认后立即唤醒并继续`, async () => {
+    it(`${risk} 进入待我处理，本人确认后立即唤醒并继续`, async () => {
       const r = await run(flow(node));
       const draft = await theDraft();
       assert.deepEqual([r.status, r.w?.waitKind, r.w?.waitRefId, draft.riskLevel, draft.status, draft.conversationId, await count()], ["WAITING", "ai_draft", draft.id, risk, "PENDING", null, 0], r.why);
@@ -296,7 +296,7 @@ describe("收件箱", () => {
     for (const m of cards) assert.ok(!`${m.content}${m.text}`.includes(SECRET));
   });
 
-  it("审批待办：本人看到可操作的卡片，他人与超级管理员看不到", async () => {
+  it("待我处理：本人看到可操作的卡片，他人与超级管理员看不到", async () => {
     await run(flow(L3));
     const mine = await page("editor", "todo");
     assert.ok(mine.has("data-ai-action"), mine.text);
@@ -305,15 +305,17 @@ describe("收件箱", () => {
     for (const who of ["other", "boss"]) {
       const theirs = await page(who, "todo");
       assert.ok(!theirs.has("data-ai-action") && !theirs.text.includes(SECRET), who);
-      assert.match(theirs.text, /没有待你确认的操作/);
+      assert.match(theirs.text, /没有待你处理的事项/);
     }
   });
 
-  it("页签常驻，工作流通知里有回执与撤销；处理完的不留在待办", async () => {
+  it("页签常驻，已执行与工作流通知里都能撤销；处理完的不留在待办", async () => {
     await run(flow(L1));
     const all = await page("editor");
-    for (const tab of ["全部", "未读", "审批待办", "工作流通知"]) assert.ok(all.text.includes(tab), tab);
+    for (const tab of ["待我处理", "未读通知", "全部通知", "已执行"]) assert.ok(all.text.includes(tab), tab);
+    assert.ok((await page("editor", "done")).has("data-activity-undo"));
     const notes = await page("editor", "workflow");
+    assert.ok(notes.text.includes("工作流通知"), "旧通知链到的页签仍能打开");
     assert.ok(notes.has("data-ai-undo"));
     assert.ok(notes.has("data-inbox-row"));
     assert.ok(!(await page("editor", "todo")).has("data-ai-action"));

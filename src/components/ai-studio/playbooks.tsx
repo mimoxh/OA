@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import { openAiStudio } from "./studio-provider";
 
 /**
- * 高频协作场景模板卡片：「AI 协作中心」首页（点击后打开 AI Studio 侧栏并发送结构化引导提示词）与侧栏空状态 / 模板面板（直接发送）共用。
+ * 高频协作场景模板卡片：AI Studio 侧栏的空状态与模板面板共用。
  * keys 为服务端按当前用户权限筛出的模板。
  */
 export function PlaybookGrid({
@@ -58,19 +58,5 @@ export function PlaybookGrid({
         </button>
       ))}
     </div>
-  );
-}
-
-/** 「AI 协作中心」首页的场景模板区 */
-export function StudioPlaybooksSection({ keys }: { keys: readonly string[] }) {
-  if (!keys.length) return null;
-  return (
-    <section className="mt-6 min-w-0" data-studio-playbook-section>
-      <div className="mb-2.5 flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-        <h2 className="text-[13.5px] font-semibold tracking-[-0.01em] text-ink-3">高频协作场景模板</h2>
-        <span className="min-w-0 break-words text-[12px] text-ink-4">一键交给 AI Studio：读取数据后生成多步复合计划卡，由你勾选批准后执行</span>
-      </div>
-      <PlaybookGrid keys={keys} />
-    </section>
   );
 }

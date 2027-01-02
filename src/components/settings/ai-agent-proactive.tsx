@@ -29,8 +29,12 @@ import {
   type ProactiveTaskMode,
   type ProactiveTaskView,
 } from "@/lib/ai/agent-proactive-shared";
+import { INSPECTION_TEMPLATES, type InspectionTemplate } from "@/lib/ai/studio/center-shared";
+import { aiActionMeta } from "@/lib/ai/actions/catalog";
+import { WORKFLOW_TODO_HREF } from "@/lib/inbox/shared";
 import { PUSH_CONTENT_MAX, PUSH_TITLE_MAX, pushTargetDisplay } from "@/lib/bots/push-shared";
 import {
+  applyInspectionTemplateAction,
   createProactiveTaskAction,
   deleteProactiveTaskAction,
   runProactiveTaskNowAction,
@@ -310,7 +314,7 @@ function TaskForm({ view, task, onDone, onCancel, refresh }: { view: ProactiveCo
       </Field>
       {d.mode === "PROMPT" && (
         <p className="-mt-1 text-xs leading-relaxed text-ink-3">
-          以你的权限运行助手：可调用只读查询工具；助手启用的写动作只生成待拍板卡片（发到与你的私聊并汇聚到「AI 协作中心」），确认后才执行；确有需要时最多创建 1 条一次性跟进提醒，最长 60 秒。
+          以你的权限运行助手：可调用只读查询工具；助手启用的写动作只生成待拍板卡片（发到与你的私聊并列在收件箱「待我处理」），确认后才执行；确有需要时最多创建 1 条一次性跟进提醒，最长 60 秒。
         </p>
       )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -336,12 +340,14 @@ function TaskForm({ view, task, onDone, onCancel, refresh }: { view: ProactiveCo
 
 function TaskRow({
   task,
+  pendingCards,
   canDelete,
   onChanged,
   onEdit,
   refresh,
 }: {
   task: ProactiveTaskView;
+  pendingCards: number;
   canDelete: boolean;
   onChanged: () => void;
   onEdit: () => void;
@@ -389,6 +395,11 @@ function TaskRow({
                 查看会话
               </Link>
             )}
+            {pendingCards > 0 && (
+              <Link href={`${WORKFLOW_TODO_HREF}&source=schedule`} className="text-ink underline decoration-line-strong underline-offset-2" data-proactive-pending>
+                <span className="font-mono">{pendingCards}</span> 张卡片待你处理
+              </Link>
+            )}
           </div>
           {task.lastError && task.lastStatus !== "SENT" && <div className="mt-0.5 break-words text-xs text-danger" data-proactive-error>{task.lastError}</div>}
         </div>
@@ -412,7 +423,8 @@ function TaskRow({
                   void run(() => runProactiveTaskNowAction(task.id), {
                     refresh,
                     onSuccess: (r) => {
-                      if (r.status === "SENT") toast.success(r.deduplicated ? "相同内容已发送过" : "已执行并发送");
+                      if (r.produced) toast.success(`已执行，生成 ${r.produced} 张卡片待你处理`);
+                      else if (r.status === "SENT") toast.success(r.deduplicated ? "相同内容已发送过" : "已执行并发送");
                       else if (r.status === "SKIPPED") toast.info(`助手回复 ${PROACTIVE_NO_PUSH}，本次未发送`);
                       else toast.error(r.error ?? "执行失败");
                       onChanged();
@@ -447,6 +459,41 @@ function TaskRow({
         </div>
       )}
     </li>
+  );
+}
+
+/** 巡检模板：一键建好每日 / 每周的定时任务，之后可以编辑 */
+function Templates({ view, reload, refresh }: { view: ProactiveConfigView; reload: () => void; refresh: boolean }) {
+  const { run, pending } = useAction();
+  const missing = (t: InspectionTemplate) => t.tools.filter((n) => !view.tools.includes(n)).map((n) => aiActionMeta(n)?.label ?? n);
+  const added = new Set(view.tasks.filter((t) => t.mine).map((t) => t.name));
+  return (
+    <section className="min-w-0 pt-4" data-inspection-templates>
+      <h3 className="text-[13px] font-medium text-ink">巡检模板</h3>
+      <p className="mt-0.5 text-xs leading-relaxed text-ink-3">按你的权限定时检查并汇报。需要修改数据时只生成卡片，你在收件箱「待我处理」里确认后才执行。</p>
+      <ul className="mt-2 border-t border-line">
+        {INSPECTION_TEMPLATES.map((t) => {
+          const lacks = missing(t);
+          return (
+            <li key={t.key} className="flex min-w-0 items-start gap-3 border-b border-line py-2.5" data-inspection-template={t.key}>
+              <div className="min-w-0 flex-1">
+                <div className="text-[13px] font-medium text-ink">{t.name}</div>
+                <div className="mt-0.5 text-xs leading-relaxed text-ink-3">{t.description}</div>
+                {lacks.length > 0 && <div className="mt-0.5 text-xs text-ink-2">助手没有启用{lacks.join("、")}，只能汇报相关内容</div>}
+              </div>
+              <Button
+                size="sm"
+                disabled={pending || !view.agentEnabled || added.has(t.name)}
+                onClick={() => void run(() => applyInspectionTemplateAction(view.agentId, t.key), { refresh, success: `已添加「${t.name}」`, onSuccess: reload })}
+                data-template-apply
+              >
+                {added.has(t.name) ? "已添加" : "添加"}
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 
@@ -488,6 +535,7 @@ export function TasksPanel({ view, reload, refresh }: { view: ProactiveConfigVie
             <TaskRow
               key={t.id}
               task={t}
+              pendingCards={view.pendingCards[t.id] ?? 0}
               canDelete={t.editable || (view.manageable && !t.personal)}
               refresh={refresh}
               onChanged={reload}
@@ -500,6 +548,7 @@ export function TasksPanel({ view, reload, refresh }: { view: ProactiveConfigVie
           还没有定时任务。也可以直接在聊天里对助手说「每天 9 点提醒我看日报」或「每周五 17 点帮我汇总进展发到群里」。
         </div>
       )}
+      {canCreate && <Templates view={view} reload={reload} refresh={refresh} />}
     </div>
   );
 }

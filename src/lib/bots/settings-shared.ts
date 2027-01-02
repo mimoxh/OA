@@ -41,7 +41,7 @@ export function botSettingsHref(opts: { kind?: BotKind; create?: "webhook" | "ai
 type Query = Record<string, string | string[] | undefined>;
 const one = (v: string | string[] | undefined) => (typeof v === "string" && v ? v : undefined);
 
-const AI_SERVICE_TABS = ["hermes", "providers", "mcp"] as const;
+const AI_SERVICE_TABS = ["hermes", "providers", "mcp", "trust"] as const;
 export type AiServiceTab = (typeof AI_SERVICE_TABS)[number];
 
 /** /settings/ai 现存的页签；null 表示请求的是已迁走的「Agent」页签（含不带 tab 的旧地址） */

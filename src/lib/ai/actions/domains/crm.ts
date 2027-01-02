@@ -32,6 +32,11 @@ async function findCustomer(ctx: ActionContext, q: string) {
   return pickOne(rows, q, "客户");
 }
 
+/** 本人负责的客户 */
+const ownsCustomer = async (ctx: ActionContext, id: string) => !!(await ctx.client.customer.findFirst({ where: { id, ownerId: ctx.user.id }, select: { id: true } }));
+/** 本人负责的商机，客户也由本人负责：赢单会改客户状态 */
+const ownsOpportunity = async (ctx: ActionContext, o: { ownerId: string | null; customerId: string }) => o.ownerId === ctx.user.id && (await ownsCustomer(ctx, o.customerId));
+
 async function findOpportunity(ctx: ActionContext, q: string) {
   const scope = await opportunityScopeWhere(ctx.client, ctx.user);
   const rows = await ctx.client.opportunity.findMany({
@@ -245,6 +250,7 @@ const upsertCustomer = defineWriteAction({
     const name = patch.name ?? existing?.name ?? "";
     return {
       risk: "L2",
+      ownTarget: (!existing || existing.ownerId === ctx.user.id) && (patch.ownerId ?? ctx.user.id) === ctx.user.id,
       payload: { customerId: existing?.id ?? null, name, patch, contact } satisfies CustomerPayload,
       preview: {
         title: existing ? `更新客户「${existing.name}」` : `新建客户「${name}」`,
@@ -307,6 +313,7 @@ const upsertOpportunity = defineWriteAction({
       );
       return {
         risk: "L2",
+        ownTarget: await ownsOpportunity(ctx, { ownerId: create.ownerId ?? null, customerId: customer.id }),
         payload: { opportunityId: null, name: create.name, create, patch: {} } satisfies OppPayload,
         preview: { title: `新建商机「${create.name}」`, summary: customer.name, diff, confirmLabel: "确认新建" },
         context: { entityType: "customer", entityId: customer.id },
@@ -341,6 +348,7 @@ const upsertOpportunity = defineWriteAction({
     if (!diff.length) throw new ToolDenied("没有需要修改的字段（与当前值相同）");
     return {
       risk: "L2",
+      ownTarget: !patch.ownerId && (await ownsOpportunity(ctx, o)) && (!patch.customerId || (await ownsCustomer(ctx, patch.customerId))),
       payload: { opportunityId: o.id, name: o.name, create: null, patch } satisfies OppPayload,
       preview: { title: `更新商机「${o.name}」`, summary: `${o.customer.name} · ${stageLabel(o.stage)}`, diff, href: oppHref(o.id), confirmLabel: "确认更新" },
       context: { entityType: "opportunity", entityId: o.id },
@@ -373,6 +381,7 @@ const changeStage = defineWriteAction({
     if (input.stage === "LOST" && !input.reason?.trim()) throw new ToolDenied("输单必须填写原因 reason");
     return {
       risk: "L2",
+      ownTarget: await ownsOpportunity(ctx, o),
       payload: { opportunityId: o.id, name: o.name, stage: input.stage, reason: input.reason?.trim() || null },
       preview: {
         title: `推进商机「${o.name}」`,
@@ -433,6 +442,7 @@ const createFollowUp = defineWriteAction({
     const p = await prepareFollowUpDraft(ctx, input);
     return {
       risk: "L2",
+      ownTarget: await ownsCustomer(ctx, p.customerId),
       payload: p,
       preview: {
         title: p.title,
@@ -493,6 +503,7 @@ const createContact = defineWriteAction({
     const primary = data.isPrimary || count === 0;
     return {
       risk: "L2",
+      ownTarget: c.ownerId === ctx.user.id,
       payload: { customerId: c.id, customerName: c.name, contact: data },
       preview: {
         title: `新建联系人「${data.name}」`,
@@ -557,6 +568,7 @@ const updateContact = defineWriteAction({
     if (!diff.length) throw new ToolDenied("没有需要修改的字段（与当前值相同）");
     return {
       risk: "L2",
+      ownTarget: await ownsCustomer(ctx, ct.customerId),
       payload: { contactId: ct.id, customerId: ct.customerId, before: { name: ct.name, title: ct.title, phone: ct.phone, email: ct.email }, contact: next },
       preview: { title: `更新联系人「${ct.name}」`, summary: ct.customer.name, diff, href: customerHref(ct.customerId), confirmLabel: "确认更新" },
       context: { entityType: "customer", entityId: ct.customerId },

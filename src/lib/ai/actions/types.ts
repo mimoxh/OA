@@ -41,6 +41,8 @@ export type ActionPreview = {
 
 export type ActionPlan<P = unknown> = {
   risk: WriteRisk;
+  /** 只影响本人独占的对象。个人信任策略（免确认）只在它为真时生效，没写按涉及他人处理，仍要本人确认 */
+  ownTarget?: boolean;
   /** 可 JSON 序列化的规范化参数：确认时按它执行 */
   payload: P;
   preview: ActionPreview;

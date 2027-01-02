@@ -1,6 +1,7 @@
 /** 版本与送审的类型和文案，页面与服务端共用 */
 import { aiActionMeta } from "@/lib/ai/actions/catalog";
 import type { StatusMeta } from "@/lib/labels";
+import type { PublishTier } from "./publish-tier";
 import { ACTION_MODULE_META, isActionModule, type ActionModule } from "./core/action-modules";
 import { DATABASE_ACCESS_LABELS, type DatabaseAccessMode } from "./connect/databases-shared";
 
@@ -112,6 +113,9 @@ export const REVIEW_KIND: Record<ReviewItem["kind"], string> = { js: "JS 脚本"
 export const REVIEW_FIELD = { name: "contents", label: "脚本、SQL、等待与子流程", type: "textarea" } as const;
 export const REVIEW_ITEMS_KEY = "contentItems";
 
+/** 为什么要审批，逐行列出。以前安装的库里表单没有这一项，详情页另外补上 */
+export const REASONS_FIELD = { name: "reviewReasons", label: "需要审批的原因", type: "textarea" } as const;
+
 /** 没有或结构不对时为 null，改为显示文字字段 */
 export function readReviewItems(formData: Record<string, unknown>): ReviewItem[] | null {
   const items = formData[REVIEW_ITEMS_KEY];
@@ -151,6 +155,7 @@ export type PublishPreview = {
   nextVersion: number;
   /** 回滚时为来源版本号 */
   rollbackFrom: number | null;
+  tier: PublishTier;
   /** 运行身份固定为提交发布的人 */
   runAs: Person;
   sideEffects: SideEffectItem[];
@@ -169,6 +174,9 @@ export type WorkflowVersionItem = {
   /** 账号已删除时为 null */
   submittedBy: Person | null;
   createdAt: Date;
+  /** 免审与回滚例外没有审批单 */
   approvalId: string | null;
+  /** 免审的依据、修改说明与回滚来源，整句 */
+  exemption: string | null;
   canRollback: boolean;
 };

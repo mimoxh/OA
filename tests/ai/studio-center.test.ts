@@ -1,5 +1,5 @@
-// AI 协作中心（/studio）：待拍板收件箱聚合与筛选、导航角标计数、来源识别（含历史 studio 话题）、跨用户严格隔离、
-// 执行轨迹与一键撤销、计划步骤撤销入口、多智能体与本人巡检、概览统计与巡检模板
+// AI 与工作流的待处理卡片、执行记录：聚合与筛选、角标计数、来源识别（含历史 studio 话题）、跨用户严格隔离、撤销、
+// 计划步骤撤销入口、本人巡检的待处理数与巡检模板
 import "./setup-db";
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
@@ -10,11 +10,12 @@ import { undoActionDraft } from "@/lib/ai/actions/gateway";
 import { approveActionPlan, PlanError } from "@/lib/ai/actions/plan";
 import { setTrustPolicy } from "@/lib/ai/actions/trust";
 import { actionDef } from "@/lib/ai/actions/registry";
-import { createProactiveTask } from "@/lib/ai/agent-proactive";
+import { createProactiveTask, loadProactiveView } from "@/lib/ai/agent-proactive";
 import { normalizeSchedule } from "@/lib/ai/agent-proactive";
 import { openStudioSession } from "@/lib/ai/studio/sessions";
-import { countPending, filterInbox, loadActivityStream, loadAgentsCenter, loadPendingInbox, loadStudioOverview } from "@/lib/ai/studio/center";
-import { domainOfAction, effectiveSource, entityHref, INSPECTION_TEMPLATES, moduleOfDomain, parseStudioTab, STUDIO_MODULES } from "@/lib/ai/studio/center-shared";
+import { loadActivityStream, loadPendingInbox } from "@/lib/ai/studio/center";
+import { countInbox, filterPending, loadPendingItems } from "@/lib/inbox/pending";
+import { domainOfAction, effectiveSource, entityHref, INSPECTION_TEMPLATES, moduleOfDomain, STUDIO_MODULES } from "@/lib/ai/studio/center-shared";
 import { setupGateway, type Fixture } from "./gateway-fixture";
 
 let f: Fixture;
@@ -64,6 +65,8 @@ before(async () => {
 
 after(() => f.close());
 
+const countPending = async (userId: string) => (await countInbox(db, { id: userId, permissions: FULL })).pending;
+
 describe("待我拍板收件箱与角标", () => {
   it("聚合本人全部待处理单步卡与复合计划卡（最近在前），卡片按草稿 / 计划实时重算；角标计数一致", async () => {
     const inbox = await loadPendingInbox(db, ids.alice);
@@ -82,8 +85,8 @@ describe("待我拍板收件箱与角标", () => {
     assert.equal(plan.card.template, "ai_plan");
     assert.deepEqual(plan.modules, ["pms"]);
     assert.equal(plan.agent?.id, f.agentId);
-    const count = await countPending(db, ids.alice);
-    assert.deepEqual(count, { total: inbox.items.length, drafts: inbox.items.length - 1, plans: 1 });
+    // 审批单与 AI 对它的处理建议合并，件数不变
+    assert.equal(await countPending(ids.alice), inbox.items.length);
   });
 
   it("来源识别与筛选：AI Studio 侧栏话题（含历史 source = im 的卡片）记为 studio；按来源 / 业务模块筛选", async () => {
@@ -95,16 +98,17 @@ describe("待我拍板收件箱与角标", () => {
     assert.equal(by(ids.legacyStudioDraft).source, "studio");
     assert.equal(by(ids.studioDraft).conversation?.studio, true);
     assert.equal(by(ids.stageDraft).source, "im");
-    assert.deepEqual(filterInbox(inbox.items, { source: "studio" }).map((i) => i.id).sort(), [ids.studioDraft, ids.legacyStudioDraft].sort());
-    assert.ok(filterInbox(inbox.items, { module: "crm" }).every((i) => i.modules.includes("crm")));
-    assert.deepEqual(filterInbox(inbox.items, { source: "im", module: "pms" }).map((i) => i.id), [ids.plan]);
-    assert.equal(filterInbox(inbox.items, { source: "mcp" }).length, 0);
+    const items = await loadPendingItems(db, { id: ids.alice, permissions: FULL });
+    assert.deepEqual(filterPending(items, { source: "studio" }).map((i) => i.id).sort(), [ids.studioDraft, ids.legacyStudioDraft].sort());
+    assert.ok(filterPending(items, { module: "crm" }).every((i) => i.kind === "ai" && i.item.modules.includes("crm")));
+    assert.deepEqual(filterPending(items, { source: "im", module: "pms" }).map((i) => i.id), [ids.plan]);
+    assert.equal(filterPending(items, { source: "mcp" }).length, 0);
   });
 
   it("跨用户严格隔离：bob 与超级管理员都看不到 alice 的待拍板卡；他人不能确认、拒绝、批准或撤销", async () => {
     assert.deepEqual((await loadPendingInbox(db, ids.bob)).items.map((i) => i.id), [ids.bobDraft]);
     assert.equal((await loadPendingInbox(db, ids.admin)).items.length, 0, "超级管理员默认同样只看本人的");
-    assert.equal((await countPending(db, ids.admin)).total, 0);
+    assert.equal(await countPending(ids.admin), 0);
     await assert.rejects(confirmDraft(db, ids.stageDraft, ids.bob), /只有草稿发起人本人/);
     await assert.rejects(confirmDraft(db, ids.decideDraft, ids.admin, { strong: true }), /只有草稿发起人本人/);
     await assert.rejects(cancelDraft(db, ids.stageDraft, ids.bob), /只有草稿发起人本人/);
@@ -114,15 +118,15 @@ describe("待我拍板收件箱与角标", () => {
   });
 
   it("就地批准后移出收件箱、角标递减，业务数据生效；L3 强确认卡缺少二次确认时服务端拒绝", async () => {
-    const before = (await countPending(db, ids.alice)).total;
+    const before = await countPending(ids.alice);
     const r = await confirmDraft(db, ids.stageDraft, ids.alice);
     assert.equal(r.status, "CONFIRMED", r.error ?? "");
     assert.equal((await db.opportunity.findUniqueOrThrow({ where: { id: ids.opp } })).stage, "NEGOTIATION");
     await assert.rejects(confirmDraft(db, ids.decideDraft, ids.alice), /二次确认/);
-    assert.equal((await countPending(db, ids.alice)).total, before - 1, "未强确认的 L3 卡仍留在收件箱");
+    assert.equal(await countPending(ids.alice), before - 1, "未强确认的 L3 卡仍留在收件箱");
     const ok = await confirmDraft(db, ids.decideDraft, ids.alice, { strong: true });
     assert.equal(ok.status, "CONFIRMED", ok.error ?? "");
-    assert.equal((await countPending(db, ids.alice)).total, before - 2);
+    assert.equal(await countPending(ids.alice), before - 2);
     assert.ok(!(await loadPendingInbox(db, ids.alice)).items.some((i) => i.id === ids.stageDraft || i.id === ids.decideDraft));
   });
 });
@@ -170,34 +174,19 @@ describe("执行轨迹与撤销流", () => {
   });
 });
 
-describe("多智能体与巡检、概览", () => {
-  it("列出可用助手（能力标签、读写数量）；只列本人名下的巡检任务及其待拍板数", async () => {
+describe("本人的定时巡检", () => {
+  it("助手设置里只列本人的巡检任务及其待处理卡片数，并给出助手启用的动作", async () => {
     const viewerA = (await loadAiViewer(db, ids.alice))!;
     const viewerB = (await loadAiViewer(db, ids.bob))!;
     const mine = await createProactiveTask(db, viewerA, f.agentId, { name: "Alice 巡检", scheduleKind: "DAILY", timeOfDay: "09:00", mode: "PROMPT", prompt: "巡检", targetKind: "SELF" });
     await createProactiveTask(db, viewerB, f.agentId, { name: "Bob 巡检", scheduleKind: "DAILY", timeOfDay: "09:00", mode: "PROMPT", prompt: "巡检", targetKind: "SELF" });
     await db.aiActionDraft.update({ where: { id: ids.studioDraft }, data: { reminderId: mine.id } });
-    const center = await loadAgentsCenter(db, viewerA);
-    const agent = center.agents.find((a) => a.id === f.agentId)!;
-    assert.equal(agent.kind, "ai");
-    assert.equal(agent.canInspect, true);
-    assert.ok(agent.writeCount > 0 && agent.readCount > 0 && agent.planEnabled);
-    assert.ok(["crm", "pms", "docs"].every((k) => agent.capabilities.some((c) => c.key === k)));
-    assert.deepEqual(center.inspections.map((t) => t.name), ["Alice 巡检"]);
-    assert.equal(center.inspections[0].pending, 1);
-    assert.equal(center.inspections[0].mine, true);
-    assert.deepEqual((await loadAgentsCenter(db, viewerB)).inspections.map((t) => t.name), ["Bob 巡检"]);
-  });
-
-  it("概览：待拍板、今日已执行、可撤销、已开启免确认与启用中的巡检数量", async () => {
-    const o = await loadStudioOverview(db, ids.alice);
-    assert.equal(o.pending, (await countPending(db, ids.alice)).total);
-    assert.ok(o.executedToday >= 4, `今日执行 ${o.executedToday}`);
-    assert.ok(o.undoable >= 3, `可撤销 ${o.undoable}`);
-    assert.equal(o.trusted, 1);
-    assert.equal(o.inspections, 1);
-    const b = await loadStudioOverview(db, ids.bob);
-    assert.deepEqual([b.trusted, b.inspections], [0, 1]);
+    const view = await loadProactiveView(db, viewerA, f.agentId);
+    assert.deepEqual(view.tasks.map((t) => [t.name, t.mine]), [["Alice 巡检", true]]);
+    assert.deepEqual(view.pendingCards, { [mine.id]: 1 });
+    assert.ok(view.tools.includes("pms_update_task"));
+    const other = await loadProactiveView(db, viewerB, f.agentId);
+    assert.deepEqual([other.tasks.map((t) => t.name), other.pendingCards], [["Bob 巡检"], {}]);
   });
 
   it("巡检模板与共享工具函数：模板动作均已注册、定时设置有效；模块 / 来源 / 链接映射", () => {
@@ -214,6 +203,5 @@ describe("多智能体与巡检、概览", () => {
     assert.deepEqual([effectiveSource("im", true), effectiveSource("im", false), effectiveSource("schedule", false), effectiveSource("weird", false)], ["studio", "im", "schedule", "im"]);
     assert.equal(entityHref("opportunity", "o1"), "/crm/opportunities/o1");
     assert.equal(entityHref("unknown", "x"), null);
-    assert.deepEqual([parseStudioTab("trust"), parseStudioTab("bogus"), parseStudioTab(undefined)], ["trust", "inbox", "inbox"]);
   });
 });

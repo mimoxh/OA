@@ -8,6 +8,8 @@ import type { CurrentUser } from "@/lib/auth/dal";
 import { parseInput } from "@/lib/oa/validate";
 import { createProactiveTask, deleteProactiveTask, loadProactiveView, saveProactiveConfig, sendProactiveMessage, setProactiveTaskEnabled, updateProactiveTask, type ProactiveConfigInput, type ProactiveSendInput, type ProactiveTaskInput } from "@/lib/ai/agent-proactive";
 import { runProactiveTaskNow } from "@/lib/ai/agent-proactive-scheduler";
+import { countProduced } from "@/lib/ai/studio/pending";
+import { inspectionTemplate } from "@/lib/ai/studio/center-shared";
 import { canManageSharedAi, canUseAi } from "@/lib/ai/visibility";
 
 /**
@@ -85,12 +87,26 @@ export async function deleteProactiveTaskAction(taskId: string) {
   });
 }
 
+/** 套用巡检模板：以本人身份新建发到本人私聊的定时任务，写操作只生成等本人确认的卡片 */
+export async function applyInspectionTemplateAction(agentId: string, template: string) {
+  return runAction("ai:use", async (user) => {
+    const t = inspectionTemplate(parseInput(z.string().max(40), template));
+    if (!t) throw new Error("巡检模板不存在");
+    const { name, scheduleKind, timeOfDay, weekdays, prompt } = t;
+    const r = await createProactiveTask(db, user, parseInput(id, agentId), { name, scheduleKind, timeOfDay, weekdays, mode: "PROMPT", prompt, targetKind: "SELF", enabled: true }, new Date(), "套用巡检模板");
+    revalidate();
+    return r;
+  });
+}
+
 /** 立即执行一次：不改变下一次计划时间，结果写回任务的「上次结果」 */
 export async function runProactiveTaskNowAction(taskId: string) {
   return runAction(null, async (user) => {
     requireAi(user);
-    const r = await runProactiveTaskNow(db, user, parseInput(id, taskId));
+    const taskKey = parseInput(id, taskId);
+    const since = new Date();
+    const r = await runProactiveTaskNow(db, user, taskKey, since);
     revalidate();
-    return r;
+    return { ...r, produced: await countProduced(db, user.id, taskKey, since) };
   });
 }

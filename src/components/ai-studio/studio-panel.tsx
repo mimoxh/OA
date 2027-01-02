@@ -250,7 +250,7 @@ function StudioBody({ me, onClose }: { me: UserLite; onClose: () => void }) {
     void open(agentId, { conversationId: store.get(sessionKey(agentId)) });
   }, [agentId, open]);
 
-  // 「AI 协作中心」唤起指定助手 / 跳回原话题：助手列表就绪后切换（话题不存在或无权访问时回到该助手最近的话题）
+  // 收件箱等页面唤起指定助手 / 跳回原话题：助手列表就绪后切换（话题不存在或无权访问时回到该助手最近的话题）
   const target = studio.target;
   useEffect(() => {
     if (!target || !agents) return;

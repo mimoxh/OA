@@ -295,7 +295,7 @@ export const AI_ACTION_DEFS = [
   { name: "workflow_get_run", domain: "workflow", label: "查看流程运行", emoji: "🧾", access: "read", risk: "L0", description: "一次运行的状态与各节点结果；节点输入输出只有发起人与运行身份本人能看", legacyAliases: [] },
   { name: "workflow_create_draft", domain: "workflow", label: "新建流程草稿", emoji: "🆕", access: "write", risk: "L2", description: "新建一个只有开始与结束节点的流程草稿，之后用 workflow_patch_draft 修改", legacyAliases: [] },
   { name: "workflow_patch_draft", domain: "workflow", label: "修改流程草稿", emoji: "🛠️", access: "write", risk: "dynamic", riskHint: "本人独占的草稿 L1 直接执行，10 分钟内可撤销；有其他成员的 L2 确认后执行", riskRange: ["L1", "L2"], description: "按一组增删改操作修改流程草稿，全部成立才写入；不影响已发布的版本", legacyAliases: [] },
-  { name: "workflow_submit_version", domain: "workflow", label: "提交流程发布", emoji: "🚀", access: "write", risk: "L3", description: "把当前草稿提交发布审批，审批通过后生效（之后会以提交人的身份自动运行，永久强确认）", legacyAliases: [] },
+  { name: "workflow_submit_version", domain: "workflow", label: "提交流程发布", emoji: "🚀", access: "write", risk: "L3", description: "发布当前草稿：只有本人使用且没有外部调用与业务写入的直接生效，其余提交审批、通过后生效（之后会以提交人的身份自动运行，永久强确认）", legacyAliases: [] },
   { name: "workflow_start_run", domain: "workflow", label: "正式运行流程", emoji: "▶️", access: "write", risk: "L3", description: "以本人身份手动运行已发布的版本，会真实写入数据、调用外部接口（永久强确认）", legacyAliases: [] },
   // ── 多步复合计划 ──
   {

@@ -110,6 +110,10 @@ export type ProactiveConfigView = PushSettingsView & {
   personalTaskLimit: number;
   myActivePersonalTasks: number;
   timezone: string;
+  /** 本人各任务还有几张卡片等确认：任务 id → 数量 */
+  pendingCards: Record<string, number>;
+  /** 助手启用的动作名：巡检模板据此提示缺少的能力 */
+  tools: string[];
 };
 
 export type ProactiveSummary = { enabled: boolean; taskCount: number };

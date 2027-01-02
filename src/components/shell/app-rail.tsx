@@ -8,7 +8,6 @@ import {
   ArrowDown,
   ArrowUp,
   BookUser,
-  BotMessageSquare,
   CalendarDays,
   Ellipsis,
   ExternalLink,
@@ -46,7 +45,8 @@ import { workflowHref } from "@/lib/workflow/href";
 import { logout } from "@/app/login/actions";
 import { openCommandPalette } from "./command-palette";
 import { RailMore } from "./rail-more";
-import { useUnreadCount } from "./use-unread";
+import { WORKFLOW_TODO_HREF } from "@/lib/inbox/shared";
+import { useInboxCount } from "./use-inbox-count";
 import { resetIm, useTotalUnread } from "@/components/im/store";
 import { stopRealtime } from "@/components/realtime/provider";
 import { setDesktopUnreadBadge } from "@/lib/desktop-bridge";
@@ -58,7 +58,6 @@ import type { RailProject, RailRecentDoc } from "@/lib/shell/rail";
 import { RECENT_DOC_EVENT } from "./rail-events";
 import { MobileTabBar } from "@/components/mobile/mobile-tab-bar";
 import { useAiStudio } from "@/components/ai-studio/studio-provider";
-import { useAiPendingCount } from "@/components/ai-studio/pending-count";
 import { useOrcaPendingCount } from "@/components/orca/orca-pending-count";
 import { useBrowser } from "@/components/browser/browser-store";
 import { RailWebSection } from "@/components/browser/rail-web-section";
@@ -233,10 +232,8 @@ export function AppRail({
   const studio = useAiStudio();
   const browser = useBrowser();
   const browserActive = Boolean(browser?.activeTabId);
-  const unread = useUnreadCount();
+  const inboxCount = useInboxCount();
   const imUnread = useTotalUnread();
-  // 「AI 协作」角标：本人待拍板的单步卡 + 复合计划卡（ai.pending / ai.changed 实时刷新）
-  const aiPending = useAiPendingCount(!!studio?.enabled);
   const orcaPending = useOrcaPendingCount(showOrca);
   const [expanded, setExpanded] = useState(false);
 
@@ -341,8 +338,7 @@ export function AppRail({
 
   const builtins = [
     { id: "@messages", label: "消息", href: "/messages", icon: <MessageCircle />, show: true, active: pathname.startsWith("/messages"), count: imUnread },
-    { id: "@inbox", label: "收件箱", href: "/inbox", icon: <Inbox />, show: true, active: pathname.startsWith("/inbox"), count: unread },
-    { id: "@studio", label: "AI 协作", href: "/studio", icon: <BotMessageSquare />, show: hasPermission(user.permissions, "ai:use"), active: pathname.startsWith("/studio"), count: aiPending },
+    { id: "@inbox", label: "收件箱", href: WORKFLOW_TODO_HREF, icon: <Inbox />, show: true, active: pathname.startsWith("/inbox"), count: inboxCount },
     { id: "@workflows", label: "工作流", href: workflowHref(), icon: <Workflow />, show: hasPermission(user.permissions, "workflow:view"), active: inMod(workflowHref()) },
     { id: "@docs", label: "云文档", href: "/docs", icon: <FileText />, show: canUse("docs", "docs:view"), active: pathname.startsWith("/docs") },
     { id: "@calendar", label: "日历", href: "/oa/calendar", icon: <CalendarDays />, show: canUse("oa", "oa:view"), active: inCalendar },
@@ -529,7 +525,7 @@ export function AppRail({
   return (
     <>
     <span className="sr-only" role="status">{announcement}</span>
-    <MobileTabBar imUnread={imUnread} inboxUnread={unread} aiPending={aiPending} />
+    <MobileTabBar imUnread={imUnread} inboxCount={inboxCount} />
       <aside
         data-tauri-drag-region
         data-rail-expanded={expanded ? "1" : "0"}

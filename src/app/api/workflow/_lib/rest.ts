@@ -2,7 +2,7 @@
  * 工作流 REST API（src/app/api/workflow/**）共用：同源与登录校验、幂等键、修订号、错误与状态码。
  *
  * 只认浏览器登录态，不发访问令牌。读写都以本人身份经统一动作网关执行，分级、遮蔽、审计与 AI 助手调用时相同；
- * 待拍板的操作与执行回执（含 10 分钟撤销）列在 AI 协作中心。路由只负责把路径、查询与请求体拼成动作参数。
+ * 待拍板的操作与执行回执（含 10 分钟撤销）列在收件箱。路由只负责把路径、查询与请求体拼成动作参数。
  */
 import "server-only";
 import { createHash } from "node:crypto";
@@ -13,12 +13,11 @@ import { isSameOriginRequest } from "@/lib/ai/stream-response";
 import { loadToolContext, ToolDenied } from "@/lib/ai/tools/context";
 import { getCurrentUser } from "@/lib/auth/dal";
 import { db } from "@/lib/db";
+import { WORKFLOW_TODO_HREF } from "@/lib/inbox/shared";
 import { OrcaPluginError } from "@/lib/orca/guard";
 import { readLimitedBody } from "@/lib/orca/bridge-body";
 import { parseUrlBounded } from "@/lib/url/bounded";
 
-/** 待拍板的操作在这里确认 */
-const CONFIRM_HREF = "/studio";
 /** 一次补丁最多带整份草稿（MAX_DEFINITION_BYTES）的内容，留出转义的余量 */
 const MAX_BODY_BYTES = 1024 * 1024;
 
@@ -31,6 +30,7 @@ const STATUS: Record<string, number> = {
   draft_conflict: 409,
   members_changed: 409,
   version_pending: 409,
+  publish_mode_changed: 409,
   archived: 409,
   not_published: 409,
   approval_unavailable: 409,
@@ -117,7 +117,7 @@ type WriteResult = { status: string; risk: string; draftId: string; title: strin
 function writeResponse(r: WriteResult): NextResponse {
   const headers = r.replayed ? { "Idempotency-Replayed": "true" } : undefined;
   const { status, risk, draftId, title } = r;
-  if (status === "pending_confirmation") return json({ status, risk, draftId, title, confirmHref: CONFIRM_HREF }, 202, headers);
+  if (status === "pending_confirmation") return json({ status, risk, draftId, title, confirmHref: WORKFLOW_TODO_HREF }, 202, headers);
   const { href = null, summary, data, undoableUntil = null } = r;
   return json({ status, risk, draftId, title, href, summary, data, undoableUntil }, 200, { ...headers, ...(data?.draftRevision ? etag(data.draftRevision) : {}) });
 }

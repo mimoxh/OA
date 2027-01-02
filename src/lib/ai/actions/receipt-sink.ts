@@ -3,7 +3,7 @@
  *
  * - 聊天（IM、AI Studio、定时巡检、Hermes MCP）：在会话里发动作卡片，草稿记下会话与消息。
  * - 工作流：不需要会话、AI 助手或 ai:use。草稿本身就是待办与回执，在收件箱里按本人名下的草稿实时渲染；这里只发站内通知。
- * - REST API：同样没有会话。草稿本身就是待办与回执，列在 AI 协作中心（/studio）；调用方从响应里得到结果，不另发通知。
+ * - REST API：同样没有会话。草稿本身就是待办与回执，同样列在收件箱；调用方从响应里得到结果，不另发通知。
  */
 import type { AiActionDraft } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";

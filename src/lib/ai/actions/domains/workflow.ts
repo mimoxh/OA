@@ -13,6 +13,7 @@ import { actionModuleGuide } from "@/lib/workflow/core/action-modules";
 import { WORKFLOW_DESCRIPTION_MAX, WORKFLOW_NAME_MAX, WORKFLOW_RUN_STATUS, type WorkflowStatus } from "@/lib/workflow/definitions-shared";
 import { workflowHref } from "@/lib/workflow/href";
 import { PUBLISH_NOTE_MAX, sideEffectKind } from "@/lib/workflow/publish-shared";
+import type { PublishMode } from "@/lib/workflow/publish-tier";
 import { RUN_TRIGGER_FILTERS } from "@/lib/workflow/run-filter";
 import type { DraftPatchResult } from "@/lib/workflow/server/tools";
 import { WORKFLOW_TOOL_ACTIONS } from "../catalog";
@@ -220,6 +221,8 @@ const createDraft = defineWriteAction({
     const { redactText } = await tools();
     return {
       risk: "L2",
+      // 新建的草稿归本人，没有其他成员
+      ownTarget: true,
       payload: input,
       preview: {
         title: `新建工作流「${redactText(input.name)}」`,
@@ -345,41 +348,48 @@ export async function restoreWorkflowDraft(ctx: ActionContext, id: string, resto
 const submitVersion = defineWriteAction({
   name: "workflow_submit_version",
   access: "write",
-  schema: z.object({ workflowId, note: z.string().trim().max(PUBLISH_NOTE_MAX).optional().describe("修改说明，写进审批单") }).strict(),
+  schema: z.object({ workflowId, note: z.string().trim().max(PUBLISH_NOTE_MAX).optional().describe("修改说明，写进审批单或版本记录") }).strict(),
   available: canWrite("workflow:publish"),
   guard: guard("workflow:publish"),
   async prepare(ctx, { workflowId: id, note }) {
     const [{ previewWorkflowPublish }, { getWorkflow }, { redactText }] = await Promise.all([import("@/lib/workflow/server/publish"), definitions(), tools()]);
+    const { TIER_BASIS, tierReasonLine } = await import("@/lib/workflow/publish-tier");
     return explained(async () => {
       const { draftRevision: baseRevision } = await getWorkflow(ctx.client, ctx.user.id, id);
       const p = await previewWorkflowPublish(ctx.client, ctx.user.id, id, { baseRevision });
       const effects = p.sideEffects.map((i) => `${clip(redactText(i.nodeName), 40)}（${[sideEffectKind(i), ...i.risks].join(" ")}）`);
+      const { mode, reasons } = p.tier;
+      const review = mode === "review";
+      const why = reasons.map((r) => clip(redactText(tierReasonLine(r)), 80));
       return {
         risk: "L3" as const,
-        // 拍板的是此刻的草稿，之后又被改过就不提交
-        payload: { workflowId: id, baseRevision, note },
+        // 拍板的是此刻的草稿与判级，之后又变过就不提交
+        payload: { workflowId: id, baseRevision, note, expectedMode: mode },
         preview: {
-          title: `提交工作流「${redactText(p.workflowName)}」v${p.nextVersion} 发布审批`,
-          summary: "确认后提交发布审批，审批通过才会生效。",
+          title: review ? `提交工作流「${redactText(p.workflowName)}」v${p.nextVersion} 发布审批` : `直接发布工作流「${redactText(p.workflowName)}」v${p.nextVersion}`,
+          summary: review ? "确认后提交发布审批，审批通过才会生效。" : "确认后新版本立即生效，不经过审批。",
           fields: [
             { label: "版本", value: `${p.currentVersion === null ? "首次发布" : `v${p.currentVersion}`} → v${p.nextVersion}` },
             { label: "运行身份", value: `${p.runAs.name}（定时与事件触发时使用其权限）` },
+            review ? { label: "需要审批的原因", value: why.slice(0, LISTED).join("；") + (why.length > LISTED ? ` 等 ${why.length} 项` : "") } : { label: "免审依据", value: TIER_BASIS[mode] },
             { label: "有副作用的步骤", value: effects.length ? names(effects.slice(0, LISTED)) + (effects.length > LISTED ? ` 等 ${effects.length} 个` : "") : "没有" },
             ...(note ? [{ label: "修改说明", value: redactText(note) }] : []),
           ],
           warning: "发布后流程会以你的身份自动运行，请先在画布上核对草稿",
-          confirmLabel: "提交审批",
+          confirmLabel: review ? "提交审批" : "直接发布",
           href: workflowHref(id),
         },
         context: { entityType: "workflow", entityId: id },
       };
     }, true);
   },
-  async execute(ctx, payload: { workflowId: string; baseRevision: number; note?: string }) {
+  async execute(ctx, payload: { workflowId: string; baseRevision: number; note?: string; expectedMode?: PublishMode }) {
     const { submitWorkflowVersion } = await import("@/lib/workflow/server/publish");
-    const { workflowId: id, baseRevision, note } = payload;
-    const v = await explained(() => submitWorkflowVersion(joinTransaction(ctx.client), ctx.user.id, id, { baseRevision, note }), false);
-    return { result: { title: `已提交 v${v.version} 的发布审批`, href: workflowHref(id), summary: "审批通过后生效", data: { id: v.id, workflowId: id, version: String(v.version), approvalId: v.approvalId } } };
+    // 升级前生成的卡片没有判级，上面写的是提交审批
+    const { workflowId: id, baseRevision, note, expectedMode = "review" } = payload;
+    const v = await explained(() => submitWorkflowVersion(joinTransaction(ctx.client), ctx.user.id, id, { baseRevision, note, expectedMode }), false);
+    const told = v.approvalId ? { title: `已提交 v${v.version} 的发布审批`, summary: "审批通过后生效" } : { title: `已发布 v${v.version}`, summary: "新版本已经生效" };
+    return { result: { ...told, href: workflowHref(id), data: { id: v.id, workflowId: id, version: String(v.version), approvalId: v.approvalId } } };
   },
 });
 

@@ -45,20 +45,7 @@ export async function getMemberOptions(opts: { includeInactive?: boolean; botVie
   });
 }
 
-export type ApprovalTab = "todo" | "done" | "mine" | "all";
-
-export function approvalTabWhere(tab: ApprovalTab, userId: string): Prisma.ApprovalInstanceWhereInput {
-  switch (tab) {
-    case "todo":
-      return { status: "PENDING", tasks: { some: { approverId: userId, status: "PENDING" } } };
-    case "done":
-      return { tasks: { some: { approverId: userId, status: { in: ["APPROVED", "REJECTED"] } } } };
-    case "mine":
-      return { applicantId: userId };
-    default:
-      return {};
-  }
-}
+export { approvalTabWhere, type ApprovalTab } from "./approval-tabs";
 
 /** 拥有「全员审批查看」权限 */
 export function canSeeAllApprovals(user: CurrentUser) {

@@ -78,8 +78,6 @@ describe("新地址", () => {
     // 从运行记录列表进运行详情，退回列表；列表再退回流程
     assert.deepEqual(resolveBack(workflowHref("w1", "r1"), [workflowRunsHref("w1"), workflowHref("w1", "r1")]), { kind: "history" });
     assert.equal(parentRoute(workflowRunsHref("w1")), workflowHref("w1"));
-    // 从协作中心的入口进来，退回协作中心
-    assert.deepEqual(resolveBack(workflowHref(), ["/studio", workflowHref()]), { kind: "history" });
   });
 });
 
@@ -89,10 +87,12 @@ describe("审批流程的默认说明", () => {
     const where = { key: "workflow_publish" };
     const read = async () => (await db.approvalFlow.findUniqueOrThrow({ where })).description;
     const current = await read();
-    assert.doesNotMatch(current ?? "", /AI 工作流/);
-    await db.approvalFlow.update({ where, data: { description: `AI ${current}` } });
-    await refreshRenamedDefaults(db);
-    assert.equal(await read(), current);
+    assert.doesNotMatch(current ?? "", /AI 工作流|每次/);
+    for (const old of ["AI 工作流每次发布与回滚时自动发起，通过后切换当前版本", "工作流每次发布与回滚时自动发起，通过后切换当前版本"]) {
+      await db.approvalFlow.update({ where, data: { description: old } });
+      await refreshRenamedDefaults(db);
+      assert.equal(await read(), current);
+    }
     await db.approvalFlow.update({ where, data: { description: "AI 工作流发布前由部门确认" } });
     await refreshRenamedDefaults(db);
     assert.equal(await read(), "AI 工作流发布前由部门确认");

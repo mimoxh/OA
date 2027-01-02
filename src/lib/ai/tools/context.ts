@@ -74,7 +74,7 @@ export function isUnattendedContext(ctx: Pick<AiToolContext, "source" | "proacti
   return ctx.source === "schedule" || !!ctx.proactiveRun || (ctx.source === "workflow" && !(hasWorkflowRun(ctx.workflowRun) && ctx.workflowRun.trigger === "manual"));
 }
 
-/** 写动作的回执与待确认卡有地方送：在聊天里，或在工作流里（送到收件箱），或经 REST API（列在 AI 协作中心）。通道本身见 ../actions/receipt-sink */
+/** 写动作的回执与待确认卡有地方送：在聊天里，或在工作流里（送到收件箱），或经 REST API（列在收件箱）。通道本身见 ../actions/receipt-sink */
 export function hasReceiptChannel(ctx: Pick<AiToolContext, "chat" | "source" | "proactiveRun">): boolean {
   return !!ctx.chat || ((ctx.source === "workflow" || ctx.source === "api") && !ctx.proactiveRun);
 }

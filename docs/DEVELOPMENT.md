@@ -144,7 +144,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 
 ## 工作流
 
-常驻能力（`permissions.ts` 的 `ALWAYS_ON_MODULES`），没有启停开关，应用管理里也不出现；谁能用只看 `workflow:*` 权限点，内置角色里只有超级管理员默认拥有。入口在 `/workflows`，链接一律用 `workflowHref()`（`href.ts`）生成；`/studio` 下的旧地址会带着查询参数跳过来。代码在 `src/lib/workflow`：
+常驻能力（`permissions.ts` 的 `ALWAYS_ON_MODULES`），没有启停开关，应用管理里也不出现；谁能用只看 `workflow:*` 权限点，内置角色里只有超级管理员默认拥有。入口在 `/workflows`，链接一律用 `workflowHref()`（`href.ts`）生成；`/studio` 下的工作流旧地址会带着查询参数跳过来（`/studio` 本身跳到收件箱或设置，对照见 `src/lib/ai/studio/legacy-route.ts`）。代码在 `src/lib/workflow`：
 
 - `core/`：定义的结构、表达式与校验，编辑器和服务端共用。`validateDefinition` 的 `draft` 只拦非法内容，允许没填完；`trial` / `publish` 再查完整性。
 - `server/`：流程、发布、触发、执行器（由 `server/realtime.ts` 带起）与各类节点。每个入口都经 `access.ts` 校验。
@@ -160,11 +160,11 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
   - 动作与模块对不上报 `module_mismatch`：画布列入待补齐，检查、送审与 AI 生成时拦，补丁只拦这次修改造成的；保存草稿不拦，**试运行与执行时也不查**，目录调整不能让已发布的流程停掉。
   - 模块的颜色只写在 `src/components/workflow/canvas/canvas.css`；新增模块时同时加颜色、图标（`node-icon.tsx`）与名称。给 AI 的模块说明由 `actionModuleGuide` 从动作目录生成，不要手写动作清单。
 - 用描述修改现有流程时，模型只返回补丁，由纯函数 `core/patch.ts` 的 `applyPatch` 应用：任何一步不成立就整份作废，没提到的节点逐字节不变。应用后仍要跑 `validateDefinition`。发给模型的内容超过上限时直接报错，不截断。
-- 正式版本要经审批，审批后内容固定（`contentHash`）。运行与重跑以运行身份此刻的权限执行。
+- 正式版本的内容固定（`contentHash`）。运行与重跑以运行身份此刻的权限执行。
 - 送审预览与提交走同一套检查（`src/lib/workflow/server/publish.ts`）：逐个节点调用适配器的规则，再按连接、MCP 工具、Skill、外部数据库与子流程此刻的登记核对，回滚也一样。新增节点类型或限制时在这里接上，不能只靠前端。
 - 审批单要让审批人看到会执行什么：`publish.ts` 的 `reviewItems` 列出脚本与 SQL 全文、数据库名与读写方式、等待规则和子流程锁定的版本，`effectOf` 列出有副作用的节点，子流程里的逐层展开（`子流程 › 节点`）。新增会执行代码、写外部系统或引用流程的节点时两处都要接上。文字写进表单字段 `contents`，结构化内容在 `contentItems`；旧实例的审批表单里没有 `contents`，由审批详情页补上。
 - 含有 SQL 节点（两种来源都算）的草稿只有 `workflow:manage` 能保存、打补丁、试运行、送审和回滚。新增会写草稿或建立版本的入口时，调用 `src/lib/workflow/server/access.ts` 的 `assertSqlAllowed`。审批通过的版本不再要求运行者有这项权限；没经过审批的外部库语句在执行时再查一次（`src/lib/workflow/server/nodes/sql-node.ts`）。
-- OA 写动作不需要 `ai:use` 或 AI 助手：待确认的操作进收件箱「审批待办」，执行回执与流程通知进「工作流通知」（`ai/actions/receipt-sink.ts`、`src/lib/inbox/workflow.ts`）。只有运行身份本人能看和操作，超级管理员也不例外；通知只写流程和动作的名称，不写业务内容。
+- OA 写动作不需要 `ai:use` 或 AI 助手：待确认的操作进收件箱「待我处理」，执行回执进「已执行」，通知链到 `/inbox?filter=workflow`（`ai/actions/receipt-sink.ts`、`src/lib/inbox/workflow.ts`）。只有运行身份本人能看和操作，超级管理员也不例外；通知只写流程和动作的名称，不写业务内容。
 - 连接、MCP Server、外部数据库、Skill 有引用时不能删除，范围见 `src/lib/workflow/server/references.ts`；用到外部数据库的节点要把 id 放在 `config.databaseId`；历史版本不算引用。引用列表里打不开的流程只给数量，不给名称，`workflow:manage` 也一样。
 - MCP 工具的读写只认管理员的标注，对方自称的 `readOnlyHint` 只展示。只读的试运行会真实调用、中断后重做；其余一律按写入。发布时固定一份，与现值不一致时按写入。
 - 外部内容不能进入 AI 的系统提示词（`core/untrusted.ts`）：来源有 MCP、外部数据库、子流程的 `output` 和开启了状态码分支的 HTTP 响应；经 JS、OA 查询的参数、数据转换、循环转手的，以及传给会进入子流程或 Skill 系统提示词的参数，同样算。新增会带回或转手外部内容的节点时，要在这里标出来。
@@ -172,7 +172,9 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 - 无人值守（定时、事件等）的运行失败时通知所有者（`src/lib/workflow/server/failure-notify.ts`），同一流程同一错误类别 1 小时内合并为一条；身份失效与停用触发由 `identity.ts` 通知。通知里只写错误类别，不写节点的错误明细。
 - 给模型或外部接口用的工作流工具都走 `src/lib/workflow/server/tools/`，不要在入口里另写权限、遮蔽或加锁。摘要只取编号、类型、名称与连线，`JSON.stringify` 后不超过 12000 字符；新增节点类型时不要往摘要里加配置内容。唯一的例外是 OA 动作节点的 `module`：只有固定的几个值，不含用户填写的内容。`patchWorkflowDraft` 返回的 `restore` 含完整原草稿，只能留在服务端。
 - AI 助手操作工作流的动作在 `src/lib/ai/actions/domains/workflow.ts`：修改本人独占（没有其他成员）的草稿为 L1，可撤销；新建草稿与修改有其他成员的草稿为 L2；送审与正式运行为 L3。目录里 `workflow` 域的动作（`WORKFLOW_TOOL_ACTIONS`）不进动作节点、复合计划，不能标 `unattendedL1`，以工作流的身份调用时网关拒绝，由 `tests/workflow/ai-tools-gateway.test.ts` 检查。
-- REST API（`src/app/api/workflow/**`，画布「AI 生成」的 `generate` 除外）只认浏览器登录态，写请求校验同源。路由只拼参数，一律经同目录 `_lib/rest.ts` 的 `handle` 调用动作网关，来源记为 `api`；不发会话消息，待拍板与回执列在 `/studio`，免确认策略不生效。草稿修订号就是 ETag，修改草稿必须带 `If-Match`。`Idempotency-Key` 换算成 `AiActionDraft` 的主键，按人区分，与草稿保存得一样久；新建必须带，其余写接口可选，不带就不去重；被拒绝的请求不占用键。预期错误经 `ToolDenied.detail` 带错误码，状态码对照在 `rest.ts` 的 `STATUS`。`/api/workflow/hooks` 留给 Webhook 触发，不要在 `[id]` 下占用。
+- 发布分两种，由 `publish-tier.ts` 的 `publishTier` 判断：流程只属于本人，且没有 HTTP、MCP、SQL、Skill、审批和未知节点，也没有写业务数据的 OA 动作（站内消息除外），子流程逐层满足同样条件时，免审直接生效，不建审批单，写审计 `workflow_version_exempt`；其余都要审批，原因逐条写进审批单。回滚到真人审批通过、内容与能力和运行身份都没变的版本也免审。新增节点类型默认必审。
+- 收件箱的待办与角标只由 `src/lib/inbox/pending.ts` 计算：审批单、工作流卡片与 AI 卡片合成一份，同一件事只计一次。新的待办来源加在这里，不要另做角标。
+- REST API（`src/app/api/workflow/**`，画布「AI 生成」的 `generate` 除外）只认浏览器登录态，写请求校验同源。路由只拼参数，一律经同目录 `_lib/rest.ts` 的 `handle` 调用动作网关，来源记为 `api`；不发会话消息，待拍板列在收件箱「待我处理」（`/inbox?filter=todo`），回执列在「已执行」，免确认策略不生效。草稿修订号就是 ETag，修改草稿必须带 `If-Match`。`Idempotency-Key` 换算成 `AiActionDraft` 的主键，按人区分，与草稿保存得一样久；新建必须带，其余写接口可选，不带就不去重；被拒绝的请求不占用键。预期错误经 `ToolDenied.detail` 带错误码，状态码对照在 `rest.ts` 的 `STATUS`。`/api/workflow/hooks` 留给 Webhook 触发，不要在 `[id]` 下占用。
 - 聊天工具、REST API 与 Hermes MCP Server 三个入口的鉴权、免确认与拍板去处不同，权限、分级、遮蔽与审计相同，对照见 `docs/agents/ai-and-messages.md`。
 - AI 节点有两种模式（`core/ai-mode.ts`）：没有 `mode` 时复用内置助手，`direct` 为直选模型服务，不带助手的提示词。能直选的是已启用的系统级服务与本人的个人服务，Hermes 除外；系统级服务要有 `ai:use`，或能管理系统级服务（`settings:ai`，含超级管理员），本人的个人服务不要求；选项、保存、送审与运行都用 `src/lib/workflow/server/model-providers.ts` 判断。草稿保留另一种模式填过的内容，送审时用 `currentModeOnly` 去掉。服务的地址与密钥不进选项、运行详情和错误。
 - HTTP 节点默认把非 2xx 当作失败。配置里有 `statusBranches` 时改为走分支（`core/exits.ts` 的 `matchStatusBranch`，精确状态码优先于 `4xx`、`5xx`，其余走 `else`），运行不算失败，也就没有失败通知；写请求的 502、504 仍是 `outcome_unknown`。`simulation` 只在试运行生效。两项都可省略，省略时定义哈希与旧版相同。

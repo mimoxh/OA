@@ -328,7 +328,7 @@ describe("切换模式", () => {
     assert.deepEqual(snapshot.nodes[1].config, { ...DIRECT, modelId: "m1" });
     assert.equal(definitionHash(snapshot), v.contentHash);
     assert.deepEqual(JSON.parse(v.dependenciesJson), [{ kind: "provider", id: "sys", name: "服务sys", model: "m1" }]);
-    const { formData } = await db.approvalInstance.findUniqueOrThrow({ where: { id: submitted.approvalId } });
+    const { formData } = await db.approvalInstance.findUniqueOrThrow({ where: { id: submitted.approvalId! } });
     assert.match(formData, /模型服务 服务sys m1/);
     assert.ok(!formData.includes(baseUrl));
   });

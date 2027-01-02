@@ -10,9 +10,10 @@ import { approvalFormFor } from "@/lib/erp/purchase-cost";
 import { APPROVAL_STATUS, APPROVAL_TASK_STATUS } from "@/lib/labels";
 import { announcementAudience, announcementExcerpt, listAnnouncements, saveAnnouncement } from "@/lib/oa/announcement-service";
 import { validateFormData } from "@/lib/oa/form";
+import { formDisplay } from "@/lib/oa/form-display";
 import { ANNOUNCEMENT_CATEGORIES } from "@/lib/oa/types";
 import { canSeeAllApprovals, canViewApprovalInstance } from "@/lib/oa/visibility";
-import { actOnApproval, parseFormSchema, parseSteps, startApproval, withdrawApproval, type FormField } from "@/lib/services/approval";
+import { actOnApproval, parseFormSchema, parseSteps, startApproval, withdrawApproval } from "@/lib/services/approval";
 import { defineReadAction, defineWriteAction, type ActionContext } from "../types";
 import { allowed, asDenied, clip, hasReceiptChannel, iso, limitField, limitOf, names, requireAccess, resolveUser, timeText, ToolDenied } from "./common";
 
@@ -35,15 +36,6 @@ async function findInstance(ctx: ActionContext, ref: string) {
   const inst = q ? await ctx.client.approvalInstance.findFirst({ where: { OR: [{ id: q }, { no: q }] }, include: instanceInclude }) : null;
   if (!inst || !(await canViewApprovalInstance(ctx.client, ctx.user, inst))) throw new ToolDenied("审批单不存在或当前用户无权查看");
   return inst;
-}
-
-/** 表单展示：成员字段显示姓名 */
-async function formDisplay(ctx: ActionContext, fields: FormField[], data: Record<string, unknown>) {
-  const userIds = fields.filter((f) => f.type === "user" && typeof data[f.name] === "string").map((f) => String(data[f.name]));
-  const users = userIds.length ? await ctx.client.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } }) : [];
-  return fields
-    .filter((f) => data[f.name] !== undefined && data[f.name] !== null && data[f.name] !== "")
-    .map((f) => ({ label: f.label, value: f.type === "user" ? (users.find((u) => u.id === data[f.name])?.name ?? String(data[f.name])) : String(data[f.name]) }));
 }
 
 const parseForm = (json: string): Record<string, unknown> => {
@@ -118,7 +110,7 @@ const approvalDetail = defineReadAction({
         applicant: inst.applicant.name,
         createdAt: iso(inst.createdAt),
         finishedAt: iso(inst.finishedAt),
-        form: await formDisplay(ctx, fields, approvalFormFor(ctx.user, inst, parseForm(inst.formData))),
+        form: await formDisplay(ctx.client, fields, approvalFormFor(ctx.user, inst, parseForm(inst.formData))),
         steps: inst.tasks.map((t) => ({ step: t.step + 1, name: t.stepName, approver: t.approver.name, status: APPROVAL_TASK_STATUS[t.status].label, comment: t.comment, actedAt: iso(t.actedAt) })),
         awaitingMyDecision: inst.status === "PENDING" && inst.tasks.some((t) => t.approverId === user.id && t.status === "PENDING"),
         canWithdraw: inst.status === "PENDING" && inst.applicantId === user.id,
@@ -196,7 +188,7 @@ const submitApproval = defineWriteAction({
     const { data, errors } = validateFormData(fields, raw);
     const missing = [...resolveErrors, ...Object.values(errors)];
     const title = (input.title?.trim() || `${ctx.user.name}的${flow.name}`).slice(0, 100);
-    const display = await formDisplay(ctx, fields, data);
+    const display = await formDisplay(ctx.client, fields, data);
     const mode = missing.length ? "prefill" : "submit";
     const payload: SubmitApprovalPayload = { mode, flowKey: flow.key, flowName: flow.name, title, formData: data, display, missing };
     const steps = parseSteps(flow.steps).map((s) => s.name);
@@ -294,7 +286,7 @@ const decide = defineWriteAction({
     const mine = inst.tasks.find((t) => t.approverId === ctx.user.id && t.status === "PENDING");
     if (!mine) throw new ToolDenied("该审批单当前没有待你处理的审批任务");
     const fields = parseFormSchema(inst.flow.formSchema);
-    const form = await formDisplay(ctx, fields, approvalFormFor(ctx.user, inst, parseForm(inst.formData)));
+    const form = await formDisplay(ctx.client, fields, approvalFormFor(ctx.user, inst, parseForm(inst.formData)));
     return {
       risk: "L3",
       payload: { instanceId: inst.id, title: inst.title, no: inst.no, decision: input.decision, comment: input.comment?.trim() || null } satisfies DecidePayload,

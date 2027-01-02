@@ -107,6 +107,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   run_identity_stopped: "身份失效停止运行",
   workflow_version_submitted: "提交发布",
   workflow_version_published: "发布版本",
+  workflow_version_exempt: "免审发布",
   workflow_version_rejected: "驳回发布",
   workflow_version_withdrawn: "撤回发布",
   self_approved: "超级管理员自审通过",

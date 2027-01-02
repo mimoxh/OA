@@ -44,9 +44,9 @@ describe("信任策略分组（trust-shared）", () => {
       assert.equal(isTrustLockedAction(n), true, n);
       assert.equal(isTrustableAction(n), false, n);
     }
-    // Phase 4：撤回本人待审批的单据按需求调整为 L2 确认卡（可开启免确认）
-    for (const n of ["oa_withdraw_approval", "crm_change_opportunity_stage", "calendar_update_event", "crm_create_followup", "pms_update_task", "docs_patch_content", "im_send_message"]) assert.equal(isTrustableAction(n), true, n);
-    for (const n of ["calendar_respond_event", "inbox_triage_notifications", "propose_action_plan", "docs_read", "not_an_action"]) assert.equal(isTrustableAction(n), false, n);
+    // 总是涉及他人的（撤回审批），与本人对象已经直接执行的（改任务、改文档）没有开关
+    for (const n of ["crm_change_opportunity_stage", "calendar_update_event", "crm_create_followup", "im_send_message"]) assert.equal(isTrustableAction(n), true, n);
+    for (const n of ["oa_withdraw_approval", "pms_update_task", "docs_patch_content", "calendar_respond_event", "inbox_triage_notifications", "propose_action_plan", "docs_read", "not_an_action"]) assert.equal(isTrustableAction(n), false, n);
     assert.equal(trustTierOf(aiActionMeta("calendar_respond_event")!), "L1");
     assert.equal(trustTierOf(aiActionMeta("pms_create_task")!), "L2");
     assert.deepEqual(TRUST_DOMAINS.map((d) => d.key), ["im", "docs", "calendar", "oa", "pms", "crm", "org", "workflow"]);
@@ -149,7 +149,8 @@ describe("L3 永久强门禁与权限边界", () => {
     for (const n of ["oa_decide_approval", "crm_record_payment"]) {
       await assert.rejects(setTrustPolicy(db, ids.alice, { actionName: n, autoApprove: true }), (e: unknown) => e instanceof TrustPolicyError && /L3 高危动作，永久强确认门禁/.test((e as Error).message));
     }
-    await assert.rejects(setTrustPolicy(db, ids.alice, { actionName: "calendar_respond_event", autoApprove: true }), /默认已直接执行/);
+    await assert.rejects(setTrustPolicy(db, ids.alice, { actionName: "calendar_respond_event", autoApprove: true }), /没有免确认开关/);
+    await assert.rejects(setTrustPolicy(db, ids.alice, { actionName: "oa_withdraw_approval", autoApprove: true }), /总会涉及他人/);
     await assert.rejects(setTrustPolicy(db, ids.alice, { actionName: "docs_read", autoApprove: true }), /未知的 AI 写动作/);
     assert.equal(await db.aiTrustPolicy.count({ where: { userId: ids.alice, actionName: { in: ["oa_decide_approval", "crm_record_payment", "calendar_respond_event"] } } }), 0);
   });

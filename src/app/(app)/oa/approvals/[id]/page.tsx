@@ -26,7 +26,7 @@ import { RegisterPageContext } from "@/components/ai-studio/page-context";
 import { workflowHref } from "@/lib/workflow/href";
 import { ReviewList } from "@/components/workflow/review-list";
 import { SideEffectList } from "@/components/workflow/side-effect-list";
-import { REVIEW_FIELD, readReviewItems, readSideEffectItems } from "@/lib/workflow/publish-shared";
+import { REASONS_FIELD, REVIEW_FIELD, readReviewItems, readSideEffectItems } from "@/lib/workflow/publish-shared";
 
 type NodeState = "approved" | "rejected" | "pending" | "waiting" | "skipped";
 
@@ -122,8 +122,8 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
   // 表单定义中没有、但数据里存在的字段（流程被修改过）也展示出来
   const sideEffects = workflowVersion && readSideEffectItems(data);
   const reviewItems = workflowVersion && readReviewItems(data);
-  // 以前安装的库里，工作流发布的表单没有这一项，审批人仍须看到脚本与 SQL 全文
-  const shownFields: FormField[] = workflowVersion && data[REVIEW_FIELD.name] && !fields.some((f) => f.name === REVIEW_FIELD.name) ? [...fields, REVIEW_FIELD] : fields;
+  // 以前安装的库里，工作流发布的表单没有这两项，审批人仍须看到送审原因、脚本与 SQL 全文
+  const shownFields: FormField[] = workflowVersion ? [...fields, ...[REASONS_FIELD, REVIEW_FIELD].filter((x) => data[x.name] && !fields.some((f) => f.name === x.name))] : fields;
   const extraKeys = workflowVersion ? [] : Object.keys(data).filter((k) => !fields.some((f) => f.name === k));
 
   const numberText = (f: FormField, v: unknown) => (/金额|费用|预算|元/.test(f.label) ? formatMoney(Number(v)) : formatNumber(Number(v), 2));

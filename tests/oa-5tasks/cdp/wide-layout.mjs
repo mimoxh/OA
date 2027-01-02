@@ -57,7 +57,7 @@ export default async function journey(ctx) {
 
   await signIn(ctx, "admin@demo.com");
 
-  const pages = [["/inbox", PAGE_WIDTH], ["/work", WIDE_WIDTH], ["/studio", WIDE_WIDTH], ["/crm", WIDE_WIDTH], ["/crm/opportunities", WIDE_WIDTH], ["/pms", WIDE_WIDTH], [`/pms/projects/${project.id}`, WIDE_WIDTH]];
+  const pages = [["/inbox", PAGE_WIDTH], ["/work", WIDE_WIDTH], ["/crm", WIDE_WIDTH], ["/crm/opportunities", WIDE_WIDTH], ["/pms", WIDE_WIDTH], [`/pms/projects/${project.id}`, WIDE_WIDTH]];
   for (const [path, limit] of pages) {
     await step(`${path.replace(project.id, "<项目>")}：居中、不横向溢出，最宽 ${limit}px`, () =>
       sweep(path, WIDTHS, async (width) => {

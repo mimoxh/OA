@@ -388,7 +388,7 @@ export function buildDraftCard(d: Pick<AiActionDraft, "id" | "kind" | "status" |
   } else if (kind === "send_message") {
     const p = parseJson<SendMessageDraftPayload>(d.payload)!;
     title = p.title;
-    body = clip(markdownPreview(p.content));
+    body = [p.notice, clip(markdownPreview(p.content))].filter(Boolean).join("\n");
     fields = [
       { label: "发送到", value: p.targetLabel },
       { label: "发送身份", value: p.agentName },

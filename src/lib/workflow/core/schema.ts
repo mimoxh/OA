@@ -203,7 +203,7 @@ export type WorkflowNode = WorkflowDefinition["nodes"][number];
 export type WorkflowNodeType = WorkflowNode["type"];
 export type WorkflowEdge = WorkflowDefinition["edges"][number];
 
-const NODE_TYPES = new Set<unknown>(nodeSchema.options.map((o) => o.shape.type.value));
+export const NODE_TYPES = new Set<unknown>(nodeSchema.options.map((o) => o.shape.type.value));
 
 export const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
 

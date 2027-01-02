@@ -13,9 +13,10 @@ import { FilterPills } from "@/components/ui/common";
 import { EmptyState } from "@/components/ui/page";
 import { useAction } from "@/components/ui/use-action";
 import { useAiStudio } from "@/components/ai-studio/studio-provider";
-import { refreshAiPendingCount } from "@/components/ai-studio/pending-count";
+import { refreshInboxCount } from "@/components/shell/use-inbox-count";
 import { undoAiActionAction } from "@/app/(app)/messages/ai-actions";
 import { cn } from "@/lib/utils";
+import { useInboxRefresh } from "./use-inbox-refresh";
 
 const DOT: Record<string, string> = {
   green: "bg-[var(--dot-teal)]",
@@ -36,10 +37,13 @@ function useNow(active: boolean): number | null {
   const [now, setNow] = useState<number | null>(null);
   useEffect(() => {
     if (!active) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setNow(Date.now());
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
+    const tick = () => setNow(Date.now());
+    const first = setTimeout(tick, 0);
+    const t = setInterval(tick, 1000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(t);
+    };
   }, [active]);
   return now;
 }
@@ -52,7 +56,7 @@ function UndoButton({ draftId, until, now, small }: { draftId: string; until: st
     <button
       type="button"
       disabled={pending}
-      onClick={() => void run(() => undoAiActionAction({ draftId }), { success: "已撤销，已恢复执行前的状态", onSuccess: () => refreshAiPendingCount() })}
+      onClick={() => void run(() => undoAiActionAction({ draftId }), { success: "已撤销，已恢复执行前的状态", onSuccess: () => refreshInboxCount() })}
       className={cn(
         "oa-btn-keycap inline-flex items-center gap-1 rounded-[7px] font-medium text-ink disabled:opacity-45",
         small ? "h-6 px-2 text-[11px]" : "h-7 px-2.5 text-xs pointer-coarse:h-9",
@@ -66,14 +70,15 @@ function UndoButton({ draftId, until, now, small }: { draftId: string; until: st
   );
 }
 
-/** 执行轨迹与撤销流：本人名下已执行 / 已撤销 / 已拒绝 / 失败的 AI 动作与复合计划；撤销窗口内的直接在流水中一键撤销（网关乐观锁校验） */
+/** 已执行：本人名下已执行 / 已撤销 / 已拒绝 / 失败的 AI 动作与复合计划；撤销窗口内的直接在流水中一键撤销（网关乐观锁校验） */
 export function ActivityPanel({ entries }: { entries: ActivityEntry[] }) {
   const studio = useAiStudio();
   const { run, pending } = useAction();
+  useInboxRefresh();
   const hasUndo = entries.some((e) => e.undo || e.steps.some((s) => s.undoUntil));
   const now = useNow(hasUndo);
   return (
-    <div className="min-w-0 space-y-3" data-studio-activity>
+    <div className="min-w-0 space-y-3 pt-3" data-studio-activity>
       <div className="space-y-2 border-b border-line pb-3">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
           <span className="w-8 shrink-0 text-xs font-medium text-ink-4">来源</span>
@@ -85,7 +90,7 @@ export function ActivityPanel({ entries }: { entries: ActivityEntry[] }) {
         </div>
       </div>
       {entries.length === 0 ? (
-        <EmptyState icon={<History />} title="还没有执行轨迹" description="AI 直接执行、确认执行、撤销、拒绝与失败的动作和复合计划都会按时间倒序记录在这里。" />
+        <EmptyState icon={<History />} title="还没有执行记录" description="AI 助手和工作流替你执行、撤销、拒绝或执行失败的操作都会记录在这里。" />
       ) : (
         <ol className="divide-y divide-line border-b border-line" data-activity-list>
           {entries.map((e) => {
@@ -149,7 +154,7 @@ export function ActivityPanel({ entries }: { entries: ActivityEntry[] }) {
                       if (!e.undo) return;
                       void run(() => undoAiActionAction({ draftId: e.undo!.draftId }), {
                         success: "已撤销，已恢复执行前的状态",
-                        onSuccess: () => refreshAiPendingCount(),
+                        onSuccess: () => refreshInboxCount(),
                       });
                     },
                   },
@@ -180,7 +185,7 @@ export function ActivityPanel({ entries }: { entries: ActivityEntry[] }) {
                         {e.trusted && (
                           <span className="inline-flex shrink-0 items-center gap-1 rounded-[4px] border border-line bg-hover px-1.5 py-px text-[11px] font-medium text-ink-2" data-activity-trusted>
                             <Zap className="size-3 text-[var(--dot-violet)]" />
-                            信任策略自动执行
+                            免确认执行
                           </span>
                         )}
                       </div>
@@ -195,6 +200,7 @@ export function ActivityPanel({ entries }: { entries: ActivityEntry[] }) {
                           </span>
                         )}
                         {e.agentName && <span>· {e.agentName}</span>}
+                        {e.workflow && <span>· 流程「{e.workflow}」</span>}
                         <span className="font-mono tabular-nums text-ink-4" suppressHydrationWarning>
                           · {time(e.at)}
                         </span>

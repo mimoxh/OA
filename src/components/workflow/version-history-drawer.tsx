@@ -23,7 +23,7 @@ export function VersionHistoryDrawer(props: { workflowId: string; name: string }
       header={
         <>
           <div className="truncate text-[17px] font-semibold tracking-[-0.015em] text-ink">{props.name}</div>
-          <p className="mt-1 text-[13px] text-ink-3">回滚会用旧版本的内容生成新版本，同样要经过审批。</p>
+          <p className="mt-1 text-[13px] text-ink-3">回滚会用旧版本的内容生成新版本。真人批过且内容、能力与运行身份都没变的，立即生效；否则按普通发布判断。</p>
         </>
       }
     >
@@ -75,6 +75,11 @@ function Versions({ workflowId, name }: { workflowId: string; name: string }) {
                   </span>
                 )}
               </div>
+              {v.exemption && (
+                <p className="mt-1 whitespace-pre-wrap text-[13.5px] text-ink-2 [overflow-wrap:anywhere]" data-version-exemption>
+                  {v.exemption}
+                </p>
+              )}
               {v.note && <p className="mt-1 whitespace-pre-wrap text-[13.5px] text-ink-2 [overflow-wrap:anywhere]">{v.note}</p>}
               <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-ink-3">
                 {v.submittedBy && (

@@ -155,7 +155,7 @@ async function publish(id: string, definition: object) {
   await db.workflow.create({ data: { id, name: id === "child" ? "建跟进任务" : "逾期应收跟进", ownerId: "manager" } });
   const { draftRevision } = await saveWorkflowDraft(db, "manager", id, { definition, baseRevision: 0 });
   const v = await submitWorkflowVersion(db, "manager", id, { baseRevision: draftRevision });
-  await decide(v.approvalId);
+  await decide(v.approvalId!);
   await db.workflow.update({ where: { id }, data: { enabled: true } });
 }
 async function inspect(id: string) {

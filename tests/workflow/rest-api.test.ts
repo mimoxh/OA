@@ -240,11 +240,11 @@ describe("修改草稿", () => {
     assert.ok(!JSON.stringify(log).includes(SECRET));
   });
 
-  it("有其他成员：202 待拍板，开了免确认也一样；本人在 AI 协作中心确认后才修改", async () => {
+  it("有其他成员：202 待拍板，开了免确认也一样；本人在收件箱确认后才修改", async () => {
     await share();
     await db.aiTrustPolicy.create({ data: { userId: f.ids.alice, actionName: "workflow_patch_draft", autoApprove: true } });
     const r = await patch();
-    assert.deepEqual([r.status, r.body.status, r.body.risk, r.body.confirmHref, r.etag], [202, "pending_confirmation", "L2", "/studio", null], r.text);
+    assert.deepEqual([r.status, r.body.status, r.body.risk, r.body.confirmHref, r.etag], [202, "pending_confirmation", "L2", "/inbox?filter=todo", null], r.text);
     assert.equal((await row()).draftRevision, REV);
     assert.ok(JSON.stringify(await loadPendingInbox(db, f.ids.alice)).includes(r.body.draftId));
     assert.equal((await confirmDraft(db, r.body.draftId, f.ids.alice)).status, "CONFIRMED");

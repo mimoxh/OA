@@ -337,7 +337,7 @@ const deleteRows = defineWriteAction({
   guard: editGuard,
   async prepare(ctx, input) {
     editGuard(ctx);
-    const { meta, title, where } = await openDatabase(ctx, input.databaseId, true);
+    const { meta, personal, title, where } = await openDatabase(ctx, input.databaseId, true);
     const picked = new Map<string, rows.LiveRow>();
     for (const ref of input.rows) {
       const r = await findRow(ctx, meta.doc.id, ref);
@@ -346,6 +346,7 @@ const deleteRows = defineWriteAction({
     const list = [...picked.values()];
     return {
       risk: "L2",
+      ownTarget: personal,
       payload: { databaseId: meta.doc.id, title, rowIds: list.map((r) => r.id), titles: list.map((r) => r.title || "（无标题）") } satisfies DeletePayload,
       preview: {
         title: `删除「${title}」中的 ${list.length} 条记录`,

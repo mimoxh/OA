@@ -1,21 +1,9 @@
 /**
- * AI 协作中心（/studio）的共享常量与纯函数（客户端 / 服务端共用，不依赖数据库与 next/*）：
- * 四个面板、待拍板收件箱的来源 / 业务模块筛选、执行轨迹状态与一键套用的巡检模板。
+ * 收件箱待办、执行记录与巡检模板的共享常量与纯函数（客户端 / 服务端共用，不依赖数据库与 next/*）：
+ * AI 卡片的来源 / 业务模块筛选、执行状态与一键添加的巡检模板。
  */
 import { workflowHref } from "@/lib/workflow/href";
 import { AI_ACTION_DOMAINS, AI_ACTION_SOURCES, aiActionMeta, isAiActionSource, type AiActionDomain, type AiActionSource } from "../actions/catalog";
-
-export const STUDIO_TABS = [
-  { key: "inbox", label: "待我拍板", short: "待拍板", emoji: "📥" },
-  { key: "agents", label: "多智能体与巡检", short: "智能体", emoji: "🤖" },
-  { key: "activity", label: "执行轨迹与撤销", short: "执行轨迹", emoji: "🧾" },
-  { key: "trust", label: "个人信任策略", short: "信任策略", emoji: "🛡️" },
-] as const;
-export type StudioTab = (typeof STUDIO_TABS)[number]["key"];
-
-export function parseStudioTab(v: unknown): StudioTab {
-  return STUDIO_TABS.some((t) => t.key === v) ? (v as StudioTab) : "inbox";
-}
 
 /** 收件箱的业务模块筛选（审批与日程合并为「审批日程」，通讯录收件箱并入「IM 沟通」） */
 export const STUDIO_MODULES = [

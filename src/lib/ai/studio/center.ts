@@ -1,30 +1,25 @@
 /**
- * AI 协作中心（/studio）的数据：待我拍板收件箱、待拍板角标、执行轨迹与撤销流、多智能体与定时巡检、概览统计。
+ * 本人名下 AI 与工作流的写操作：待处理卡片、执行记录与撤销、定时巡检的产出。收件箱与巡检设置共用。
  * 不依赖 next/*：Server Component、Route Handler 与单元测试共用。
  *
  * 隐私边界：所有查询都以 userId（登录会话的本人）为条件——只返回本人名下的草稿 / 计划 / 巡检任务，
  * 超级管理员同样只能看到自己的；卡片按草稿与计划实时重算（与 IM 中的卡片一致），确认 / 撤销仍走网关的本人校验。
  */
-import { startOfDay } from "date-fns";
 import type { AiActionDraft } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
 import type { Card } from "@/lib/im/types";
 import { buildDraftCard } from "../drafts";
 import { buildActionCard, undoDeadline } from "../actions/card";
-import { AI_ACTION_DEFS, AI_ACTION_DOMAINS, AI_PLAN_ACTION, actionForLegacyTool, aiActionMeta, type AiActionSource } from "../actions/catalog";
+import { aiActionMeta, type AiActionName, type AiActionSource } from "../actions/catalog";
 import { buildPlanCard, planSteps } from "../actions/plan";
 import { PLAN_STEP_STATUS_META } from "../actions/plan-shared";
 import type { ActionPreview, ActionResult, DiffRow } from "../actions/types";
-import { canManageAgent, type AiActor } from "../admin";
-import { isBuiltinAgent, loadProactiveAgent, proactiveTaskViews, agentUsable } from "../agent-proactive";
-import type { ProactiveTaskView } from "../agent-proactive-shared";
-import { listStudioAgents } from "./sessions";
 import { domainMeta, domainOfAction, effectiveSource, entityHref, moduleOfDomain, type ActivityStatus, type StudioModule } from "./center-shared";
-import { parseStringArray } from "../shared";
+import { PENDING_DRAFT_WHERE, PENDING_PLAN_WHERE } from "./pending";
 
-const ACTIONABLE_DRAFT = ["PENDING", "FAILED"];
-const ACTIONABLE_PLAN = ["PENDING", "PARTIAL_FAILED"];
 const INBOX_LIMIT = 200;
+/** AI 对审批单的处理建议 */
+export const APPROVAL_DECISION_ACTION = "oa_decide_approval" satisfies AiActionName;
 
 function parse<T>(json: string | null | undefined): T | null {
   try {
@@ -32,19 +27,6 @@ function parse<T>(json: string | null | undefined): T | null {
   } catch {
     return null;
   }
-}
-
-// ── 待拍板角标 ──
-
-export type PendingCount = { total: number; drafts: number; plans: number };
-
-/** 本人待处理的单步卡（待确认 / 失败可重试）+ 复合计划卡（待批准 / 部分失败可重试）数量 */
-export async function countPending(client: DbClient, userId: string): Promise<PendingCount> {
-  const [drafts, plans] = await Promise.all([
-    client.aiActionDraft.count({ where: { userId, planId: null, status: { in: ACTIONABLE_DRAFT } } }),
-    client.aiActionPlan.count({ where: { userId, status: { in: ACTIONABLE_PLAN } } }),
-  ]);
-  return { total: drafts + plans, drafts, plans };
 }
 
 // ── 共用：助手、会话、巡检任务的展示信息 ──
@@ -72,9 +54,17 @@ async function remindersOf(client: DbClient, userId: string, ids: (string | null
   return new Map(rows.map((r) => [r.id, r]));
 }
 
+/** 草稿来自哪个流程：返回按草稿取流程名称的函数 */
+export async function workflowNames(client: DbClient, drafts: Pick<AiActionDraft, "workflowNodeRunId">[]): Promise<(d: Pick<AiActionDraft, "workflowNodeRunId">) => string | null> {
+  const ids = drafts.flatMap((d) => d.workflowNodeRunId ?? []);
+  const rows = ids.length ? await client.workflowNodeRun.findMany({ where: { id: { in: ids } }, select: { id: true, run: { select: { workflow: { select: { name: true } } } } } }) : [];
+  const names = new Map(rows.map((n) => [n.id, n.run.workflow.name]));
+  return (d) => (d.workflowNodeRunId && names.get(d.workflowNodeRunId)) || null;
+}
+
 type ConvLite = { id: string; studio: boolean } | null;
 
-// ── 待我拍板收件箱 ──
+// ── 待处理卡片 ──
 
 export type InboxItem = {
   kind: "draft" | "plan";
@@ -90,27 +80,39 @@ export type InboxItem = {
   targetHref: string | null;
   reminder: { id: string; name: string } | null;
   status: string;
+  /** 对某张审批单的处理建议（oa_decide_approval），收件箱据此与审批单合并成一项 */
+  approval: { id: string; decision: "approve" | "reject"; comment: string | null } | null;
+  /** 产生这张卡片的流程名称；不是工作流产生的为 null */
+  workflow: string | null;
 };
 
 export type PendingInbox = { items: InboxItem[]; total: number };
+
+/** 「处理审批」草稿对应的审批单与建议；其他草稿返回 null */
+function approvalOf(d: AiActionDraft): InboxItem["approval"] {
+  if (d.actionName !== APPROVAL_DECISION_ACTION || d.contextEntityType !== "approval" || !d.contextEntityId) return null;
+  const p = parse<{ decision?: string; comment?: string | null }>(d.payload);
+  return { id: d.contextEntityId, decision: p?.decision === "reject" ? "reject" : "approve", comment: p?.comment ?? null };
+}
 
 /** 本人名下全部待处理的单步卡与复合计划卡（最近在前），卡片按草稿 / 计划实时重算 */
 export async function loadPendingInbox(client: DbClient, userId: string): Promise<PendingInbox> {
   const conv = { conversation: { select: { id: true, studio: true } } } as const;
   const [owner, drafts, plans] = await Promise.all([
     client.user.findUnique({ where: { id: userId }, select: { name: true } }),
-    client.aiActionDraft.findMany({ where: { userId, planId: null, status: { in: ACTIONABLE_DRAFT } }, orderBy: { createdAt: "desc" }, take: INBOX_LIMIT, include: conv }),
-    client.aiActionPlan.findMany({ where: { userId, status: { in: ACTIONABLE_PLAN } }, orderBy: { createdAt: "desc" }, take: INBOX_LIMIT, include: conv }),
+    client.aiActionDraft.findMany({ where: { ...PENDING_DRAFT_WHERE, userId }, orderBy: { createdAt: "desc" }, take: INBOX_LIMIT, include: conv }),
+    client.aiActionPlan.findMany({ where: { ...PENDING_PLAN_WHERE, userId }, orderBy: { createdAt: "desc" }, take: INBOX_LIMIT, include: conv }),
   ]);
   const ownerName = owner?.name ?? "";
   const planIds = plans.map((p) => p.id);
-  const [stepDrafts, agents, reminders, messages] = await Promise.all([
+  const [stepDrafts, agents, reminders, messages, workflowOf] = await Promise.all([
     planIds.length
       ? client.aiActionDraft.findMany({ where: { planId: { in: planIds }, userId }, select: { id: true, planId: true, status: true, executionMode: true, undoJson: true, decidedAt: true, undoneAt: true } })
       : [],
     agentsOf(client, [...drafts.map((d) => d.agentId), ...plans.map((p) => p.agentId)], [...drafts.map((d) => d.botUserId), ...plans.map((p) => p.botUserId)]),
     remindersOf(client, userId, [...drafts.map((d) => d.reminderId), ...plans.map((p) => p.reminderId)]),
     client.message.findMany({ where: { id: { in: [...drafts, ...plans].flatMap((x) => (x.messageId ? [x.messageId] : [])) } }, select: { id: true, seq: true } }),
+    workflowNames(client, drafts),
   ]);
   const seqOf = new Map(messages.map((m) => [m.id, m.seq]));
   const agentFor = (x: { agentId: string | null; botUserId: string | null }) => {
@@ -138,6 +140,8 @@ export async function loadPendingInbox(client: DbClient, userId: string): Promis
       targetHref: card.link ?? preview?.href ?? entityHref(d.contextEntityType, d.contextEntityId),
       reminder: reminderOf(d.reminderId),
       status: d.status,
+      approval: approvalOf(d),
+      workflow: workflowOf(d),
     };
   });
   const planItems = plans.map((p): InboxItem => {
@@ -157,15 +161,12 @@ export async function loadPendingInbox(client: DbClient, userId: string): Promis
       targetHref: steps.find((s) => s.result?.href)?.result?.href ?? steps.find((s) => s.preview?.href)?.preview?.href ?? null,
       reminder: reminderOf(p.reminderId),
       status: p.status,
+      approval: null,
+      workflow: null,
     };
   });
   const items = [...draftItems, ...planItems].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   return { items, total: items.length };
-}
-
-/** 收件箱筛选（来源 / 业务模块）：在服务端完成，客户端只渲染结果 */
-export function filterInbox(items: InboxItem[], f: { source?: AiActionSource | null; module?: StudioModule | null }): InboxItem[] {
-  return items.filter((i) => (!f.source || i.source === f.source) && (!f.module || i.modules.includes(f.module)));
 }
 
 // ── 执行轨迹与撤销流 ──
@@ -209,6 +210,8 @@ export type ActivityEntry = {
   steps: ActivityStep[];
   audit: { action: string; at: string }[];
   reminder: { id: string; name: string } | null;
+  /** 产生这条记录的流程名称 */
+  workflow: string | null;
 };
 
 const DRAFT_ACTIVITY: Record<string, { status: ActivityStatus; label: string; color: ActivityEntry["statusColor"] }> = {
@@ -230,14 +233,16 @@ export type ActivityFilter = { source?: AiActionSource | null; status?: Activity
 /** 本人名下已执行 / 已撤销 / 已拒绝 / 失败的单步动作与复合计划（按最近变化倒序），可撤销的附带截止时间 */
 export async function loadActivityStream(client: DbClient, userId: string, f: ActivityFilter = {}, now = new Date()): Promise<ActivityEntry[]> {
   const limit = Math.min(200, Math.max(1, f.limit ?? 60));
+  // 来源与状态在读出后才筛选：有筛选时多读一些，较早的匹配记录才不会漏掉
+  const take = f.source || f.status ? 200 : limit;
   const conv = { conversation: { select: { id: true, studio: true } } } as const;
   const [drafts, plans] = await Promise.all([
-    client.aiActionDraft.findMany({ where: { userId, planId: null, status: { in: Object.keys(DRAFT_ACTIVITY) } }, orderBy: { updatedAt: "desc" }, take: limit, include: conv }),
-    client.aiActionPlan.findMany({ where: { userId, status: { in: Object.keys(PLAN_ACTIVITY) } }, orderBy: { updatedAt: "desc" }, take: limit, include: conv }),
+    client.aiActionDraft.findMany({ where: { userId, planId: null, status: { in: Object.keys(DRAFT_ACTIVITY) } }, orderBy: { updatedAt: "desc" }, take, include: conv }),
+    client.aiActionPlan.findMany({ where: { userId, status: { in: Object.keys(PLAN_ACTIVITY) } }, orderBy: { updatedAt: "desc" }, take, include: conv }),
   ]);
   const planIds = plans.map((p) => p.id);
   const stepDrafts = planIds.length ? await client.aiActionDraft.findMany({ where: { planId: { in: planIds }, userId } }) : [];
-  const [agents, reminders, audits, messages] = await Promise.all([
+  const [agents, reminders, audits, messages, workflowOf] = await Promise.all([
     agentsOf(client, [...drafts.map((d) => d.agentId), ...plans.map((p) => p.agentId)], [...drafts.map((d) => d.botUserId), ...plans.map((p) => p.botUserId)]),
     remindersOf(client, userId, [...drafts.map((d) => d.reminderId), ...plans.map((p) => p.reminderId)]),
     drafts.length || plans.length
@@ -260,6 +265,7 @@ export async function loadActivityStream(client: DbClient, userId: string, f: Ac
           select: { id: true, seq: true },
         })
       : [],
+    workflowNames(client, drafts),
   ]);
   const seqOf = new Map(messages.map((m) => [m.id, m.seq]));
   const convOf = (c: ConvLite, messageId: string | null) => (c ? { id: c.id, studio: c.studio, seq: messageId ? (seqOf.get(messageId) ?? null) : null } : null);
@@ -304,6 +310,7 @@ export async function loadActivityStream(client: DbClient, userId: string, f: Ac
       steps: [],
       audit: auditOf(d.id),
       reminder: d.reminderId ? (reminders.get(d.reminderId) ?? null) : null,
+      workflow: workflowOf(d),
     };
   });
   const planEntries = plans.map((p): ActivityEntry => {
@@ -354,111 +361,11 @@ export async function loadActivityStream(client: DbClient, userId: string, f: Ac
       }),
       audit: auditOf(p.id),
       reminder: p.reminderId ? (reminders.get(p.reminderId) ?? null) : null,
+      workflow: null,
     };
   });
   return [...draftEntries, ...planEntries]
     .filter((e) => (!f.source || e.source === f.source) && (!f.status || e.status === f.status))
     .sort((a, b) => b.at.localeCompare(a.at))
     .slice(0, limit);
-}
-
-// ── 多智能体与定时巡检 ──
-
-export type StudioAgentCard = {
-  id: string;
-  name: string;
-  kind: "ai" | "hermes";
-  botUserId: string;
-  avatarColor: string;
-  model: string | null;
-  capabilities: { key: string; label: string; emoji: string }[];
-  readCount: number;
-  writeCount: number;
-  planEnabled: boolean;
-  /** 内置助手可以运行定时巡检（Hermes 的定时任务在 Hermes 侧配置） */
-  canInspect: boolean;
-  /** 启用了的动作名（巡检模板据此提示缺少的能力） */
-  tools: string[];
-};
-
-export type InspectionView = ProactiveTaskView & { agentName: string; pending: number; produced: number };
-
-export type AgentsCenter = { agents: StudioAgentCard[]; inspections: InspectionView[] };
-
-function capabilitiesOf(enabled: string[]) {
-  const names = new Set(enabled.map((n) => actionForLegacyTool(n) ?? n));
-  const actions = AI_ACTION_DEFS.filter((d) => names.has(d.name));
-  const caps = AI_ACTION_DOMAINS.filter((d) => d.key !== "plan" && actions.some((a) => a.domain === d.key)).map((d) => ({ key: d.key as string, label: d.label as string, emoji: d.emoji as string }));
-  if (enabled.includes("get_my_workbench_summary")) caps.push({ key: "workbench", label: "工作台摘要", emoji: "📋" });
-  return {
-    caps,
-    tools: [...names],
-    readCount: actions.filter((a) => a.access === "read").length,
-    writeCount: actions.filter((a) => a.access === "write" && a.name !== AI_PLAN_ACTION).length,
-    planEnabled: names.has(AI_PLAN_ACTION),
-  };
-}
-
-/** 本人可用的全部 AI 助手（内置 + 已配对 Hermes，与 IM 相同的可见范围）与本人名下的定时巡检 / 提醒任务 */
-export async function loadAgentsCenter(client: DbClient, actor: AiActor): Promise<AgentsCenter> {
-  const { agents } = await listStudioAgents(client, actor.id);
-  const rows = agents.length
-    ? await client.aiAgent.findMany({ where: { id: { in: agents.map((a) => a.id) } }, include: { provider: { select: { kind: true, defaultModel: true, models: true, enabled: true } }, hermesProfile: { select: { name: true, modelName: true } } } })
-    : [];
-  const cards = agents.map((a): StudioAgentCard => {
-    const row = rows.find((r) => r.id === a.id);
-    const c = capabilitiesOf(parseStringArray(row?.enabledTools));
-    const model = row ? (a.kind === "hermes" ? (row.hermesProfile?.modelName ?? row.hermesProfile?.name ?? null) : (row.modelOverride ?? row.provider.defaultModel ?? parseStringArray(row.provider.models)[0] ?? null)) : null;
-    return { ...a, model, capabilities: c.caps, readCount: c.readCount, writeCount: c.writeCount, planEnabled: c.planEnabled, canInspect: a.kind === "ai", tools: c.tools };
-  });
-
-  const tasks = await client.aiAgentProactiveTask.findMany({ where: { ownerId: actor.id }, orderBy: { createdAt: "desc" }, take: 200 });
-  const taskIds = tasks.map((t) => t.id);
-  const [pendingDrafts, pendingPlans, allDrafts, allPlans] = taskIds.length
-    ? await Promise.all([
-        client.aiActionDraft.groupBy({ by: ["reminderId"], where: { userId: actor.id, reminderId: { in: taskIds }, planId: null, status: { in: ACTIONABLE_DRAFT } }, _count: { _all: true } }),
-        client.aiActionPlan.groupBy({ by: ["reminderId"], where: { userId: actor.id, reminderId: { in: taskIds }, status: { in: ACTIONABLE_PLAN } }, _count: { _all: true } }),
-        client.aiActionDraft.groupBy({ by: ["reminderId"], where: { userId: actor.id, reminderId: { in: taskIds }, planId: null }, _count: { _all: true } }),
-        client.aiActionPlan.groupBy({ by: ["reminderId"], where: { userId: actor.id, reminderId: { in: taskIds } }, _count: { _all: true } }),
-      ])
-    : [[], [], [], []];
-  const sum = (lists: { reminderId: string | null; _count: { _all: number } }[][], id: string) => lists.reduce((n, l) => n + (l.find((x) => x.reminderId === id)?._count._all ?? 0), 0);
-  const inspections: InspectionView[] = [];
-  for (const agentId of [...new Set(tasks.map((t) => t.agentId))]) {
-    const agent = await loadProactiveAgent(client, agentId);
-    const mine = tasks.filter((t) => t.agentId === agentId);
-    if (!agent || !isBuiltinAgent(agent)) continue;
-    const views = await proactiveTaskViews(client, actor, agent, canManageAgent(agent, actor), mine);
-    for (const v of views) inspections.push({ ...v, agentName: agent.botUser.name + (agentUsable(agent) ? "" : "（已停用）"), pending: sum([pendingDrafts, pendingPlans], v.id), produced: sum([allDrafts, allPlans], v.id) });
-  }
-  inspections.sort((a, b) => tasks.findIndex((t) => t.id === a.id) - tasks.findIndex((t) => t.id === b.id));
-  return { agents: cards, inspections };
-}
-
-/** 「立即试跑一次」后统计本次产出的待拍板卡（单步卡 + 复合计划卡） */
-export async function countProduced(client: DbClient, userId: string, reminderId: string, since: Date): Promise<{ drafts: number; plans: number }> {
-  const [drafts, plans] = await Promise.all([
-    client.aiActionDraft.count({ where: { userId, reminderId, planId: null, createdAt: { gte: since } } }),
-    client.aiActionPlan.count({ where: { userId, reminderId, createdAt: { gte: since } } }),
-  ]);
-  return { drafts, plans };
-}
-
-// ── 概览 ──
-
-export type StudioOverview = { pending: number; executedToday: number; undoable: number; trusted: number; inspections: number };
-
-export async function loadStudioOverview(client: DbClient, userId: string, now = new Date()): Promise<StudioOverview> {
-  const [pending, executedToday, recent, trusted, inspections] = await Promise.all([
-    countPending(client, userId),
-    client.aiActionDraft.count({ where: { userId, status: "CONFIRMED", decidedAt: { gte: startOfDay(now) } } }),
-    client.aiActionDraft.findMany({
-      where: { userId, status: "CONFIRMED", undoJson: { not: null }, undoneAt: null, decidedAt: { gte: new Date(now.getTime() - 10 * 60_000) } },
-      select: { status: true, executionMode: true, riskLevel: true, undoJson: true, decidedAt: true, undoneAt: true },
-    }),
-    client.aiTrustPolicy.count({ where: { userId, autoApprove: true } }),
-    client.aiAgentProactiveTask.count({ where: { ownerId: userId, enabled: true } }),
-  ]);
-  const undoable = recent.filter((d) => (undoDeadline(d)?.getTime() ?? 0) > now.getTime()).length;
-  return { pending: pending.total, executedToday, undoable, trusted, inspections };
 }

@@ -84,7 +84,7 @@ export default async function journey({ page, login, actor, sql, fact, assert })
   await page.click(`css=${PANEL} a[href="/workflows"]`);
   await page.waitForUrl(/\/workflows$/);
   assert(!(await panelOpen()), "点击入口后面板关闭");
-  assert(await page.eval(`!!document.querySelector('[data-rail-item="@more"] .oa-nav-selected') && !document.querySelector('[data-rail-item="@studio"] .oa-nav-selected')`), "在工作流页面时高亮「更多」，不高亮「AI 协作」");
+  assert(await page.eval(`!!document.querySelector('[data-rail-item="@more"] .oa-nav-selected') && !document.querySelector('[data-rail-item="@studio"]')`), "在工作流页面时高亮「更多」，主栏没有「AI 协作」");
   await page.shot("02-workflows-active");
 
   // 拖入：直接放在按钮上

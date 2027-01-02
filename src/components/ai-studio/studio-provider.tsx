@@ -10,7 +10,7 @@ export const AI_STUDIO_EVENT = "oa:ai-studio";
 /** AI 写操作生效 / 撤销后派发的全局变更通知（页面里有客户端缓存的组件可以据此自行重新拉取） */
 export const AI_CHANGED_EVENT = "oa:ai-changed";
 
-/** agentId / conversationId：打开时切换到指定助手（与其指定话题），如从「AI 协作中心」唤起某个助手或跳回原话题 */
+/** agentId / conversationId：打开时切换到指定助手（与其指定话题），如从收件箱唤起某个助手或跳回原话题 */
 export type AiStudioCommand = { action: "open" | "close" | "toggle" | "run"; prompt?: string; agentId?: string; conversationId?: string | null };
 
 export function openAiStudio(cmd: AiStudioCommand = { action: "open" }) {

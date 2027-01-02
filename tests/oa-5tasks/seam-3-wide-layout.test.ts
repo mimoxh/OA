@@ -43,12 +43,12 @@ describe("#27 页面宽度统一成 Token", () => {
     for (const wide of [true, false]) assert.ok(classesOf(root(wide)).includes("mx-auto"));
   });
 
-  it("工作台、/studio 和其他页面都不再自己指定最大宽度", () => {
+  it("工作台和其他页面都不再自己指定最大宽度", () => {
     assert.deepEqual(
       sourceFiles("src").filter((f) => /<Page\b[^>]*\bmax-w-/.test(read(f))),
       [],
     );
-    for (const f of ["src/app/(app)/work/page.tsx", "src/app/(app)/studio/page.tsx"]) assert.match(read(f), /<Page\b[^>]*\bwide\b/, f);
+    assert.match(read("src/app/(app)/work/page.tsx"), /<Page\b[^>]*\bwide\b/);
   });
 
   it("设计规范写明两档宽度", () => {

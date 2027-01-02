@@ -8,7 +8,9 @@ import { Button } from "@/components/ui/button";
 import { DialogContent } from "@/components/ui/dialog";
 import { Checkbox, Field, Textarea } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
+import { cn } from "@/lib/utils";
 import { PUBLISH_NOTE_MAX, REVIEW_FIELD, UNATTENDED_RULES, dependencyLabel } from "@/lib/workflow/publish-shared";
+import { TIER_BASIS, type PublishMode } from "@/lib/workflow/publish-tier";
 import { ReviewList } from "./review-list";
 import { SideEffectList } from "./side-effect-list";
 
@@ -23,7 +25,15 @@ const Row = ({ label, children }: { label: string; children: ReactNode }) => (
 );
 const Heading = ({ children }: { children: ReactNode }) => <h3 className="mb-2 text-[13.5px] font-semibold text-ink">{children}</h3>;
 
-/** 提交发布与回滚共用：都生成新版本并发起审批。挂载即加载，放在 Dialog 里打开时才挂载 */
+const DONE: Record<PublishMode, string> = { review: "已提交审批，通过后生效", exempt: "已发布，新版本立即生效", rollback: "已回滚，新版本立即生效" };
+const SUBMIT: Record<PublishMode, string> = { review: "提交审批", exempt: "直接发布", rollback: "直接回滚" };
+const VERDICT: Record<PublishMode, { text: string; dot: string }> = {
+  review: { text: "需要审批", dot: "bg-[var(--dot-amber)]" },
+  exempt: { text: "免审，提交后立即生效", dot: "bg-[var(--dot-teal)]" },
+  rollback: { text: "回滚例外，提交后立即生效", dot: "bg-[var(--dot-teal)]" },
+};
+
+/** 提交发布与回滚共用：都生成新版本，按判级送审或直接生效。挂载即加载，放在 Dialog 里打开时才挂载 */
 export function PublishDialog({ workflowId, name, target, onClose, onSubmitted }: { workflowId: string; name: string; target: Target; onClose: () => void; onSubmitted?: () => void }) {
   const { run, pending } = useAction();
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -42,13 +52,14 @@ export function PublishDialog({ workflowId, name, target, onClose, onSubmitted }
     };
   }, [workflowId, key]);
 
+  const p = preview?.ok ? preview.data : null;
+  const mode = p?.tier.mode ?? "review";
   const submit = async () => {
-    const r = await run(() => submitWorkflowVersionAction({ workflowId, target, note }), { success: "已提交审批，通过后生效" });
+    const r = await run(() => submitWorkflowVersionAction({ workflowId, target, note, expectedMode: mode }), { success: DONE[mode] });
     if (!r.ok) return;
     onSubmitted?.();
     onClose();
   };
-  const p = preview?.ok ? preview.data : null;
 
   return (
     <DialogContent
@@ -60,7 +71,7 @@ export function PublishDialog({ workflowId, name, target, onClose, onSubmitted }
           <Button onClick={onClose}>取消</Button>
           <Button variant="primary" disabled={!p || !agreed} loading={pending} onClick={() => void submit()}>
             {!pending && <Send className="size-3.5" />}
-            提交审批
+            {SUBMIT[mode]}
           </Button>
         </>
       }
@@ -72,7 +83,24 @@ export function PublishDialog({ workflowId, name, target, onClose, onSubmitted }
         </p>
       )}
       {p && (
-        <div data-publish-dialog>
+        <div data-publish-dialog data-publish-mode={mode}>
+          <section className="mb-5 border-b border-line pb-4" data-publish-tier>
+            <p className="flex items-center gap-2 text-[14px] font-semibold text-ink">
+              <span className={cn("size-[7px] shrink-0 rounded-full", VERDICT[mode].dot)} aria-hidden />
+              {VERDICT[mode].text}
+            </p>
+            {mode === "review" ? (
+              <ul className="mt-2 space-y-1 text-[13px] text-ink-2" data-publish-reasons>
+                {p.tier.reasons.map((r, i) => (
+                  <li key={i} className="[overflow-wrap:anywhere]">
+                    <span className="font-medium text-ink">{r.nodeName}</span>：{r.text}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-1.5 text-[13px] text-ink-2">{TIER_BASIS[mode]}。版本内容与说明会照常留档，可以随时回滚。</p>
+            )}
+          </section>
           <div className="grid gap-x-7 gap-y-5 md:grid-cols-2">
             <div className="min-w-0">
               <dl className="grid grid-cols-[4.5rem_1fr] gap-x-3 gap-y-2.5 text-[13.5px]">
@@ -94,14 +122,16 @@ export function PublishDialog({ workflowId, name, target, onClose, onSubmitted }
                   </span>
                   <span className="mt-0.5 block text-[12.5px] text-ink-3">固定在这个版本上，不能选择他人</span>
                 </Row>
-                <Row label="审批">
-                  {p.steps.map((s, i) => (
-                    <span key={i} className="block">
-                      {s.name} · {s.approvers.join("、") || "没有可用的审批人"}
-                    </span>
-                  ))}
-                  <span className="mt-0.5 block text-[12.5px] text-ink-3">每次发布和回滚都要审批，步骤可在「流程管理」调整</span>
-                </Row>
+                {mode === "review" && (
+                  <Row label="审批">
+                    {p.steps.map((s, i) => (
+                      <span key={i} className="block">
+                        {s.name} · {s.approvers.join("、") || "没有可用的审批人"}
+                      </span>
+                    ))}
+                    <span className="mt-0.5 block text-[12.5px] text-ink-3">步骤可在「流程管理」调整</span>
+                  </Row>
+                )}
               </dl>
               <Field label="这次改了什么" className="mt-4">
                 <Textarea value={note} maxLength={PUBLISH_NOTE_MAX} rows={3} onChange={(e) => setNote(e.target.value)} />

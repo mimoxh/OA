@@ -5,6 +5,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { agentDraftUrl, GUIDE_ADD_HERMES_URL, GUIDE_ADD_PROVIDER_URL } from "@/components/settings/ai-agent-guide";
 import { AI_SERVICES_URL, aiServiceTab, botSettingsHref, legacyAgentsTabTarget, parseBotSettingsQuery } from "@/lib/bots/settings-shared";
+import { TRUST_SETTINGS_HREF } from "@/lib/inbox/shared";
 
 const root = path.resolve(__dirname, "../..");
 const queryOf = (href: string) => Object.fromEntries(new URL(href, "http://oa.test").searchParams);
@@ -26,6 +27,7 @@ describe("我的机器人的地址", () => {
     assert.equal(aiServiceTab(queryOf(AI_SERVICES_URL)), "providers");
     assert.equal(aiServiceTab(queryOf(GUIDE_ADD_PROVIDER_URL)), "providers");
     assert.equal(aiServiceTab(queryOf(GUIDE_ADD_HERMES_URL)), "hermes");
+    assert.equal(aiServiceTab(queryOf(TRUST_SETTINGS_HREF)), "trust");
   });
 });
 

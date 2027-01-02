@@ -6,7 +6,7 @@
  * - 同一任务同一计划时间的投递带 dedupKey，即使锁过期被重复抢占也不会发两条；
  * - 生成内容以任务所有人的实时权限运行助手：只读工具照常可用；助手启用的 Unified Action Gateway 写动作（含 propose_action_plan）
  *   在无人值守上下文（source = schedule）中一律只生成待拍板卡片（单步卡 / 复合计划卡），发到任务所有人与助手的私聊并汇聚到
- *   「AI 协作中心」，由所有人本人确认后才执行，绝不在后台静默修改业务数据；另有受限的跟进提醒工具。
+ *   收件箱「待我处理」，由所有人本人确认后才执行，绝不在后台静默修改业务数据；另有受限的跟进提醒工具。
  */
 import type { AiAgentProactiveTask } from "@/generated/prisma/client";
 import { PushDenied, type PushTarget } from "@/lib/bots/push";
@@ -93,7 +93,7 @@ function scheduledSystemPrompt(agent: ProactiveAgent, task: Task, ownerName: str
   if (writes) {
     lines.push(
       `这是无人值守的后台巡检：你可以调用写操作工具（多步需求用 propose_action_plan）提出修改建议，但任何写操作都不会被直接执行，` +
-        `只会生成待拍板卡片，发到 ${ownerName} 与你的私聊并汇聚到「AI 协作中心」，由 ${ownerName} 本人确认后才执行。` +
+        `只会生成待拍板卡片，发到 ${ownerName} 与你的私聊并汇聚到收件箱「待我处理」，由 ${ownerName} 本人确认后才执行。` +
         "请在回复中简要列出你提出了哪些待拍板建议，不要声称已经修改了数据。",
     );
   }

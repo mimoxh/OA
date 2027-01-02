@@ -252,8 +252,9 @@ describe("送审与正式运行 = L3", () => {
   const strong = { strong: true };
 
   it("送审：强确认后才提交，仍走流程自己的发布审批", async () => {
-    await db.workflow.update({ where: { id: WF }, data: { draftJson: JSON.stringify(LIVE) } });
+    await db.workflow.update({ where: { id: WF }, data: { draftJson: JSON.stringify(LIVE), members: { create: { userId: ids.bob, role: "VIEWER" } } } });
     const d = await pending(await ok("workflow_submit_version", { workflowId: WF, note: "首次" }), "L3");
+    assert.match(d.diffJson!, /需要审批的原因.*流程还有其他成员/);
     await assert.rejects(confirmDraft(db, d.id, ids.alice), /二次确认/);
     assert.equal(await db.workflowVersion.count(), 0);
     await confirmDraft(db, d.id, ids.alice, strong);
@@ -261,6 +262,21 @@ describe("送审与正式运行 = L3", () => {
     assert.deepEqual([v.status, v.submittedById], ["PENDING", ids.alice]);
     assert.equal((await db.approvalInstance.findUniqueOrThrow({ where: { id: v.approvalInstanceId! } })).status, "PENDING");
     assert.equal((await row()).publishedVersionId, null, "拍板不等于发布");
+  });
+
+  it("免审的流程同样要强确认，确认后立即生效；卡片生成后变成必审就失败", async () => {
+    await db.workflow.update({ where: { id: WF }, data: { draftJson: JSON.stringify(LIVE) } });
+    const stale = await pending(await ok("workflow_submit_version", { workflowId: WF }), "L3");
+    assert.match(stale.diffJson!, /直接发布工作流.*免审依据/);
+    await db.workflowMember.create({ data: { workflowId: WF, userId: ids.bob, role: "VIEWER" } });
+    await confirmDraft(db, stale.id, ids.alice, strong);
+    assert.equal((await draftOf(stale.id)).status, "FAILED");
+    assert.equal(await db.workflowVersion.count(), 0);
+    await db.workflowMember.deleteMany({ where: { workflowId: WF, userId: ids.bob } });
+    const d = await pending(await ok("workflow_submit_version", { workflowId: WF }), "L3");
+    await confirmDraft(db, d.id, ids.alice, strong);
+    const v = await db.workflowVersion.findFirstOrThrow({ where: { workflowId: WF } });
+    assert.deepEqual([v.status, v.approvalInstanceId, (await row()).publishedVersionId], ["APPROVED", null, v.id]);
   });
 
   it("送审卡片写明 OA 动作所属的模块，旧节点写「OA 动作」", async () => {

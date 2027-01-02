@@ -63,14 +63,14 @@ describe("OA 公告与审批撤回", () => {
     assert.equal(await db.notification.count({ where: { type: "announcement", link: `/oa/announcements/${a.id}` } }), 3, "通知除本人外的全部在职真人成员（不含机器人）");
   });
 
-  it("个人信任策略不能为 L3 公告 / 转单 / 回款开启免确认；撤回审批（L2）可以开启", async () => {
+  it("个人信任策略不能为 L3 公告 / 转单 / 回款开启免确认；撤回审批会影响审批人，也没有开关", async () => {
     for (const n of ["oa_publish_announcement", "crm_convert_opportunity_to_order", "crm_record_payment"]) {
       await assert.rejects(setTrustPolicy(db, ids.alice, { actionName: n, autoApprove: true }), (e: unknown) => e instanceof TrustPolicyError && /L3 高危动作/.test((e as Error).message));
     }
-    const v = await setTrustPolicy(db, ids.carol, { actionName: "oa_withdraw_approval", autoApprove: true });
-    assert.equal(v.autoApprove, true);
+    await assert.rejects(setTrustPolicy(db, ids.carol, { actionName: "oa_withdraw_approval", autoApprove: true }), /总会涉及他人/);
     const r = await f.call(await f.ctx("carol"), "oa_withdraw_approval", { instanceId: ids.inst });
-    assert.equal(r.result.status, "executed", "开启信任策略后 L2 撤回免确认执行");
+    assert.equal(r.result.status, "pending_confirmation", JSON.stringify(r.result));
+    await confirmDraft(db, r.result.draftId, ids.carol);
     assert.equal((await db.approvalInstance.findUniqueOrThrow({ where: { id: ids.inst } })).status, "WITHDRAWN");
   });
 });

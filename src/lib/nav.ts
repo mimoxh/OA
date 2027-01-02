@@ -129,14 +129,9 @@ export const NAV_MODULES: NavModule[] = [
   },
 ];
 
-/**
- * 手机工作台「AI 协作」入口与命令面板共用（左侧栏的「工作流」是单独一项）：有 ai:use 进协作中心；只有 workflow:view 时直接进工作流。
- * 都没有时返回 null，不显示入口。
- */
-export function studioEntry(permissions: readonly string[]): { href: string; ai: boolean; workflows: boolean } | null {
-  const ai = hasPermission(permissions, "ai:use");
-  const workflows = hasPermission(permissions, "workflow:view");
-  return ai || workflows ? { href: ai ? "/studio" : workflowHref(), ai, workflows } : null;
+/** 手机工作台与命令面板的「工作流」入口；没有 workflow:view 时返回 null，不显示 */
+export function workflowEntry(permissions: readonly string[]): string | null {
+  return hasPermission(permissions, "workflow:view") ? workflowHref() : null;
 }
 
 /** 模块下的子页面（不含模块首页本身），按权限过滤 */

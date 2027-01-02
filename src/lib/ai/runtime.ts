@@ -469,7 +469,7 @@ async function runAgentReply(client: DbClient, agent: AgentWithProvider, msg: Bo
     const toolCtx = enabledTools.length ? await loadToolContext(client, msg.sender.id) : null;
     if (toolCtx) {
       toolCtx.chat = { conversationId, botUserId, replyToId: convType === "GROUP" ? msg.id : null, threadRootId: msg.threadRootId };
-      // 来源追溯：AI Studio 侧栏话题里的卡片记为 studio，便于在「AI 协作中心」按来源筛选
+      // 来源追溯：AI Studio 侧栏话题里的卡片记为 studio，便于在收件箱按来源筛选
       toolCtx.source = studio ? "studio" : "im";
       toolCtx.agentId = agent.id;
     }

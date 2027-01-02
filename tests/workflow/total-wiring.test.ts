@@ -94,7 +94,7 @@ async function approve(approvalId: string) {
 async function publish(id: string, draft?: object) {
   if (draft) await setDraft(id, draft);
   const v = await submit(id);
-  await approve(v.approvalId);
+  await approve(v.approvalId!);
   await db.workflow.update({ where: { id }, data: { enabled: true } });
   return v;
 }
@@ -397,7 +397,7 @@ describe("送审内容", () => {
     assert.deepEqual(p.dependencies.map((d) => d.kind).sort(), ["database", "database", "subflow"]);
 
     const v = await submit("w");
-    const { formData, title } = await db.approvalInstance.findUniqueOrThrow({ where: { id: v.approvalId } });
+    const { formData, title } = await db.approvalInstance.findUniqueOrThrow({ where: { id: v.approvalId! } });
     const form = JSON.parse(formData) as Record<string, unknown>;
     assert.match(title, /1 项有副作用/);
     const written = String(form[REVIEW_FIELD.name]);

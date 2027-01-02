@@ -97,7 +97,7 @@ export async function removeWorkflowMemberAction(input: z.input<typeof removeSch
 
 const targetSchema = z.union([z.object({ baseRevision: z.int().min(0) }), z.object({ versionId: id })]);
 const previewSchema = z.object({ workflowId: id, target: targetSchema });
-/** 送审弹窗的内容与实际审批人 */
+/** 发布弹窗的内容、判级与实际审批人 */
 export async function previewWorkflowPublishAction(input: z.input<typeof previewSchema>) {
   return runAction("workflow:view", async (user) => {
     const { workflowId, target } = parseInput(previewSchema, input);
@@ -107,12 +107,12 @@ export async function previewWorkflowPublishAction(input: z.input<typeof preview
   });
 }
 
-const submitSchema = previewSchema.extend({ note: z.string() });
-/** 提交发布或回滚：都生成新版本并发起审批，通过后才生效 */
+const submitSchema = previewSchema.extend({ note: z.string(), expectedMode: z.enum(["review", "exempt", "rollback"]) });
+/** 提交发布或回滚：都生成新版本；必审的发起审批，免审的直接生效。expectedMode 是弹窗里显示的判级，变了就拒绝 */
 export async function submitWorkflowVersionAction(input: z.input<typeof submitSchema>) {
   return runAction("workflow:view", async (user) => {
-    const { workflowId, target, note } = parseInput(submitSchema, input);
-    const submitted = "versionId" in target ? await rollbackWorkflowVersion(db, user.id, workflowId, { ...target, note }) : await submitWorkflowVersion(db, user.id, workflowId, { ...target, note });
+    const { workflowId, target, ...rest } = parseInput(submitSchema, input);
+    const submitted = "versionId" in target ? await rollbackWorkflowVersion(db, user.id, workflowId, { ...target, ...rest }) : await submitWorkflowVersion(db, user.id, workflowId, { ...target, ...rest });
     revalidate();
     revalidatePath("/oa/approvals");
     return submitted;

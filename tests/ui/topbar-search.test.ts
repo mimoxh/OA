@@ -51,7 +51,7 @@ const bars = (root: El) => byAttr(root, "data-topbar-search");
 
 describe("Web 顶栏的常驻搜索栏", () => {
   it("每个页面都是输入框，不再是「搜索 ⌘K」按钮；没有页级范围就不显示范围胶囊", () => {
-    for (const pathname of ["/work", "/studio", "/settings/profile", "/pms", "/pms/tasks"]) {
+    for (const pathname of ["/work", "/workflows", "/settings/profile", "/pms", "/pms/tasks"]) {
       const root = renderNode(createElement(TopBar, { crumbs: [{ label: "测试" }] }), pathname);
       assert.equal(bars(root).length, 1, pathname);
       const [bar] = bars(root);
