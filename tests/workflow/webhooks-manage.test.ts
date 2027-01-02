@@ -5,6 +5,7 @@ import "next/headers";
 import "next/cache";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import path from "node:path";
 import { before, beforeEach, describe, it } from "node:test";
 import { NextRequest } from "next/server";
 import {
@@ -172,6 +173,9 @@ describe("列表与启停", () => {
   });
 });
 
+/** Windows 的 PATH 里通常没有 bash，用 Git 自带的 */
+const bash = () => (process.platform === "win32" ? path.resolve(execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim(), "../../../bin/bash.exe") : "bash");
+
 describe("调用示例", () => {
   it("请求头名称与路由校验的一致，示例里没有密钥", () => {
     assert.deepEqual(HOOK_HEADERS, { timestamp: "X-OA-Timestamp", signature: "X-OA-Signature", delivery: "X-OA-Delivery" });
@@ -187,7 +191,7 @@ describe("调用示例", () => {
     const hook = await create();
     // 只把最后的 curl 换成打印参数，其余原样执行
     const script = hookExample(`http://oa.test${hook.path}`, fields).replace("<签名密钥>", hook.secret).replace(/^curl /m, "printf '%s\\n' ");
-    const args = execFileSync("bash", ["-c", script], { encoding: "utf8" }).trim().split("\n");
+    const args = execFileSync(bash(), ["-c", script], { encoding: "utf8" }).trim().split("\n");
     const headers = Object.fromEntries(args.filter((a) => /^X-OA-/.test(a)).map((a) => a.split(": ") as [string, string]));
     const res = await POST(new NextRequest(`http://oa.test${hook.path}`, { method: "POST", body: args.at(-1)!, headers }), { params: Promise.resolve({ token: hook.path.split("/").at(-1)! }) });
     assert.equal(res.status, 202, await res.text());
