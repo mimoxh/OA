@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { test } from "node:test";
+import { ALL_PERMISSIONS, CORE_MODULES } from "@/lib/permissions";
 
-const DOCS = ["AGENTS.md", "docs/DEVELOPMENT.md", ...fs.readdirSync("docs/agents").map((f) => `docs/agents/${f}`)];
+const DOCS = ["AGENTS.md", "docs/DEVELOPMENT.md", ...fs.readdirSync("docs/agents").map((f) => `docs/agents/${f}`), ".agents/skills/oa-module-development/SKILL.md"];
 const REPO_PATH = /^(?:src|docs|tests|scripts|server|prisma|desktop|mobile|eslint-rules|\.agents|\.github)\/[\w./()[\]-]+$/;
 const IDENTIFIER = /^([A-Za-z]+[a-z0-9][A-Z]\w*|[A-Z][A-Z0-9]*_[A-Z0-9_]+)(?:\(.*\))?$/;
 const MAX_ROOT_BYTES = 8 * 1024;
@@ -34,4 +35,13 @@ test("文档里的函数、类型与字段名在代码里都能找到", () => {
 test("AGENTS.md 保持精简", () => {
   const bytes = Buffer.byteLength(fs.readFileSync("AGENTS.md", "utf8").replace(/\r\n/g, "\n"));
   assert.ok(bytes <= MAX_ROOT_BYTES, `AGENTS.md ${bytes} 字节，上限 ${MAX_ROOT_BYTES}。能检查的写成 lint 或测试；只和某个模块有关的写进 docs/agents/`);
+});
+
+// orca: 与 workflow: 开头的还有脚本名和内部键，只查核心模块
+test("文档里的权限点都存在", () => {
+  const modules = CORE_MODULES.map((m) => m.key).join("|");
+  const missing = DOCS.flatMap((doc) =>
+    [...fs.readFileSync(doc, "utf8").matchAll(new RegExp(`\\b(?:${modules}|settings):[a-z_]+\\b`, "g"))].map((m) => m[0]).filter((p) => !(ALL_PERMISSIONS as string[]).includes(p)).map((p) => `${doc}: ${p}`),
+  );
+  assert.deepEqual(missing, [], "按 src/lib/permissions.ts 改成现在的权限点");
 });

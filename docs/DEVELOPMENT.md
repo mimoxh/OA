@@ -27,7 +27,7 @@ prisma/seed/modules/*.ts      各模块示例业务数据
 server/collab.ts              Hocuspocus 实时协同服务（端口 1234）
 src/lib/db.ts                 Prisma 客户端，Tx 类型
 src/lib/auth/*                会话（JWT Cookie）、getCurrentUser / requireUser / requirePermission
-src/lib/permissions.ts        权限点：<module>:view / <module>:edit / admin（edit 隐含 view）
+src/lib/permissions.ts        权限点：<module>:view 加按职责拆分的动作（如 crm:write / crm:manage），任一动作隐含 view；admin 为超级管理员
 src/lib/action.ts             runAction(permission, fn) —— Server Action 统一包装
 src/lib/services/*            跨模块业务服务（库存、记账、审批引擎、业务流程编排、通知）
 src/lib/labels.ts             所有状态枚举的中文名与颜色
@@ -66,7 +66,7 @@ export default async function Page({ searchParams }: PageProps<"/crm/customers">
 
 ## 数据修改
 
-- 每个模块一个 `actions.ts`（`"use server"`），每个导出函数都通过 `runAction("crm:edit", async (user) => { ... })` 包装，用 zod 校验输入，修改后 `revalidatePath(...)`。抛出的 `Error` 文案（中文）会直接提示给用户。
+- 每个模块一个 `actions.ts`（`"use server"`），每个导出函数都通过 `runAction("crm:write", async (user) => { ... })` 包装，用 zod 校验输入，修改后 `revalidatePath(...)`。抛出的 `Error` 文案（中文）会直接提示给用户。
 - 客户端调用：
   ```tsx
   const { run, pending } = useAction();

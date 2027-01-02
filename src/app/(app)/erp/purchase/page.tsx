@@ -1,12 +1,13 @@
 import Link from "next/link";
 import { Plus } from "lucide-react";
-import type { Prisma, PurchaseStatus } from "@/generated/prisma/client";
+import type { PurchaseStatus } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
-import { purchaseScopeWhere } from "@/lib/auth/data-scope";
 import { formatDate, formatMoney } from "@/lib/format";
 import { PURCHASE_STATUS } from "@/lib/labels";
 import { oneOf, str } from "@/lib/erp/params";
+import { canViewPurchaseCost } from "@/lib/erp/purchase-cost";
+import { listPurchases } from "@/lib/erp/purchase-read";
 import { StatusBadge } from "@/components/ui/badge";
 import { LinkButton } from "@/components/ui/button";
 import { UserChip } from "@/components/ui/avatar";
@@ -23,21 +24,8 @@ export default async function PurchaseListPage({ searchParams }: PageProps<"/erp
   const sp = await searchParams;
   const q = str(sp.q);
   const status = oneOf(str(sp.status), STATUSES);
-  const scope = await purchaseScopeWhere(db, user);
-  const keyword: Prisma.PurchaseOrderWhereInput = q
-    ? { OR: [{ no: { contains: q } }, { supplier: { name: { contains: q } } }, { remark: { contains: q } }] }
-    : {};
-  const search: Prisma.PurchaseOrderWhereInput = { AND: [scope, keyword] };
-  const [orders, groups, total] = await Promise.all([
-    db.purchaseOrder.findMany({
-      where: { ...search, ...(status ? { status } : {}) },
-      include: { supplier: true, warehouse: true, createdBy: true, _count: { select: { items: true } } },
-      orderBy: { createdAt: "desc" },
-    }),
-    db.purchaseOrder.groupBy({ by: ["status"], where: search, _count: { _all: true } }),
-    db.purchaseOrder.count({ where: scope }),
-  ]);
-  const counts = Object.fromEntries(groups.map((g) => [g.status, g._count._all])) as Partial<Record<PurchaseStatus, number>>;
+  const canCost = canViewPurchaseCost(user);
+  const { orders, counts, total } = await listPurchases(db, user, { q, status });
   const now = new Date();
 
   return (
@@ -89,7 +77,7 @@ export default async function PurchaseListPage({ searchParams }: PageProps<"/erp
                       </span>
                     </>
                   }
-                  aside={formatMoney(o.totalAmount)}
+                  aside={canCost ? formatMoney(o.totalAmount) : undefined}
                 />
               );
             })}
@@ -100,7 +88,7 @@ export default async function PurchaseListPage({ searchParams }: PageProps<"/erp
                 <TH>单号</TH>
                 <TH>供应商</TH>
                 <TH>入库仓库</TH>
-                <TH className="text-right">金额</TH>
+                {canCost && <TH className="text-right">金额</TH>}
                 <TH>状态</TH>
                 <TH>预计到货</TH>
                 <TH>创建人</TH>
@@ -108,7 +96,7 @@ export default async function PurchaseListPage({ searchParams }: PageProps<"/erp
               </TR>
             </THead>
             <TBody>
-              {orders.length === 0 && <TEmpty colSpan={8}>没有符合条件的采购单</TEmpty>}
+              {orders.length === 0 && <TEmpty colSpan={canCost ? 8 : 7}>没有符合条件的采购单</TEmpty>}
               {orders.map((o) => {
                 const late = o.expectedDate && o.expectedDate < now && (o.status === "APPROVED" || o.status === "PARTIAL_RECEIVED");
                 return (
@@ -125,7 +113,7 @@ export default async function PurchaseListPage({ searchParams }: PageProps<"/erp
                       </Link>
                     </TD>
                     <TD className="text-ink-2">{o.warehouse.name}</TD>
-                    <TD className="text-right font-medium tabular-nums">{formatMoney(o.totalAmount)}</TD>
+                    {canCost && <TD className="text-right font-medium tabular-nums">{formatMoney(o.totalAmount)}</TD>}
                     <TD>
                       <StatusBadge map={PURCHASE_STATUS} value={o.status} />
                     </TD>

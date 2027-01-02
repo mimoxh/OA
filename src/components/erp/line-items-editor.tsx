@@ -6,7 +6,7 @@ import { Input, Select } from "@/components/ui/input";
 import { formatMoney, formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-export type LineProduct = { id: string; sku: string; name: string; unit: string; defaultPrice: number; active: boolean };
+export type LineProduct = { id: string; sku: string; name: string; unit: string; /** null：当前成员不能看默认单价，单价留空由服务端补上 */ defaultPrice: number | null; active: boolean };
 export type LineDraft = { key: string; productId: string; quantity: string; price: string };
 
 let seq = 0;
@@ -32,6 +32,7 @@ export function LineItemsEditor({
   onChange,
   stock,
   priceLabel = "单价",
+  blankPrice,
 }: {
   products: LineProduct[];
   lines: LineDraft[];
@@ -39,10 +40,13 @@ export function LineItemsEditor({
   /** productId → 所选仓库可用库存；不传则不显示库存列 */
   stock?: Record<string, number> | null;
   priceLabel?: string;
+  /** 允许单价留空时的占位文字；留空的行不算小计，合计也不显示 */
+  blankPrice?: string;
 }) {
   const byId = new Map(products.map((p) => [p.id, p]));
   const update = (key: string, patch: Partial<LineDraft>) => onChange(lines.map((l) => (l.key === key ? { ...l, ...patch } : l)));
   const showStock = stock !== undefined;
+  const unpriced = (l: LineDraft) => blankPrice !== undefined && !!l.productId && !l.price.trim();
 
   return (
     <div className="rounded-lg border border-line">
@@ -74,7 +78,7 @@ export function LineItemsEditor({
                     value={l.productId}
                     onChange={(e) => {
                       const np = byId.get(e.target.value);
-                      update(l.key, { productId: e.target.value, price: np ? String(np.defaultPrice) : l.price });
+                      update(l.key, { productId: e.target.value, price: np ? String(np.defaultPrice ?? "") : l.price });
                     }}
                     className={cn(!l.productId && "text-ink-3")}
                   >
@@ -116,11 +120,12 @@ export function LineItemsEditor({
                     min="0"
                     step="0.01"
                     value={l.price}
+                    placeholder={blankPrice}
                     onChange={(e) => update(l.key, { price: e.target.value })}
                     className="tabular-nums"
                   />
                 </td>
-                <td className="px-2 py-1.5 text-right tabular-nums">{formatMoney(lineAmount(l))}</td>
+                <td className="px-2 py-1.5 text-right tabular-nums">{unpriced(l) ? "—" : formatMoney(lineAmount(l))}</td>
                 <td className="px-2 py-1.5 text-center">
                   <IconButton
                     aria-label="删除行"
@@ -143,15 +148,20 @@ export function LineItemsEditor({
         </Button>
         <div className="text-sm text-ink-2">
           共 {lines.filter((l) => l.productId).length} 种产品，合计
-          <span className="ml-2 text-base font-semibold tabular-nums text-ink">{formatMoney(linesTotal(lines))}</span>
+          <span className="ml-2 text-base font-semibold tabular-nums text-ink">{lines.some(unpriced) ? "—" : formatMoney(linesTotal(lines))}</span>
         </div>
       </div>
     </div>
   );
 }
 
+const filledLines = (lines: LineDraft[]) => lines.filter((l) => l.productId || l.quantity.trim() !== "1" || l.price.trim() !== "");
+
 export function serializeLines(lines: LineDraft[]) {
-  return lines
-    .filter((l) => l.productId || l.quantity.trim() !== "1" || l.price.trim() !== "")
-    .map((l) => ({ productId: l.productId, quantity: Number(l.quantity), price: Number(l.price || 0) }));
+  return filledLines(lines).map((l) => ({ productId: l.productId, quantity: Number(l.quantity), price: Number(l.price || 0) }));
+}
+
+/** 单价留空时传 null 而不是 0，由服务端补上 */
+export function serializeUnpricedLines(lines: LineDraft[]) {
+  return filledLines(lines).map((l) => ({ productId: l.productId, quantity: Number(l.quantity), price: l.price.trim() ? Number(l.price) : null }));
 }

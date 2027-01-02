@@ -6,6 +6,7 @@ import { can, requireUser } from "@/lib/auth/dal";
 import { parseFormSchema, parseSteps, type FormField } from "@/lib/services/approval";
 import { APPROVAL_STATUS, APPROVAL_TASK_STATUS } from "@/lib/labels";
 import { formatDate, formatDateTime, formatMoney, formatNumber, formatRelative } from "@/lib/format";
+import { approvalFormFor, canViewApprovalCost } from "@/lib/erp/purchase-cost";
 import { parseFormData } from "@/lib/oa/form";
 import { canResubmitApproval } from "@/lib/oa/resubmit";
 import { canViewApproval, previewSteps, type StepPreview } from "@/lib/oa/server";
@@ -71,7 +72,8 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
 
   const link = `/oa/approvals/${inst.id}`;
   const fields = parseFormSchema(inst.flow.formSchema);
-  const data = parseFormData(inst.formData);
+  const data = approvalFormFor(user, inst, parseFormData(inst.formData));
+  const showCost = canViewApprovalCost(user, inst);
   const userFieldIds = fields.filter((f) => f.type === "user" && typeof data[f.name] === "string").map((f) => String(data[f.name]));
 
   const [refUsers, comments, marked, preview, po, voucher, workflowVersion] = await Promise.all([
@@ -222,7 +224,8 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
                       </Link>
                       {po && (
                         <span className="ml-2 text-[13px] text-ink-2">
-                          {po.supplier.name} · {formatMoney(po.totalAmount)}
+                          {po.supplier.name}
+                          {showCost && ` · ${formatMoney(po.totalAmount)}`}
                         </span>
                       )}
                     </Property>

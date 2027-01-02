@@ -18,6 +18,7 @@ import {
   canAccessSales,
   canAccessTransport,
 } from "@/lib/auth/scope-guard";
+import { canViewPurchaseCost } from "@/lib/erp/purchase-cost";
 import { canViewApprovalInstance } from "@/lib/oa/visibility";
 import {
   APPROVAL_STATUS,
@@ -240,7 +241,7 @@ async function resolveOne(user: RefViewer, ref: { type: RefType; id: string }, c
           subtitle: p.supplier.name,
           href: `/erp/purchase/${p.id}`,
           status: statusOf(PURCHASE_STATUS, p.status),
-          fields: [{ label: "金额", value: formatMoney(p.totalAmount) }],
+          fields: canViewPurchaseCost(user) ? [{ label: "金额", value: formatMoney(p.totalAmount) }] : [],
         };
       }
       case "project": {

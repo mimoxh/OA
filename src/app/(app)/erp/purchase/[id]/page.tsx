@@ -3,11 +3,12 @@ import { notFound } from "next/navigation";
 import { ExternalLink } from "lucide-react";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
-import { canAccessPurchase } from "@/lib/auth/scope-guard";
 import { formatDate, formatDateTime, formatMoney, formatNumber } from "@/lib/format";
-import { APPROVAL_STATUS, APPROVAL_TASK_STATUS, INBOUND_STATUS, PURCHASE_STATUS } from "@/lib/labels";
+import { APPROVAL_STATUS, APPROVAL_TASK_STATUS, INBOUND_STATUS, INVOICE_STATUS, PURCHASE_STATUS } from "@/lib/labels";
 import { ERP_AUDIT_ACTION, PURCHASE_STEPS } from "@/lib/erp/labels";
 import { round2 } from "@/lib/erp/params";
+import { canViewPurchaseCost } from "@/lib/erp/purchase-cost";
+import { getPurchaseDetail } from "@/lib/erp/purchase-read";
 import { StatusBadge } from "@/components/ui/badge";
 import { LinkButton } from "@/components/ui/button";
 import { Avatar, UserChip } from "@/components/ui/avatar";
@@ -28,21 +29,9 @@ export default async function PurchaseDetailPage({ params }: PageProps<"/erp/pur
   const { id } = await params;
   const user = await requireUser();
   const canEdit = can(user, "erp:purchase");
-  const po = await db.purchaseOrder.findUnique({
-    where: { id },
-    include: {
-      supplier: true,
-      warehouse: true,
-      createdBy: true,
-      items: { include: { product: true }, orderBy: { id: "asc" } },
-      inboundOrders: { include: { items: true }, orderBy: { createdAt: "asc" } },
-      invoices: {
-        include: { payments: { include: { createdBy: true }, orderBy: { paidAt: "desc" } } },
-        orderBy: { createdAt: "asc" },
-      },
-    },
-  });
-  if (!po || !(await canAccessPurchase(db, user, id))) notFound();
+  const po = await getPurchaseDetail(db, user, id);
+  if (!po) notFound();
+  const canCost = canViewPurchaseCost(user);
   const [instances, logs] = await Promise.all([
     db.approvalInstance.findMany({
       where: { bizType: "purchase_order", bizId: po.id },
@@ -61,8 +50,9 @@ export default async function PurchaseDetailPage({ params }: PageProps<"/erp/pur
   const s = po.status;
   const totalQty = po.items.reduce((t, i) => t + i.quantity, 0);
   const receivedQty = po.items.reduce((t, i) => t + i.receivedQty, 0);
-  const invoiced = round2(po.invoices.filter((i) => i.status !== "VOID").reduce((t, i) => t + i.amount, 0));
-  const paid = round2(po.invoices.filter((i) => i.status !== "VOID").reduce((t, i) => t + i.paidAmount, 0));
+  const payables = (po.payables ?? []).filter((i) => i.status !== "VOID");
+  const invoiced = round2(payables.reduce((t, i) => t + i.amount, 0));
+  const paid = round2(payables.reduce((t, i) => t + i.paidAmount, 0));
   const stepKey = s === "PARTIAL_RECEIVED" ? "APPROVED" : s === "REJECTED" ? "PENDING_APPROVAL" : s === "CANCELLED" ? "DRAFT" : s;
   const canWithdraw = s === "PENDING_APPROVAL" && current?.applicantId === user.id;
 
@@ -134,9 +124,11 @@ export default async function PurchaseDetailPage({ params }: PageProps<"/erp/pur
           meta={
             <>
               <StatusBadge map={PURCHASE_STATUS} value={po.status} />
-              <span className="text-ink-2">
-                金额 <span className="font-semibold text-ink">{formatMoney(po.totalAmount)}</span>
-              </span>
+              {canCost && (
+                <span className="text-ink-2">
+                  金额 <span className="font-semibold text-ink">{formatMoney(po.totalAmount)}</span>
+                </span>
+              )}
               <span className="text-ink-2">
                 到货 {formatNumber(receivedQty)} / {formatNumber(totalQty)}
               </span>
@@ -194,8 +186,8 @@ export default async function PurchaseDetailPage({ params }: PageProps<"/erp/pur
                 <TH>产品</TH>
                 <TH className="text-right">订购数量</TH>
                 <TH className="text-right">已收数量</TH>
-                <TH className="text-right">单价</TH>
-                <TH className="text-right">小计</TH>
+                {canCost && <TH className="text-right">单价</TH>}
+                {canCost && <TH className="text-right">小计</TH>}
               </TR>
             </THead>
             <TBody>
@@ -213,16 +205,18 @@ export default async function PurchaseDetailPage({ params }: PageProps<"/erp/pur
                   <TD className={`text-right tabular-nums ${i.receivedQty >= i.quantity ? "text-tag-green-ink" : i.receivedQty > 0 ? "text-dot-amber" : "text-ink-3"}`}>
                     {formatNumber(i.receivedQty)}
                   </TD>
-                  <TD className="text-right tabular-nums">{formatMoney(i.price)}</TD>
-                  <TD className="text-right tabular-nums">{formatMoney(i.quantity * i.price)}</TD>
+                  {i.price !== null && <TD className="text-right tabular-nums">{formatMoney(i.price)}</TD>}
+                  {i.price !== null && <TD className="text-right tabular-nums">{formatMoney(i.quantity * i.price)}</TD>}
                 </TR>
               ))}
-              <TR>
-                <TD colSpan={5} className="text-right text-ink-2">
-                  合计
-                </TD>
-                <TD className="text-right font-semibold tabular-nums">{formatMoney(po.totalAmount)}</TD>
-              </TR>
+              {canCost && (
+                <TR>
+                  <TD colSpan={5} className="text-right text-ink-2">
+                    合计
+                  </TD>
+                  <TD className="text-right font-semibold tabular-nums">{formatMoney(po.totalAmount)}</TD>
+                </TR>
+              )}
             </TBody>
           </Table>
         </Section>
@@ -309,7 +303,31 @@ export default async function PurchaseDetailPage({ params }: PageProps<"/erp/pur
         </Section>
 
         <Section title="应付发票与付款">
-          <InvoicePayments invoices={po.invoices} canPay={can(user, "finance:payment")} empty="仓库收货入库后自动生成应付发票" />
+          {po.payables ? (
+            <InvoicePayments invoices={po.payables} canPay={can(user, "finance:payment")} empty="仓库收货入库后自动生成应付发票" />
+          ) : (
+            <Table>
+              <THead>
+                <TR>
+                  <TH>发票号</TH>
+                  <TH>到期日</TH>
+                  <TH>状态</TH>
+                </TR>
+              </THead>
+              <TBody>
+                {po.invoices.length === 0 && <TEmpty colSpan={3}>仓库收货入库后自动生成应付发票</TEmpty>}
+                {po.invoices.map((i) => (
+                  <TR key={i.id}>
+                    <TD className="font-mono">{i.no}</TD>
+                    <TD className="text-ink-2">{formatDate(i.dueDate)}</TD>
+                    <TD>
+                      <StatusBadge map={INVOICE_STATUS} value={i.status} />
+                    </TD>
+                  </TR>
+                ))}
+              </TBody>
+            </Table>
+          )}
         </Section>
 
         <Section title="操作日志">

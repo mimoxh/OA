@@ -5,6 +5,7 @@ import { can, requireUser } from "@/lib/auth/dal";
 import { formatDate, formatDateTime, formatMoney, formatNumber } from "@/lib/format";
 import { MOVEMENT_TYPE, PURCHASE_STATUS, SALES_STATUS } from "@/lib/labels";
 import { movementRefHref } from "@/lib/erp/labels";
+import { recentProductPurchases } from "@/lib/erp/purchase-read";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { UserChip } from "@/components/ui/avatar";
@@ -24,11 +25,6 @@ export default async function ProductDetailPage({ params }: PageProps<"/erp/prod
     include: {
       inventories: { include: { warehouse: true, location: true }, orderBy: { warehouse: { code: "asc" } } },
       stockMovements: { include: { warehouse: true, user: true }, orderBy: { createdAt: "desc" }, take: 20 },
-      purchaseItems: {
-        include: { order: { include: { supplier: true } } },
-        orderBy: { order: { createdAt: "desc" } },
-        take: 8,
-      },
       salesItems: {
         include: { order: { include: { customer: true } } },
         orderBy: { order: { orderDate: "desc" } },
@@ -37,6 +33,7 @@ export default async function ProductDetailPage({ params }: PageProps<"/erp/prod
     },
   });
   if (!product) notFound();
+  const purchaseItems = await recentProductPurchases(db, user, product.id);
   const cats = await db.product.findMany({ distinct: ["category"], select: { category: true } });
   const categories = cats.map((c) => c.category).filter((c): c is string => !!c);
 
@@ -194,13 +191,13 @@ export default async function ProductDetailPage({ params }: PageProps<"/erp/prod
                 <TR>
                   <TH>采购单</TH>
                   <TH className="text-right">数量</TH>
-                  <TH className="text-right">单价</TH>
+                  {canCost && <TH className="text-right">单价</TH>}
                   <TH>状态</TH>
                 </TR>
               </THead>
               <TBody>
-                {product.purchaseItems.length === 0 && <TEmpty colSpan={4}>暂无采购记录</TEmpty>}
-                {product.purchaseItems.map((i) => (
+                {purchaseItems.length === 0 && <TEmpty colSpan={canCost ? 4 : 3}>暂无采购记录</TEmpty>}
+                {purchaseItems.map((i) => (
                   <TR key={i.id}>
                     <TD>
                       <Link href={`/erp/purchase/${i.order.id}`} className="font-medium hover:underline font-mono">
@@ -211,7 +208,7 @@ export default async function ProductDetailPage({ params }: PageProps<"/erp/prod
                       </div>
                     </TD>
                     <TD className="text-right tabular-nums">{formatNumber(i.quantity)}</TD>
-                    <TD className="text-right tabular-nums">{formatMoney(i.price)}</TD>
+                    {canCost && <TD className="text-right tabular-nums">{formatMoney(i.price)}</TD>}
                     <TD>
                       <StatusBadge map={PURCHASE_STATUS} value={i.order.status} />
                     </TD>

@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { Prisma } from "@/generated/prisma/client";
 import type { Tx } from "@/lib/db";
 import { approvalScopeWhere } from "@/lib/auth/data-scope";
+import { approvalFormFor } from "@/lib/erp/purchase-cost";
 import { APPROVAL_STATUS, APPROVAL_TASK_STATUS } from "@/lib/labels";
 import { announcementAudience, announcementExcerpt, listAnnouncements, saveAnnouncement } from "@/lib/oa/announcement-service";
 import { validateFormData } from "@/lib/oa/form";
@@ -117,7 +118,7 @@ const approvalDetail = defineReadAction({
         applicant: inst.applicant.name,
         createdAt: iso(inst.createdAt),
         finishedAt: iso(inst.finishedAt),
-        form: await formDisplay(ctx, fields, parseForm(inst.formData)),
+        form: await formDisplay(ctx, fields, approvalFormFor(ctx.user, inst, parseForm(inst.formData))),
         steps: inst.tasks.map((t) => ({ step: t.step + 1, name: t.stepName, approver: t.approver.name, status: APPROVAL_TASK_STATUS[t.status].label, comment: t.comment, actedAt: iso(t.actedAt) })),
         awaitingMyDecision: inst.status === "PENDING" && inst.tasks.some((t) => t.approverId === user.id && t.status === "PENDING"),
         canWithdraw: inst.status === "PENDING" && inst.applicantId === user.id,
@@ -293,7 +294,7 @@ const decide = defineWriteAction({
     const mine = inst.tasks.find((t) => t.approverId === ctx.user.id && t.status === "PENDING");
     if (!mine) throw new ToolDenied("该审批单当前没有待你处理的审批任务");
     const fields = parseFormSchema(inst.flow.formSchema);
-    const form = await formDisplay(ctx, fields, parseForm(inst.formData));
+    const form = await formDisplay(ctx, fields, approvalFormFor(ctx.user, inst, parseForm(inst.formData)));
     return {
       risk: "L3",
       payload: { instanceId: inst.id, title: inst.title, no: inst.no, decision: input.decision, comment: input.comment?.trim() || null } satisfies DecidePayload,

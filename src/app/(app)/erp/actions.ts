@@ -2,13 +2,15 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { db, type Tx } from "@/lib/db";
+import { db } from "@/lib/db";
 import { runAction } from "@/lib/action";
 import { nextCode, nextNo } from "@/lib/sequence";
 import { audit } from "@/lib/services/notify";
-import { startApproval, withdrawApproval } from "@/lib/services/approval";
+import { withdrawApproval } from "@/lib/services/approval";
 import { calcTotal, cancelSalesOrder, confirmSalesOrder, createSalesOrderFromOpportunity } from "@/lib/services/flows";
-import { formatDate, formatMoney, parseDateInput } from "@/lib/format";
+import { parseDateInput } from "@/lib/format";
+import { assertProducts, linesSchema, money, optText } from "@/lib/erp/lines";
+import { purchaseSchema, savePurchase, submitPurchase } from "@/lib/erp/purchase-write";
 import { parseInput } from "@/lib/erp/validate";
 import { assertOpportunityAccess, assertPurchaseAccess, assertSalesAccess } from "@/lib/auth/scope-guard";
 
@@ -18,17 +20,6 @@ function refresh() {
   revalidatePath("/wms", "layout");
   revalidatePath("/oa", "layout");
 }
-
-const optText = (max: number) =>
-  z
-    .string()
-    .trim()
-    .max(max, `内容不能超过 ${max} 个字`)
-    .nullish()
-    .transform((v) => v || null);
-
-const money = (label: string) =>
-  z.number({ error: `${label}必须是数字` }).min(0, `${label}不能为负数`).max(1e10, `${label}过大`);
 
 // ───────────────────────── 产品 ─────────────────────────
 
@@ -119,99 +110,13 @@ export async function deleteSupplier(id: string) {
   });
 }
 
-// ───────────────────────── 明细行 ─────────────────────────
-
-const lineSchema = z.object({
-  productId: z.string().min(1, "请为每一行选择产品"),
-  quantity: z.number({ error: "数量必须是数字" }).int("数量必须为整数").positive("数量必须大于 0").max(1e7, "数量过大"),
-  price: money("单价"),
-});
-
-const linesSchema = z
-  .array(lineSchema)
-  .min(1, "请至少添加一行明细")
-  .refine((items) => new Set(items.map((i) => i.productId)).size === items.length, "明细中有重复的产品，请合并为一行");
-
-async function assertProducts(tx: Tx, ids: string[]) {
-  const found = await tx.product.count({ where: { id: { in: ids } } });
-  if (found !== new Set(ids).size) throw new Error("明细中有不存在的产品");
-}
-
 // ───────────────────────── 采购订单 ─────────────────────────
-
-const purchaseSchema = z.object({
-  id: z.string().optional(),
-  supplierId: z.string().min(1, "请选择供应商"),
-  warehouseId: z.string().min(1, "请选择入库仓库"),
-  expectedDate: z.string().nullish(),
-  remark: optText(500),
-  items: linesSchema,
-  submit: z.boolean().optional(),
-});
-
-async function submitPurchase(tx: Tx, id: string, userId: string) {
-  const po = await tx.purchaseOrder.findUnique({
-    where: { id },
-    include: { items: { include: { product: true } }, supplier: true, warehouse: true },
-  });
-  if (!po) throw new Error("采购单不存在");
-  if (po.status !== "DRAFT" && po.status !== "REJECTED") throw new Error("只有草稿或已驳回的采购单可以提交审批");
-  if (!po.items.length) throw new Error("采购单没有明细");
-  const resubmit = po.status === "REJECTED" || !!po.approvalInstanceId;
-  // 先置为审批中：若流程没有审批节点，startApproval 会立即触发通过回调把状态改为 APPROVED
-  await tx.purchaseOrder.update({ where: { id }, data: { status: "PENDING_APPROVAL" } });
-  const instance = await startApproval(tx, {
-    flowKey: "purchase_order",
-    title: `采购订单 ${po.no}（${po.supplier.name}）`,
-    applicantId: userId,
-    bizType: "purchase_order",
-    bizId: po.id,
-    formData: {
-      采购单号: po.no,
-      供应商: po.supplier.name,
-      入库仓库: po.warehouse.name,
-      金额: formatMoney(po.totalAmount),
-      预计到货: formatDate(po.expectedDate),
-      明细: po.items.map((i) => `${i.product.name} × ${i.quantity}${i.product.unit} @ ${formatMoney(i.price)}`).join("；"),
-      备注: po.remark ?? "",
-    },
-  });
-  await tx.purchaseOrder.update({ where: { id }, data: { approvalInstanceId: instance.id } });
-  await audit(tx, { entityType: "purchase_order", entityId: id, action: resubmit ? "resubmitted" : "submitted", userId });
-}
 
 export async function savePurchaseOrder(input: z.input<typeof purchaseSchema>) {
   return runAction("erp:purchase", async (user) => {
     const v = parseInput(purchaseSchema, input);
     if (v.id) await assertPurchaseAccess(db, user, v.id);
-    const id = await db.$transaction(async (tx) => {
-      await assertProducts(tx, v.items.map((i) => i.productId));
-      const data = {
-        supplierId: v.supplierId,
-        warehouseId: v.warehouseId,
-        expectedDate: parseDateInput(v.expectedDate),
-        remark: v.remark,
-        totalAmount: calcTotal(v.items),
-      };
-      let poId: string;
-      if (v.id) {
-        const cur = await tx.purchaseOrder.findUnique({ where: { id: v.id } });
-        if (!cur) throw new Error("采购单不存在");
-        if (cur.status !== "DRAFT" && cur.status !== "REJECTED") throw new Error("只有草稿或已驳回的采购单可以编辑");
-        await tx.purchaseOrderItem.deleteMany({ where: { orderId: cur.id } });
-        await tx.purchaseOrder.update({ where: { id: cur.id }, data: { ...data, status: "DRAFT", items: { create: v.items } } });
-        await audit(tx, { entityType: "purchase_order", entityId: cur.id, action: "updated", userId: user.id });
-        poId = cur.id;
-      } else {
-        const po = await tx.purchaseOrder.create({
-          data: { ...data, no: await nextNo(tx, "PO"), createdById: user.id, items: { create: v.items } },
-        });
-        await audit(tx, { entityType: "purchase_order", entityId: po.id, action: "created", userId: user.id });
-        poId = po.id;
-      }
-      if (v.submit) await submitPurchase(tx, poId, user.id);
-      return poId;
-    });
+    const id = await db.$transaction((tx) => savePurchase(tx, user.id, v));
     refresh();
     return { id };
   });
@@ -284,7 +189,7 @@ const salesSchema = z.object({
   consigneePhone: optText(40),
   orderDate: z.string().nullish(),
   remark: optText(500),
-  items: linesSchema,
+  items: linesSchema(money("单价")),
   confirm: z.boolean().optional(),
 });
 

@@ -3,7 +3,8 @@ import { Plus } from "lucide-react";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
 import { formatMoney, formatNumber } from "@/lib/format";
-import { round2, str } from "@/lib/erp/params";
+import { str } from "@/lib/erp/params";
+import { supplierAmounts } from "@/lib/erp/purchase-read";
 import { Button } from "@/components/ui/button";
 import { FilterPills, SearchInput } from "@/components/ui/common";
 import { EmptyState, Page, PageHeader, TopBar } from "@/components/ui/page";
@@ -18,7 +19,7 @@ export default async function SuppliersPage({ searchParams }: PageProps<"/erp/su
   const sp = await searchParams;
   const q = str(sp.q);
   const rating = Number(str(sp.rating)) || 0;
-  const [suppliers, total, payables, poSums] = await Promise.all([
+  const [suppliers, total, { purchased, payable }] = await Promise.all([
     db.supplier.findMany({
       where: {
         ...(q
@@ -30,19 +31,9 @@ export default async function SuppliersPage({ searchParams }: PageProps<"/erp/su
       orderBy: { code: "asc" },
     }),
     db.supplier.count(),
-    db.invoice.groupBy({
-      by: ["supplierId"],
-      where: { type: "PAYABLE", status: { in: ["UNPAID", "PARTIAL"] } },
-      _sum: { amount: true, paidAmount: true },
-    }),
-    db.purchaseOrder.groupBy({
-      by: ["supplierId"],
-      where: { status: { notIn: ["DRAFT", "CANCELLED", "REJECTED"] } },
-      _sum: { totalAmount: true },
-    }),
+    supplierAmounts(db, user),
   ]);
-  const apMap = new Map(payables.map((p) => [p.supplierId, round2((p._sum.amount ?? 0) - (p._sum.paidAmount ?? 0))]));
-  const poMap = new Map(poSums.map((p) => [p.supplierId, p._sum.totalAmount ?? 0]));
+  const columns = 6 + (purchased ? 1 : 0) + (payable ? 1 : 0);
 
   return (
     <>
@@ -80,7 +71,7 @@ export default async function SuppliersPage({ searchParams }: PageProps<"/erp/su
           <>
           <MobileList empty="没有符合条件的供应商">
             {suppliers.map((s) => {
-              const ap = apMap.get(s.id) ?? 0;
+              const ap = payable?.get(s.id) ?? 0;
               return (
                 <MobileCard
                   key={s.id}
@@ -91,12 +82,14 @@ export default async function SuppliersPage({ searchParams }: PageProps<"/erp/su
                   meta={
                     <>
                       <MobileField label="采购单">{formatNumber(s._count.purchaseOrders)}</MobileField>
-                      <MobileField label="应付">
-                        <span className={ap > 0 ? "text-dot-amber" : "text-ink-3"}>{formatMoney(ap)}</span>
-                      </MobileField>
+                      {payable && (
+                        <MobileField label="应付">
+                          <span className={ap > 0 ? "text-dot-amber" : "text-ink-3"}>{formatMoney(ap)}</span>
+                        </MobileField>
+                      )}
                     </>
                   }
-                  aside={formatMoney(poMap.get(s.id) ?? 0)}
+                  aside={purchased && formatMoney(purchased.get(s.id) ?? 0)}
                 />
               );
             })}
@@ -110,14 +103,14 @@ export default async function SuppliersPage({ searchParams }: PageProps<"/erp/su
                 <TH>电话</TH>
                 <TH>评级</TH>
                 <TH className="text-right">采购单</TH>
-                <TH className="text-right">累计采购额</TH>
-                <TH className="text-right">应付未付</TH>
+                {purchased && <TH className="text-right">累计采购额</TH>}
+                {payable && <TH className="text-right">应付未付</TH>}
               </TR>
             </THead>
             <TBody>
-              {suppliers.length === 0 && <TEmpty colSpan={8}>没有符合条件的供应商</TEmpty>}
+              {suppliers.length === 0 && <TEmpty colSpan={columns}>没有符合条件的供应商</TEmpty>}
               {suppliers.map((s) => {
-                const ap = apMap.get(s.id) ?? 0;
+                const ap = payable?.get(s.id) ?? 0;
                 return (
                   <TR key={s.id}>
                     <TD className="font-mono text-xs text-ink-2">{s.code}</TD>
@@ -133,8 +126,8 @@ export default async function SuppliersPage({ searchParams }: PageProps<"/erp/su
                       <RatingStars value={s.rating} />
                     </TD>
                     <TD className="text-right tabular-nums">{formatNumber(s._count.purchaseOrders)}</TD>
-                    <TD className="text-right tabular-nums">{formatMoney(poMap.get(s.id) ?? 0)}</TD>
-                    <TD className={`text-right tabular-nums ${ap > 0 ? "text-dot-amber" : "text-ink-3"}`}>{formatMoney(ap)}</TD>
+                    {purchased && <TD className="text-right tabular-nums">{formatMoney(purchased.get(s.id) ?? 0)}</TD>}
+                    {payable && <TD className={`text-right tabular-nums ${ap > 0 ? "text-dot-amber" : "text-ink-3"}`}>{formatMoney(ap)}</TD>}
                   </TR>
                 );
               })}

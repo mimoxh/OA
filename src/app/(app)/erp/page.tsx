@@ -2,10 +2,12 @@ import Link from "next/link";
 import { AlertTriangle, ClipboardList, PackageCheck, ShoppingCart, TrendingUp } from "lucide-react";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/dal";
-import { purchaseScopeWhere, salesScopeWhere } from "@/lib/auth/data-scope";
+import { salesScopeWhere } from "@/lib/auth/data-scope";
 import { formatDate, formatMoney, formatNumber } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { PURCHASE_STATUS, SALES_STATUS } from "@/lib/labels";
 import { bucketIndex, lastMonths, round2 } from "@/lib/erp/params";
+import { purchaseOverview } from "@/lib/erp/purchase-read";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { LinkButton } from "@/components/ui/button";
 import { Card, Page, PageHeader, Section, StatCard, TopBar } from "@/components/ui/page";
@@ -19,18 +21,14 @@ export default async function ErpOverviewPage() {
   const months = lastMonths(6);
   const from = months[0].start;
   const thisMonth = months[months.length - 1];
-  const [sw, pw] = await Promise.all([salesScopeWhere(db, user), purchaseScopeWhere(db, user)]);
-  const [sales, purchases, soGroups, poGroups, soldItems, products, stock, recentSales, recentPurchases] = await Promise.all([
+  const sw = await salesScopeWhere(db, user);
+  const [sales, purchases, soGroups, soldItems, products, stock, recentSales] = await Promise.all([
     db.salesOrder.findMany({
       where: { AND: [sw, { status: { notIn: ["DRAFT", "CANCELLED"] }, orderDate: { gte: from } }] },
       select: { orderDate: true, totalAmount: true },
     }),
-    db.purchaseOrder.findMany({
-      where: { AND: [pw, { status: { notIn: ["DRAFT", "CANCELLED", "REJECTED", "PENDING_APPROVAL"] }, createdAt: { gte: from } }] },
-      select: { createdAt: true, totalAmount: true },
-    }),
+    purchaseOverview(db, user, from),
     db.salesOrder.groupBy({ by: ["status"], where: sw, _count: { _all: true } }),
-    db.purchaseOrder.groupBy({ by: ["status"], where: pw, _count: { _all: true } }),
     db.salesOrderItem.findMany({
       where: { order: { AND: [sw, { status: { notIn: ["DRAFT", "CANCELLED"] } }] } },
       select: { productId: true, quantity: true, price: true },
@@ -38,22 +36,21 @@ export default async function ErpOverviewPage() {
     db.product.findMany({ where: { active: true }, orderBy: { sku: "asc" } }),
     db.inventory.groupBy({ by: ["productId"], _sum: { quantity: true, reservedQty: true } }),
     db.salesOrder.findMany({ where: sw, orderBy: { createdAt: "desc" }, take: 5, include: { customer: { select: { name: true } } } }),
-    db.purchaseOrder.findMany({ where: pw, orderBy: { createdAt: "desc" }, take: 5, include: { supplier: { select: { name: true } } } }),
   ]);
 
+  const { spend, counts: poCount, recent: recentPurchases } = purchases;
   const trend = months.map((m) => ({ label: m.label, sales: 0, purchase: 0 }));
   for (const s of sales) {
     const i = bucketIndex(months, s.orderDate);
     if (i >= 0) trend[i].sales = round2(trend[i].sales + s.totalAmount);
   }
-  for (const p of purchases) {
+  for (const p of spend ?? []) {
     const i = bucketIndex(months, p.createdAt);
     if (i >= 0) trend[i].purchase = round2(trend[i].purchase + p.totalAmount);
   }
   const prev = trend[trend.length - 2];
   const cur = trend[trend.length - 1];
   const soCount = Object.fromEntries(soGroups.map((g) => [g.status, g._count._all])) as Record<string, number>;
-  const poCount = Object.fromEntries(poGroups.map((g) => [g.status, g._count._all])) as Record<string, number>;
 
   const productMap = new Map(products.map((p) => [p.id, p]));
   const hot = new Map<string, { qty: number; amount: number }>();
@@ -101,7 +98,7 @@ export default async function ErpOverviewPage() {
         <PageHeader icon="🏢" title="经营概览" description={`${thisMonth.start.getFullYear()} 年 ${thisMonth.label}经营数据与库存预警`} />
         <ModuleEntries moduleKey="erp" permissions={user.permissions} />
 
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className={cn("grid grid-cols-2 gap-3", spend ? "lg:grid-cols-4" : "lg:grid-cols-3")}>
           <StatCard
             label="本月销售额"
             icon={<TrendingUp />}
@@ -109,7 +106,7 @@ export default async function ErpOverviewPage() {
             hint={growth === null ? "已确认订单金额" : `较上月 ${growth >= 0 ? "+" : ""}${growth}%`}
             href="/erp/sales"
           />
-          <StatCard label="本月采购额" icon={<ShoppingCart />} value={formatMoney(cur.purchase)} hint="已审批采购单金额" href="/erp/purchase" />
+          {spend && <StatCard label="本月采购额" icon={<ShoppingCart />} value={formatMoney(cur.purchase)} hint="已审批采购单金额" href="/erp/purchase" />}
           <StatCard
             label="待确认 / 待发货销售单"
             icon={<ClipboardList />}
@@ -138,13 +135,13 @@ export default async function ErpOverviewPage() {
           />
         </div>
 
-        <Section title="近 6 个月销售与采购趋势">
+        <Section title={spend ? "近 6 个月销售与采购趋势" : "近 6 个月销售趋势"}>
           <Card className="p-4">
             <TrendChart
-              data={trend}
+              data={spend ? trend : trend.map(({ label, sales }) => ({ label, sales }))}
               series={[
                 { key: "sales", name: "销售额", color: "var(--dot-blue)" },
-                { key: "purchase", name: "采购额", color: "var(--dot-amber)" },
+                ...(spend ? [{ key: "purchase", name: "采购额", color: "var(--dot-amber)" }] : []),
               ]}
             />
           </Card>
@@ -293,13 +290,13 @@ export default async function ErpOverviewPage() {
                   title={o.supplier.name}
                   badge={<StatusBadge map={PURCHASE_STATUS} value={o.status} />}
                   subtitle={`${o.no} · ${formatDate(o.createdAt, "MM-dd")}`}
-                  aside={formatMoney(o.totalAmount)}
+                  aside={spend && formatMoney(o.totalAmount)}
                 />
               ))}
             </MobileList>
             <Table className="max-md:hidden">
               <TBody>
-                {recentPurchases.length === 0 && <TEmpty colSpan={4}>暂无采购订单</TEmpty>}
+                {recentPurchases.length === 0 && <TEmpty colSpan={spend ? 4 : 3}>暂无采购订单</TEmpty>}
                 {recentPurchases.map((o) => (
                   <TR key={o.id}>
                     <TD>
@@ -308,7 +305,7 @@ export default async function ErpOverviewPage() {
                       </Link>
                       <div className="truncate text-xs text-ink-3">{o.supplier.name}</div>
                     </TD>
-                    <TD className="text-right tabular-nums">{formatMoney(o.totalAmount)}</TD>
+                    {spend && <TD className="text-right tabular-nums">{formatMoney(o.totalAmount)}</TD>}
                     <TD className="text-ink-2">{formatDate(o.createdAt, "MM-dd")}</TD>
                     <TD className="text-right">
                       <StatusBadge map={PURCHASE_STATUS} value={o.status} />

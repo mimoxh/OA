@@ -19,6 +19,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 Read before you start on:
 
 - pages, Server Actions, stock, ledger, approvals, realtime, storage: `docs/DEVELOPMENT.md`
+- a new business module, or a new table, permission point, audit type or AI action in one: `.agents/skills/oa-module-development/SKILL.md`
 - Orca, or anything that shows a Bot, a task run or a machine to a user: `docs/agents/orca.md`, the access rules no check catches
 - AI actions, conversations and messages: `docs/agents/ai-and-messages.md`
 

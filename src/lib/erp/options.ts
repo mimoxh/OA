@@ -1,9 +1,12 @@
 import { db } from "@/lib/db";
+import { canViewPurchaseCost } from "@/lib/erp/purchase-cost";
 import { OPPORTUNITY_STAGE } from "@/lib/labels";
 import type { LineProduct } from "@/components/erp/line-items-editor";
 import type { SalesCustomerOption } from "@/components/erp/sales-form";
 
-export async function purchaseFormOptions() {
+/** 没有「查看成本价」时产品默认单价为 null */
+export async function purchaseFormOptions(user: { permissions: readonly string[] }) {
+  const showCost = canViewPurchaseCost(user);
   const [suppliers, warehouses, products] = await Promise.all([
     db.supplier.findMany({ select: { id: true, code: true, name: true }, orderBy: { code: "asc" } }),
     db.warehouse.findMany({ where: { active: true }, select: { id: true, name: true }, orderBy: { code: "asc" } }),
@@ -14,7 +17,7 @@ export async function purchaseFormOptions() {
     sku: p.sku,
     name: p.name,
     unit: p.unit,
-    defaultPrice: p.cost,
+    defaultPrice: showCost ? p.cost : null,
     active: p.active,
   }));
   return { suppliers, warehouses, products: lineProducts };

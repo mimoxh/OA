@@ -18,6 +18,7 @@ import { getTaskHref } from "@/lib/pms/links";
 import { STANDALONE_TASK_LABEL, taskCode } from "@/lib/pms/task-project";
 import { canViewTask, taskVisibleWhere } from "@/lib/pms/task-access";
 import { maskHiddenTaskAssignees } from "@/lib/orca/introducer";
+import { approvalFormFor } from "@/lib/erp/purchase-cost";
 import { canViewApprovalInstance } from "@/lib/oa/visibility";
 import { parseFormSchema } from "@/lib/services/approval";
 import { APPROVAL_STATUS, CUSTOMER_LEVEL, CUSTOMER_STATUS, FOLLOWUP_TYPE, OPPORTUNITY_STAGE, PROJECT_STATUS, TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
@@ -302,7 +303,7 @@ async function resolveApproval(ctx: AiToolContext, id: string): Promise<Resolved
   let form: Record<string, unknown> = {};
   try {
     const v = JSON.parse(inst.formData || "{}");
-    if (v && typeof v === "object") form = v;
+    if (v && typeof v === "object") form = approvalFormFor(ctx.user, inst, v);
   } catch {}
   const fields = parseFormSchema(inst.flow.formSchema);
   const userIds = fields.filter((f) => f.type === "user" && typeof form[f.name] === "string").map((f) => String(form[f.name]));
