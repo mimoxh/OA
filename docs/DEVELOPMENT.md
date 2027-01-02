@@ -222,7 +222,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 - 代码在 `src/lib/calendar/`：`ics.ts` 与 `recurrence.ts` 处理格式；`caldav-server.ts` + `phone.ts` 是手机一侧（OA 作服务端）；`adapters/` + `sync-engine.ts` + `sync-apply.ts` 是 QQ、网易等外部账户一侧（OA 作客户端）。二期的 Google、Outlook、飞书、钉钉各实现一个 `CalendarAdapter`，在 `adapters/index.ts` 登记。
 - 读日程一律用 `myEventsWhere`（`visibility.ts`）：删除日程是软删除，漏掉 `deletedAt` 会让已取消的日程重新出现。改日程一律经 `calendar-service.ts`，它负责版本号、写回队列和通知。
 - 两边都改过时留最后修改的一边，并记一条冲突；手机带旧版本号且没有可信修改时间时返回 `412`。时间相同时取 OA。
-- `sourceAccountId` 不为空的日程是本人从手机或外部账户带进来的，超级管理员也不能查看或修改；外部账户里的日程不能添加 OA 参会人。
+- `sourceAccountId` 不为空的日程是本人从手机或外部账户带进来的，超级管理员也不能查看或修改；外部账户里的日程不能添加 OA 参会人。原始 ICS 里有参会人的日程不算本人独占，AI 修改时免确认不生效（`own-target.ts`）。
 - 参会人在手机或外部日历里删除别人的会议，只算本人拒绝。移除外部账户时，OA 里导入的日程软删除，对方日历不动。
 - 保留时间：映射墓碑和同步记录 90 天，已删除的日程 180 天（`cleanupCalendar`，每天一次）。
 - 表在迁移 `0051`，手写的纯增量 SQL：`CalendarEvent` 只加可空列或带默认值的列，并回填 `uid` 与 `updatedAt`。Prisma 自动生成的差异会重建 `CalendarEvent`，以后改这张表也要手写。`sourceAccountId` 因此没有外键。

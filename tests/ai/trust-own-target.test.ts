@@ -4,10 +4,12 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { AI_ACTION_DEFS, type AiActionMeta } from "@/lib/ai/actions/catalog";
 import { loadTrustSettings, setTrustPolicy } from "@/lib/ai/actions/trust";
+import { isOwnTarget } from "@/lib/ai/actions/own-target";
 import { isTrustableAction, trustLayerOf } from "@/lib/ai/actions/trust-shared";
 import { confirmDraft } from "@/lib/ai/drafts";
 import { db } from "@/lib/db";
 import { createGroup } from "@/lib/im/service";
+import { ics } from "../calendar/fixture-ics";
 import { setupGateway, type Fixture } from "./gateway-fixture";
 
 let f: Fixture;
@@ -84,6 +86,46 @@ describe("免确认只对本人独占的对象生效", () => {
     assert.equal(await statusOf("calendar_update_event", { eventId: ids.shared, title: "改名" }), "pending_confirmation");
     assert.equal(await statusOf("calendar_update_event", { eventId: ids.solo, addAttendees: ["bob"] }), "pending_confirmation");
     assert.equal(await statusOf("calendar_update_event", { eventId: ids.solo, title: "改名" }), "executed");
+  });
+
+  it("外部导入的日程：只有本人的直接执行；原日历里有参会人、或还不知道有没有的待确认", async () => {
+    await trustEverything();
+    const account = await db.calendarAccount.create({ data: { userId: ids.alice, provider: "QQ", label: "QQ 日历", enabled: false } });
+    const imported = async (title: string, remoteIcs: string | null, extra = {}) => {
+      const startAt = new Date(Date.now() + 86_400_000);
+      const ev = await db.calendarEvent.create({ data: { title, startAt, endAt: new Date(startAt.getTime() + 3_600_000), organizerId: ids.alice, sourceAccountId: account.id, ...extra } });
+      await db.calendarSyncLink.create({ data: { accountId: account.id, eventId: ev.id, externalUid: title, externalHref: `/${title}.ics`, remoteIcs } });
+      return ev.id;
+    };
+    const mine = await imported("体检", ics({ uid: "a" }));
+    const meeting = await imported("客户会", ics({ uid: "b", extra: ["ATTENDEE;CN=客户:mailto:client@example.com"] }));
+    const folded = await imported("折行", ics({ uid: "c", extra: ["ATTEN\r\n DEE:mailto:client@example.com"] }));
+    const unknown = await imported("未取回", null);
+    for (const eventId of [meeting, folded, unknown]) {
+      assert.equal(await statusOf("calendar_update_event", { eventId, title: "改名" }), "pending_confirmation");
+      assert.equal(await statusOf("calendar_update_event", { eventId, cancel: true }), "pending_confirmation");
+    }
+    assert.equal(await statusOf("calendar_update_event", { eventId: mine, title: "改名" }), "executed");
+    assert.equal(await statusOf("calendar_update_event", { eventId: mine, cancel: true }), "executed");
+
+    // 手机新建的日程没有外部日历，OA 日程写入本人外部日历后也仍是本人的
+    const phone = await db.calendarEvent.create({ data: { title: "手机", startAt: new Date(), endAt: new Date(), organizerId: ids.alice, sourceAccountId: `phone:${ids.alice}` } });
+    assert.equal(await statusOf("calendar_update_event", { eventId: phone.id, title: "改名" }), "executed");
+    await db.calendarSyncLink.create({ data: { accountId: account.id, eventId: ids.solo, externalUid: "solo", externalHref: "/solo.ics" } });
+    assert.equal(await statusOf("calendar_update_event", { eventId: ids.solo, title: "再改名" }), "executed");
+  });
+
+  it("已取消的日程、别人导入的日程不算本人独占，管理员也改不了别人导入的", async () => {
+    await trustEverything();
+    const at = { startAt: new Date(), endAt: new Date() };
+    const gone = await db.calendarEvent.create({ data: { ...at, title: "已取消", organizerId: ids.alice, status: "CANCELLED", deletedAt: new Date() } });
+    const others = await db.calendarEvent.create({ data: { ...at, title: "私人", organizerId: ids.bob, sourceAccountId: `phone:${ids.bob}` } });
+    const ctx = await f.ctx("alice");
+    ctx.user.permissions = [...ctx.user.permissions, "admin"];
+    for (const eventId of [gone.id, others.id]) {
+      assert.equal(await isOwnTarget(ctx, "calendar_update_event", { payload: { eventId, patch: {} } } as never), false);
+      assert.equal((await f.call(ctx, "calendar_update_event", { eventId, title: "改名" })).ok, false);
+    }
   });
 
   it("没有开关的动作即使库里有旧设置也要确认：改同事的任务、拉人进群", async () => {
