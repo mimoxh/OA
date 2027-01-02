@@ -9,7 +9,7 @@ import { aiModeOf, switchAiMode, type AiMode } from "@/lib/workflow/core/ai-mode
 import { typeName, typeOfDecl } from "@/lib/workflow/core/expression/value-type";
 import { MAX_APPROVAL_TIMEOUT_HOURS, MAX_WHILE_ITERATIONS } from "@/lib/workflow/core/limits";
 import type { WorkflowEdge, WorkflowNode, WorkflowNodeType } from "@/lib/workflow/core/types";
-import { nodeKind, nodeTitle } from "@/lib/workflow/editor/node-catalog";
+import { nodeKindOf, nodeTitle } from "@/lib/workflow/editor/node-catalog";
 import { connect, connectProblem, nextSteps, placeProblem, removeElements, setParent, updateNode } from "@/lib/workflow/editor/operations";
 import { approvalParamFields } from "@/lib/workflow/editor/param-fields";
 import { RISK_COLOR, actionHandling } from "@/lib/workflow/publish-shared";
@@ -133,11 +133,11 @@ function EdgeInspector({ edge }: { edge: WorkflowEdge }) {
 function NodeInspector({ node }: { node: WorkflowNode }) {
   const { store, canEdit, commands } = useEditor();
   const update: Update = (next, field) => store.commit(updateNode(store.definition, next), { key: `edit:${node.id}:${field}` });
-  const kind = nodeKind(node.type);
+  const kind = nodeKindOf(node);
   return (
     <FieldNode.Provider value={node.id}>
       <header className="flex items-start gap-2.5 border-b border-line px-4 py-3">
-        <NodeIcon type={node.type} className="mt-1 size-4 shrink-0 text-ink-2" />
+        <NodeIcon kind={kind} className="mt-1 size-4 shrink-0 text-ink-2" />
         <div className="min-w-0 flex-1">
           <h2 className="text-[15px] font-semibold text-ink">{kind.label}</h2>
           <p className="break-all font-mono text-[12px] text-ink-3">{node.id}</p>

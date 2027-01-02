@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import type { StatusMeta } from "@/lib/labels";
 import type { WorkflowNode } from "@/lib/workflow/core/types";
 import { BRANCH_ROW, LOOP_HEADER, LOOP_MIN, NODE_HEIGHT } from "@/lib/workflow/editor/geometry";
-import { nodeTitle, outletsOf } from "@/lib/workflow/editor/node-catalog";
+import { nodeKindOf, nodeTitle, outletsOf } from "@/lib/workflow/editor/node-catalog";
 import { NodeIcon } from "../node-icon";
 
 export type FlowNode = Node<{ node: WorkflowNode; summary: string; errors: number; status: StatusMeta | null; canEdit: boolean }, "step" | "loop">;
@@ -48,7 +48,7 @@ const StepNode = memo(function StepNode({ id, data }: NodeProps<FlowNode>) {
       {node.type !== "start" && <Handle type="target" position={Position.Left} isConnectable={canEdit} style={{ top: NODE_HEIGHT / 2 }} />}
       <div className="flex items-center gap-2.5 px-3" style={{ height: NODE_HEIGHT - 2 }}>
         <span className="flex size-7 shrink-0 items-center justify-center rounded-[7px] bg-sunken text-ink-2">
-          <NodeIcon type={node.type} className="size-3.5" />
+          <NodeIcon kind={nodeKindOf(node)} className="size-3.5" />
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[13px] font-medium leading-tight">{nodeTitle(node)}</span>
@@ -74,7 +74,7 @@ const LoopNode = memo(function LoopNode({ id, data, selected, width, height }: N
     <div className="oa-wf-node" data-kind="loop" data-invalid={errors ? "" : undefined}>
       <Handle type="target" position={Position.Left} isConnectable={canEdit} />
       <div className="flex items-center gap-2 px-3.5" style={{ height: LOOP_HEADER }}>
-        <NodeIcon type="loop" className="size-3.5 shrink-0 text-ink-2" />
+        <NodeIcon kind={nodeKindOf(node)} className="size-3.5 shrink-0 text-ink-2" />
         <span className="shrink-0 text-[13px] font-medium">{nodeTitle(node)}</span>
         <span className="truncate text-[11.5px] text-ink-3">{summary}</span>
       </div>

@@ -155,12 +155,12 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, options
       return parents.size === 1 ? [...parents][0] : null;
     };
     return {
-      add(type, at) {
+      add(key, at) {
         const def = store.definition;
-        const problem = addProblem(def, type);
+        const problem = addProblem(def, key);
         if (problem) return void toast.info(problem);
         const chosen = selected().nodes;
-        const added = addNode(def, type, at ? { at, parentId: loopAt(def, at) } : { near: chosen.size === 1 ? [...chosen][0] : null });
+        const added = addNode(def, key, at ? { at, parentId: loopAt(def, at) } : { near: chosen.size === 1 ? [...chosen][0] : null });
         store.commit(added.def, { select: [added.id] });
         reveal(added.id);
       },

@@ -1,6 +1,7 @@
 /** 流程列表与成员管理的常量和类型，页面与服务端共用 */
 import { describeSchedule } from "@/lib/ai/agent-proactive-shared";
 import { TASK_PRIORITY, TASK_STATUS, type StatusMeta } from "@/lib/labels";
+import type { ActionModule } from "./core/action-modules";
 import type { TypeDecl, WorkflowDefinition } from "./core/types";
 import type { DatabaseAccessMode, DatabaseKind } from "./connect/databases-shared";
 import type { SkillKind, SkillOptions, SkillParam } from "./connect/skills-shared";
@@ -99,7 +100,7 @@ export type ProviderOption = {
 };
 
 /** OA 动作节点可选的动作 */
-export type ActionOption = { key: string; label: string; description: string; effect: "read" | "write"; /** 可能的风险等级，只读为空 */ risks: RiskLevel[]; params: { key: string; type: TypeDecl; required: boolean; description: string | null }[]; /** 与 params 一一对应，带上填写用的控件 */ fields: ParamField[] };
+export type ActionOption = { key: string; /** 所属的业务模块 */ module: ActionModule; label: string; description: string; effect: "read" | "write"; /** 可能的风险等级，只读为空 */ risks: RiskLevel[]; params: { key: string; type: TypeDecl; required: boolean; description: string | null }[]; /** 与 params 一一对应，带上填写用的控件 */ fields: ParamField[] };
 
 /** 人工审批节点可选的流程与它的表单字段 */
 export type ApprovalFlowOption = { key: string; name: string; fields: { name: string; label: string; type: string; required: boolean; options?: string[] }[] };

@@ -131,7 +131,8 @@ describe("定义与校验", () => {
   const NEW: WorkflowNodeType[] = ["js", "sql", "delay", "subflow"];
 
   it("每种节点都有目录、适配器与合法的初始配置；子流程有「未通过」出口", () => {
-    const listed = NODE_GROUPS.flatMap((g) => g.kinds.map((k) => k.type));
+    // OA 动作按业务模块分成多个条目，所以比较的是种类
+    const listed = new Set(NODE_GROUPS.flatMap((g) => g.kinds.map((k) => k.type)));
     assert.deepEqual([...listed].sort(), [...Object.keys(NODE_ADAPTERS), "loop"].sort());
     for (const type of NEW) {
       const node = { id: "x", name: "", position: { x: 0, y: 0 }, ...initialConfig(type) };
