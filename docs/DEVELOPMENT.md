@@ -132,6 +132,11 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 几条约束：
 
 - 草稿改动在画布上，或由本人让 AI 助手经动作网关修改；保存、发布、运行都由人触发或拍板。画布「AI 生成」（`src/lib/workflow/server/generate.ts`）只返回校验过的定义，不保存；模型给的定义不合法时只列出问题，不进画布。
+- OA 动作节点的类型都是 `action`，用可选的 `config.module` 区分业务模块（`core/action-modules.ts`），名称、图标与可选的动作由它决定。执行、审批、判级、出口与外部内容检查只看 `actionKey`。
+  - `ACTION_MODULES` 的值写进了流程定义，只能增加，不能改名或删除，否则存量流程整份读不出来。动作属于哪个模块取自动作目录的 `domain`，给动作换域等于让存量节点对不上，先想好怎么处理。
+  - 没有 `module` 的是旧版通用节点，照常编辑和运行，不批量升级。解析时不补默认值：补了会改变已发布版本的 `contentHash`。
+  - 动作与模块对不上报 `module_mismatch`：画布列入待补齐，检查、送审与 AI 生成时拦，补丁只拦这次修改造成的；保存草稿不拦，**试运行与执行时也不查**，目录调整不能让已发布的流程停掉。
+  - 模块的颜色只写在 `src/components/workflow/canvas/canvas.css`；新增模块时同时加颜色、图标（`node-icon.tsx`）与名称。给 AI 的模块说明由 `actionModuleGuide` 从动作目录生成，不要手写动作清单。
 - 用描述修改现有流程时，模型只返回补丁，由纯函数 `core/patch.ts` 的 `applyPatch` 应用：任何一步不成立就整份作废，没提到的节点逐字节不变。应用后仍要跑 `validateDefinition`。发给模型的内容超过上限时直接报错，不截断。
 - 正式版本要经审批，审批后内容固定（`contentHash`）。运行与重跑以运行身份此刻的权限执行。
 - 送审预览与提交走同一套检查（`src/lib/workflow/server/publish.ts`）：逐个节点调用适配器的规则，再按连接、MCP 工具、Skill、外部数据库与子流程此刻的登记核对，回滚也一样。新增节点类型或限制时在这里接上，不能只靠前端。
@@ -143,7 +148,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 - 外部内容不能进入 AI 的系统提示词（`core/untrusted.ts`）：来源有 MCP、外部数据库、子流程的 `output` 和开启了状态码分支的 HTTP 响应；经 JS、OA 查询的参数、数据转换、循环转手的，以及传给会进入子流程或 Skill 系统提示词的参数，同样算。新增会带回或转手外部内容的节点时，要在这里标出来。
 - 工作流里调用模型只走 `src/lib/workflow/server/usage.ts` 的 `callModel`：成功、失败、超时与取消都在 `WorkflowAiUsage` 记一行，不记提示词与回答，服务没返回的用量为空。各模型的输出上限与是否接受 `temperature` 集中在 `src/lib/ai/model-limits.ts`。
 - 无人值守（定时、事件等）的运行失败时通知所有者（`src/lib/workflow/server/failure-notify.ts`），同一流程同一错误类别 1 小时内合并为一条；身份失效与停用触发由 `identity.ts` 通知。通知里只写错误类别，不写节点的错误明细。
-- 给模型或外部接口用的工作流工具都走 `src/lib/workflow/server/tools/`，不要在入口里另写权限、遮蔽或加锁。摘要只取编号、类型、名称与连线，`JSON.stringify` 后不超过 12000 字符；新增节点类型时不要往摘要里加配置内容。`patchWorkflowDraft` 返回的 `restore` 含完整原草稿，只能留在服务端。
+- 给模型或外部接口用的工作流工具都走 `src/lib/workflow/server/tools/`，不要在入口里另写权限、遮蔽或加锁。摘要只取编号、类型、名称与连线，`JSON.stringify` 后不超过 12000 字符；新增节点类型时不要往摘要里加配置内容。唯一的例外是 OA 动作节点的 `module`：只有固定的几个值，不含用户填写的内容。`patchWorkflowDraft` 返回的 `restore` 含完整原草稿，只能留在服务端。
 - AI 助手操作工作流的动作在 `src/lib/ai/actions/domains/workflow.ts`：修改本人独占（没有其他成员）的草稿为 L1，可撤销；新建草稿与修改有其他成员的草稿为 L2；送审与正式运行为 L3。目录里 `workflow` 域的动作（`WORKFLOW_TOOL_ACTIONS`）不进动作节点、复合计划，不能标 `unattendedL1`，以工作流的身份调用时网关拒绝，由 `tests/workflow/ai-tools-gateway.test.ts` 检查。
 - REST API（`src/app/api/workflow/**`，画布「AI 生成」的 `generate` 除外）只认浏览器登录态，写请求校验同源。路由只拼参数，一律经同目录 `_lib/rest.ts` 的 `handle` 调用动作网关，来源记为 `api`；不发会话消息，待拍板与回执列在 `/studio`，免确认策略不生效。草稿修订号就是 ETag，修改草稿必须带 `If-Match`。`Idempotency-Key` 换算成 `AiActionDraft` 的主键，按人区分，与草稿保存得一样久；新建必须带，其余写接口可选，不带就不去重；被拒绝的请求不占用键。预期错误经 `ToolDenied.detail` 带错误码，状态码对照在 `rest.ts` 的 `STATUS`。`/api/workflow/hooks` 留给 Webhook 触发，不要在 `[id]` 下占用。
 - 聊天工具、REST API 与 Hermes MCP Server 三个入口的鉴权、免确认与拍板去处不同，权限、分级、遮蔽与审计相同，对照见 `docs/agents/ai-and-messages.md`。
@@ -166,7 +171,7 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 - 数据库都是纯增量迁移：`0042` 核心表、`0043` 连接 / MCP / Skill、`0044` 触发器与事件、`0045` 导航「更多」的个人设置、`0046` AI 用量、`0047` 触发历史与触发器的事件类型、条件、固定输入（可空列；`eventType` 为空的旧触发器仍按 `configJson` 匹配）、`0048` 外部数据库、`0049` 入站 Webhook、`0050` 子流程的父运行与最外层运行。另给 `AiActionDraft` 加一个可空列 `workflowNodeRunId`，不改写已有数据。
 - **先停再查**：设 `AI_WORKFLOW_RUNNER=off` 并重启实时服务，触发、运行和定时维护都停，排队的运行留在库里，恢复后继续；停机期间错过的定时触发不补跑；页面仍可查看。只想停一条流程就在列表里停用它。只停某类节点就设 `WORKFLOW_JS`、`WORKFLOW_SQL_OA` 或 `WORKFLOW_SQL_EXTERNAL` 为 `off`，并重启 Web 与实时服务，用到它们的流程不能送审，运行停在那一步并失败。只停 Webhook 触发就设 `WORKFLOW_HOOKS=off` 并重启 Web 服务；仅设 `AI_WORKFLOW_RUNNER=off` 时 Webhook 仍会接收并排队。
 - **旧版停用过的实例**：`AppSetting` 里 `workflow` 的停用记录不再起作用，但保留不删，回退到旧版时仍是停用。执行器首次发现它时停用全部触发器，取消由触发器排下、还没结束的运行，并通知超级管理员（`pauseAfterLegacyDisable`）；处理过的记在 `workflow:legacy-disable-handled`，不会重复。手动发起、还没结束的运行会继续执行。
-- **回退版本**：先设 `AI_WORKFLOW_RUNNER=off` 停下执行器，再换回旧版本。迁移不用撤销，旧版本不读这些表和列，**设了条件的事件触发器在旧版本里会不看条件、每次都触发**，回退前先停用它们。旧版本也不认识 `js`、`sql`、`delay`、`subflow` 节点，用下面的 SQL 找出含有它们的流程，停用并取消没结束的运行；不要手动删表，重新升级后数据还在。升级前的自动备份在 `backups/`，只有要放弃升级后的全部数据时才用它恢复。
+- **回退版本**：先设 `AI_WORKFLOW_RUNNER=off` 停下执行器，再换回旧版本。迁移不用撤销，旧版本不读这些表和列，**设了条件的事件触发器在旧版本里会不看条件、每次都触发**，回退前先停用它们。旧版本也不认识 `js`、`sql`、`delay`、`subflow` 节点，以及 OA 动作节点的 `module` 字段：流程里只要有一个，整份定义都读不出来，打不开也不能运行。用下面的 SQL 找出含有它们的流程（`types` 列写明是哪一种，`action:crm` 表示带 `module` 的 OA 动作节点），停用并取消没结束的运行；不要手动删表，重新升级后数据还在。升级前的自动备份在 `backups/`，只有要放弃升级后的全部数据时才用它恢复。
 
   ```sql
   WITH d(workflowId, place, definition) AS (
@@ -177,9 +182,10 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
     UNION ALL
     SELECT workflowId, '没结束的运行 ' || id, definitionJson FROM "WorkflowRun" WHERE status IN ('QUEUED', 'RUNNING', 'WAITING')
   )
-  SELECT w.id, w.name, w.enabled, d.place, group_concat(DISTINCT json_extract(n.value, '$.type')) AS types
+  SELECT w.id, w.name, w.enabled, d.place, group_concat(DISTINCT json_extract(n.value, '$.type') || coalesce(':' || json_extract(n.value, '$.config.module'), '')) AS types
   FROM d JOIN "Workflow" w ON w.id = d.workflowId, json_each(d.definition, '$.nodes') n
   WHERE json_extract(n.value, '$.type') IN ('js', 'sql', 'delay', 'subflow')
+     OR (json_extract(n.value, '$.type') = 'action' AND json_extract(n.value, '$.config.module') IS NOT NULL)
   GROUP BY w.id, d.place ORDER BY w.name, d.place;
   ```
 
