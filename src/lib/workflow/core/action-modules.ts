@@ -33,8 +33,8 @@ export const moduleOfAction = (actionKey: string): ActionModule | null => MODULE
  * 写了 module、但动作属于别的模块的节点。没写 module、没选动作、动作不存在都不在这里报。
  * 只在编辑、检查与送审时用：执行时不查，动作目录调整不能让已发布的流程停掉。
  */
-export function moduleIssues(definition: WorkflowDefinition): ValidationIssue[] {
-  return definition.nodes.flatMap((node): ValidationIssue[] => {
+export function moduleIssues({ nodes }: Pick<WorkflowDefinition, "nodes">): ValidationIssue[] {
+  return nodes.flatMap((node): ValidationIssue[] => {
     if (node.type !== "action" || !node.config.module) return [];
     const { module, actionKey } = node.config;
     const actual = moduleOfAction(actionKey);

@@ -6,7 +6,7 @@ import { actionsOfDomain } from "@/lib/ai/actions/catalog";
 import { cn } from "@/lib/utils";
 import { kindKey, searchLibrary, type LibraryItem } from "@/lib/workflow/editor/node-catalog";
 import { addProblem } from "@/lib/workflow/editor/operations";
-import { NodeIcon } from "../node-icon";
+import { NodeIcon, NodeTile } from "../node-icon";
 import { useDefinition, useEditor } from "./context";
 
 /** 拖到画布时用的数据类型，内容是条目的键（kindKey） */
@@ -45,6 +45,7 @@ function LibraryEntry({ kind, actions }: LibraryItem) {
     <button
       type="button"
       data-node-kind={key}
+      data-module={kind.module}
       // 用 aria-disabled 而不是 disabled：读屏和悬停仍能看到原因
       aria-disabled={!!problem}
       title={problem ?? `${kind.hint}。拖到画布，或点击添加`}
@@ -55,23 +56,22 @@ function LibraryEntry({ kind, actions }: LibraryItem) {
       }}
       onClick={() => !problem && commands.add(key)}
       className={cn(
-        "flex w-full items-center gap-2 rounded-[7px] px-2 text-left text-[13.5px] focus-visible:outline-2 focus-visible:outline-ink/35",
-        kind.module ? "py-1.5" : "h-8",
+        "flex w-full gap-2 rounded-[7px] px-2 text-left text-[13.5px] focus-visible:outline-2 focus-visible:outline-ink/35",
+        kind.module ? "items-start py-1.5" : "h-8 items-center",
         problem ? "cursor-default text-ink-4" : "oa-row-hover cursor-grab text-ink",
       )}
     >
-      <NodeIcon kind={kind} className={cn("size-4 shrink-0", !problem && "text-ink-2")} />
+      {kind.module ? <NodeTile kind={kind} className="mt-0.5" /> : <NodeIcon kind={kind} className={cn("size-4 shrink-0", !problem && "text-ink-2")} />}
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-2">
           <span className="min-w-0 flex-1 truncate">{kind.label}</span>
           {kind.module && (
-            <span className="shrink-0 font-mono text-[11.5px] text-ink-3">
-              {actionsOfDomain(kind.module).length}
-              <span className="sr-only"> 个动作</span>
+            <span className="shrink-0 text-[11.5px] text-ink-3">
+              <span className="font-mono">{actionsOfDomain(kind.module).length}</span> 个动作
             </span>
           )}
         </span>
-        {kind.module && <span className="mt-0.5 block truncate text-[12px] leading-tight text-ink-3">{actions.length ? `匹配：${actions.join("、")}` : kind.hint}</span>}
+        {kind.module && <span className="mt-0.5 line-clamp-2 text-[12px] leading-snug text-ink-3">{actions.length ? `匹配：${actions.join("、")}` : kind.hint}</span>}
       </span>
     </button>
   );

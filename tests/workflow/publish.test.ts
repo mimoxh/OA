@@ -415,9 +415,9 @@ describe("有副作用的操作逐项列明", () => {
     assert.equal(old.map((i, n) => `${n + 1}. ${sideEffectLine(i)}`).join("\n"), legacy.sideEffects);
     const html = shown(old);
     for (const text of ["建待办", "OA 动作 · 创建任务", "OA 动作 · 发布公告"]) assert.ok(html.includes(text), text);
-    for (const module of ["erp", "toString", 1, null]) {
-      const items = readSideEffectItems({ sideEffectItems: legacy.sideEffectItems.map((i) => ({ ...i, module })) });
-      assert.equal(items && shown(items), html, String(module));
+    for (const unknown of ["erp", "toString", 1, null]) {
+      const items = readSideEffectItems({ sideEffectItems: legacy.sideEffectItems.map((i) => ({ ...i, module: unknown })) });
+      assert.equal(items && shown(items), html, String(unknown));
     }
   });
 

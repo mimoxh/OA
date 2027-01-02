@@ -2,6 +2,7 @@
  * 画布操作：输入一份定义，返回新的定义；没有变化时返回原对象，没动到的节点保持原引用。
  * 有子节点的操作都经 settle() 收尾：子节点不越过循环的标题和左边距，循环随内容撑大。
  */
+import { ACTION_MODULE_META, moduleOfAction } from "../core/action-modules";
 import { MAX_LOOP_DEPTH } from "../core/limits";
 import type { WorkflowDefinition, WorkflowEdge, WorkflowNode, WorkflowNodeType } from "../core/types";
 import { GRID, LOOP_ORIGIN, absolutePosition, absoluteRect, ancestorsOf, contentSize, indexNodes, nodeSize, overlaps, type NodeIndex, type Point, type Rect, type Size } from "./geometry";
@@ -178,6 +179,16 @@ export function removeElements(def: Def, nodeIds: Iterable<string>, edgeIds: Ite
 export function updateNode(def: Def, node: WorkflowNode): Def {
   const edges = def.edges.filter((e) => e.source !== node.id || hasOutlet(node, e.sourceHandle));
   return settle({ ...def, nodes: def.nodes.map((n) => (n.id === node.id ? node : n)), edges: edges.length === def.edges.length ? def.edges : edges });
+}
+
+/** 旧版「OA 动作」节点升级为它的动作所属的业务节点：只多写 module，名称仍是默认的才跟着改。不能升级时原样返回 */
+export function upgradeActionNode(def: Def, id: string): Def {
+  const node = def.nodes.find((n) => n.id === id);
+  if (node?.type !== "action" || node.config.module) return def;
+  const actionModule = moduleOfAction(node.config.actionKey);
+  if (!actionModule) return def;
+  const name = node.name === nodeKind("action").label ? ACTION_MODULE_META[actionModule].label : node.name;
+  return replaceNodes(def, new Map([[id, { ...node, name, config: { module: actionModule, ...node.config } }]]));
 }
 
 /** 设置节点位置（相对所在循环） */

@@ -15,9 +15,10 @@ import { Dialog } from "@/components/ui/dialog";
 import { SegmentedControl } from "@/components/ui/tabs";
 import { useAction } from "@/components/ui/use-action";
 import { parseDefinitionJson } from "@/lib/workflow/core/schema";
-import type { ActionCatalog, ValidationIssue, WorkflowDefinition } from "@/lib/workflow/core/types";
+import type { ActionCatalog, WorkflowDefinition } from "@/lib/workflow/core/types";
 import { validateDefinition } from "@/lib/workflow/core/validate";
 import { WORKFLOW_STATUS } from "@/lib/workflow/definitions-shared";
+import { checkDraft } from "@/lib/workflow/editor/checks";
 import { GRID, absoluteRect, indexNodes } from "@/lib/workflow/editor/geometry";
 import { autoLayout } from "@/lib/workflow/editor/layout";
 import { nodeLabels } from "@/lib/workflow/editor/node-catalog";
@@ -71,8 +72,6 @@ function readRecovery(id: string, revision: number): WorkflowDefinition | null {
   return stored && Number(stored.slice(0, split)) === revision ? readDefinition(stored.slice(split + 1)) : null;
 }
 
-const issueKey = (i: ValidationIssue) => [i.code, i.nodeId, i.edgeId, i.field, i.message].join("|");
-
 export default function WorkflowEditorCanvas(props: WorkflowEditorProps) {
   return (
     <ReactFlowProvider>
@@ -112,12 +111,10 @@ function Editor({ workflow, definition: initial, draftRevision, canEdit, options
   // 拖动时每帧都有新定义，校验让位给绘制
   const checked = useDeferredValue(definition);
   const { issues, errors, pendingIssues } = useMemo(() => {
-    const issues = validateDefinition(checked, { mode: "draft" }).issues;
-    const trialIssues = validateDefinition(checked, { mode: "trial", actions: catalog }).issues;
+    const { blocking: issues, pending: pendingIssues } = checkDraft(checked, catalog);
     const errors = new Map<string, number>();
     for (const id of issues.flatMap((i) => i.nodeId ?? i.edgeId ?? [])) errors.set(id, (errors.get(id) ?? 0) + 1);
-    const blocking = new Set(issues.map(issueKey));
-    return { issues, errors, pendingIssues: trialIssues.filter((i) => !blocking.has(issueKey(i))) };
+    return { issues, errors, pendingIssues };
   }, [checked, catalog]);
 
   const commands = useMemo((): EditorCommands => {
