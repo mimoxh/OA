@@ -37,7 +37,7 @@ export type SkillConfigs = {
   prompt: { agentId: string; modelId?: string; system?: string; prompt: string };
   http: Omit<ConfigOf<"http">, "connectionId" | "statusBranches" | "simulation"> & { connectionId: string };
   mcp: ConfigOf<"mcp">;
-  oa_action: ConfigOf<"action">;
+  oa_action: Omit<ConfigOf<"action">, "module">;
 };
 
 /** outputs 只用于提示词：为空时输出 text，否则输出声明的字段 */

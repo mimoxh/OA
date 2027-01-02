@@ -47,6 +47,9 @@ export type IssueCode =
   | "loop_scope"
   | "nullable"
   | "type_mismatch"
+  // OA 动作
+  /** 动作不属于节点写的业务模块 */
+  | "module_mismatch"
   // 安全
   | "untrusted_system"
   // 试运行 / 送审

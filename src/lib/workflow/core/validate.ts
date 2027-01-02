@@ -2,6 +2,7 @@
  * 流程定义校验，编辑器与服务端共用。
  * 草稿期只拦引用、表达式与结构错误，允许没填完；试运行与送审再查完整性、图结构、阶段能力与规模。
  */
+import { moduleIssues } from "./action-modules";
 import { ExpressionError, checkExpression, parseExpression, parseTemplate, type CheckIssue, type ExpressionScope, type RefResult } from "./expression";
 import { ANY, BOOLEAN, NUMBER, STRING, arrayOf, isAssignable, nullable, objectOf, typeName, typeOfDecl, type ValueType } from "./expression/value-type";
 import { REJECTED_HANDLE, TIMEOUT_HANDLE, canReject, isStatusPattern, isSuccessStatus, otherExits } from "./exits";
@@ -33,6 +34,8 @@ export function validateDefinition(raw: unknown, options: ValidateOptions): Vali
   const model = buildModel(definition, options.actions, report);
   for (const node of definition.nodes) checkFields(model, node, report);
   issues.push(...untrustedSystemIssues(definition, { actions: options.actions }));
+  // trial 也用于执行前与执行中的检查：动作目录调整不能让已发布的流程停掉
+  if (options.actions && options.mode !== "trial") issues.push(...moduleIssues(definition));
   if (options.mode !== "draft") checkComplete(model, options, report);
   if (!issues.length) return parsed;
 

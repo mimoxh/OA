@@ -1,0 +1,180 @@
+{
+  "说明": "config.module 出现之前的版本（acae457b）实际写进库里的内容，不要重新生成",
+  "definition": {
+    "schemaVersion": 1,
+    "nodes": [
+      {
+        "id": "start",
+        "type": "start",
+        "name": "开始",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "config": {
+          "fields": [
+            {
+              "key": "topic",
+              "label": "主题",
+              "type": {
+                "type": "string"
+              },
+              "required": false
+            }
+          ]
+        }
+      },
+      {
+        "id": "action_1",
+        "type": "action",
+        "name": "OA 动作",
+        "position": {
+          "x": 280,
+          "y": 0
+        },
+        "config": {
+          "actionKey": "oa_list_announcements",
+          "args": [
+            {
+              "key": "limit",
+              "value": "5"
+            }
+          ]
+        }
+      },
+      {
+        "id": "action_2",
+        "type": "action",
+        "name": "建待办",
+        "position": {
+          "x": 560,
+          "y": 0
+        },
+        "config": {
+          "actionKey": "pms_create_task",
+          "args": [
+            {
+              "key": "title",
+              "value": "\"第一版\""
+            }
+          ]
+        }
+      },
+      {
+        "id": "action_3",
+        "type": "action",
+        "name": "OA 动作",
+        "position": {
+          "x": 840,
+          "y": 0
+        },
+        "config": {
+          "actionKey": "oa_publish_announcement",
+          "args": [
+            {
+              "key": "title",
+              "value": "\"放假\""
+            },
+            {
+              "key": "content",
+              "value": "\"正文\""
+            }
+          ]
+        }
+      },
+      {
+        "id": "end",
+        "type": "end",
+        "name": "结束",
+        "position": {
+          "x": 1120,
+          "y": 0
+        },
+        "config": {
+          "outputs": []
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "edge_1",
+        "source": "start",
+        "target": "action_1"
+      },
+      {
+        "id": "edge_2",
+        "source": "action_1",
+        "target": "action_2"
+      },
+      {
+        "id": "edge_3",
+        "source": "action_2",
+        "target": "action_3"
+      },
+      {
+        "id": "edge_4",
+        "source": "action_3",
+        "target": "end"
+      },
+      {
+        "id": "edge_5",
+        "source": "action_3",
+        "target": "end",
+        "sourceHandle": "rejected"
+      }
+    ]
+  },
+  "contentHash": "9a6e9f362dcc0bd4b0905bfbcc83ecf65c0ddc9e67c02c97db981312996be9be",
+  "sideEffects": "1. 建待办：OA 动作 创建任务（L1 / L2）。按目标判级：L1 自动执行，其余进入待拍板\n2. OA 动作：OA 动作 发布公告（L3）。进入待拍板，由运行身份本人确认后继续",
+  "sideEffectItems": [
+    {
+      "nodeId": "action_2",
+      "nodeName": "建待办",
+      "kind": "action",
+      "target": "创建任务",
+      "risks": [
+        "L1",
+        "L2"
+      ],
+      "handling": "按目标判级：L1 自动执行，其余进入待拍板",
+      "inLoop": false
+    },
+    {
+      "nodeId": "action_3",
+      "nodeName": "OA 动作",
+      "kind": "action",
+      "target": "发布公告",
+      "risks": [
+        "L3"
+      ],
+      "handling": "进入待拍板，由运行身份本人确认后继续",
+      "inLoop": false
+    }
+  ],
+  "subflowSideEffectItems": [
+    {
+      "nodeId": "subflow_1/action_2",
+      "nodeName": "子流程 › 建待办",
+      "kind": "action",
+      "target": "创建任务",
+      "risks": [
+        "L1",
+        "L2"
+      ],
+      "handling": "按目标判级：L1 自动执行，其余进入待拍板",
+      "inLoop": false
+    },
+    {
+      "nodeId": "subflow_1/action_3",
+      "nodeName": "子流程 › OA 动作",
+      "kind": "action",
+      "target": "发布公告",
+      "risks": [
+        "L3"
+      ],
+      "handling": "进入待拍板，由运行身份本人确认后继续",
+      "inLoop": false
+    }
+  ],
+  "summaryNodes": "[{\"id\":\"start\",\"type\":\"start\",\"label\":\"开始\"},{\"id\":\"action_1\",\"type\":\"action\",\"label\":\"OA 动作\"},{\"id\":\"action_2\",\"type\":\"action\",\"label\":\"建待办\"},{\"id\":\"action_3\",\"type\":\"action\",\"label\":\"OA 动作\"},{\"id\":\"end\",\"type\":\"end\",\"label\":\"结束\"}]"
+}
