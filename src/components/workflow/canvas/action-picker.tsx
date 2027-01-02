@@ -78,7 +78,8 @@ export function ActionList({ listId: id, actions, module, value, onPick }: { lis
         }}
         onKeyDown={onKeyDown}
       />
-      <div id={id} role="listbox" aria-label="动作" className="mt-1 max-h-80 overflow-y-auto">
+      {/* 窗口矮时跟着可用高度缩短，减去的是筛选框与内边距 */}
+      <div id={id} role="listbox" aria-label="动作" className="mt-1 max-h-[min(20rem,calc(var(--radix-popover-content-available-height,100vh)-3.5rem))] overflow-y-auto">
         {groups.map((g, i) => (
           <div key={g.label} role="group" aria-labelledby={`${id}-g${i}`}>
             <h3 id={`${id}-g${i}`} className="px-2 pb-1 pt-2 text-[12px] font-medium text-ink-3">
