@@ -1,4 +1,4 @@
-import type { BotKind } from "@/lib/ai/shared";
+import type { BotBadgeKind } from "@/lib/bots/bots-shared";
 
 /** 列表里的一行：成员或查看者可见的机器人 */
 export type ContactRow = {
@@ -15,7 +15,7 @@ export type ContactRow = {
   groupKey: string;
   group: string;
   groupOrder: number;
-  botKind?: BotKind;
+  botKind?: BotBadgeKind;
   orcaBotId?: string;
 };
 
@@ -25,7 +25,7 @@ export type PersonContact = ContactBase & { kind: "person"; email: string; phone
 
 export type BotContact = ContactBase & {
   kind: "bot";
-  botKind: BotKind;
+  botKind: BotBadgeKind;
   description: string | null;
   /** Orca Bot 的会话与授权上下文 */
   orca?: { botId: string; isOwner: boolean; ownerUserId: string | null; ownerName: string | null; online: boolean; hostName: string | null };

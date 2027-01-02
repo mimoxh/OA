@@ -8,7 +8,7 @@ import { after, before, describe, it } from "node:test";
 import { db } from "@/lib/db";
 import { openDirect } from "@/app/(app)/messages/actions";
 import { deleteAgent } from "@/lib/ai/admin";
-import { botKindOf } from "@/lib/ai/shared";
+import { botKindOf } from "@/lib/bots/bots-shared";
 import { appendMessage, buildPlainTiptapDoc } from "@/lib/im/service";
 import { deleteWebhookBot } from "@/lib/im/webhook-admin";
 

@@ -36,7 +36,7 @@ describe("站内没有指向旧页面的链接", () => {
       .filter((f) => /\.(tsx?|mjs|js|json|kt|java|html)$/.test(f) && !/(^|[\\/])(node_modules|generated|build|dist|\.next)[\\/]/.test(f))
       .map((f) => path.join(dir, f)),
   );
-  // 路径后面必须是引号 / 查询 / 锚点：排除 @/app/(app)/settings/webhooks/actions 这类模块路径与 PageProps 的路由键
+  // 路径后面必须是引号 / 查询 / 锚点：排除 @/app/(app)/settings/ai/actions 这类模块路径与 PageProps 的路由键
   const LEGACY = /(?<![\w)])\/settings\/(?:webhooks|ai)(?=["'`?#])[^"'`\s]*/g;
 
   it("只剩带有效页签的 /settings/ai 链接，以及 AI 模型服务自己的刷新路径与路由类型", () => {

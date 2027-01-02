@@ -57,9 +57,6 @@ export const AI_LEGACY_SYSTEM_AGENT_ENABLE_HINT = "该助手原绑定的系统�
 export const HERMES_DEFAULT_MODEL = "hermes-agent";
 export const HERMES_DEFAULT_PORT = 8642;
 
-/** 机器人类型与徽标的定义在 @/lib/bots/bots-shared；这里的 BotKind 是界面徽标口径（把 Hermes 与已删除单列） */
-export { BOT_KIND_BADGE, BOT_KIND_BADGE_COLOR, BOT_KIND_TITLE, botKindOf, type BotBadgeKind as BotKind } from "@/lib/bots/bots-shared";
-
 /**
  * 内置工具：按当前提问人的权限与数据范围执行。
  * read 只读；write 只生成「待确认卡片」，提问人本人在卡片上确认后才以其身份落库。

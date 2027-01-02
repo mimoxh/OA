@@ -14,7 +14,7 @@ import {
   listActiveBotStatusesForConversations,
   resetBotStatusStoreForTest,
   upsertBotWorkingStatus,
-} from "@/lib/im/webhook-bot-status";
+} from "@/lib/bots/status";
 import {
   clampBotStatusTtlSeconds,
   DEFAULT_BOT_STATUS_TTL_SECONDS,
@@ -24,7 +24,7 @@ import {
   formatWebhookDeliveryError,
   MAX_BOT_STATUS_TEXT_LENGTH,
   normalizeBotStatusText,
-} from "@/lib/im/webhook-bot-status-shared";
+} from "@/lib/bots/status-shared";
 
 type Captured = { path: string; headers: IncomingMessage["headers"]; body: string };
 let server: Server;

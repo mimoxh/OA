@@ -15,6 +15,7 @@ import { useAction } from "@/components/ui/use-action";
 import { ColorPicker } from "@/components/oa/color-picker";
 import { PALETTE } from "@/lib/oa/types";
 import { formatDateTime } from "@/lib/format";
+import { BOT_KIND_BADGE, BOT_KIND_BADGE_COLOR } from "@/lib/bots/bots-shared";
 import type { AgentFormData } from "@/lib/bots/settings";
 import type { BotDetailTab } from "@/lib/bots/settings-shared";
 import { cn } from "@/lib/utils";
@@ -26,8 +27,6 @@ import {
   AI_PROVIDER_KIND_LABELS,
   AI_BUILTIN_ONLY_TOOLS,
   AI_VISIBILITY_LABELS,
-  BOT_KIND_BADGE,
-  BOT_KIND_BADGE_COLOR,
   aiToolLabel,
   isAiCapabilityName,
   isBuiltinOnlyTool,

@@ -358,7 +358,7 @@ describe("Orca 模型目录读写权限分层与页面折叠接线", () => {
   });
 
   it("Server Actions 权限接线：个人机器人 Action 需要 webhook:use，Orca 目录写/密钥 Action 需要 settings:orca_catalog", () => {
-    const src = fs.readFileSync(path.join(root, "src/app/(app)/settings/webhooks/actions.ts"), "utf8");
+    const src = ["webhook.ts", "orca-catalog.ts"].map((f) => fs.readFileSync(path.join(root, "src/app/(app)/settings/bots/actions", f), "utf8")).join("\n");
     const assertPerm = (fnName: string, expectedPerm: '"webhook:use"' | '"settings:orca_catalog"') => {
       const re = new RegExp(`export async function ${fnName}\\b[\\s\\S]*?return runAction\\(([^,]+),`);
       const m = src.match(re);

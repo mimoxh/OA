@@ -10,7 +10,7 @@ import { subscribeRealtime } from "@/components/realtime/provider";
 import { keepSoftKeyboardClosed } from "@/components/mobile/use-mobile-layout";
 import { RunDivider, RunOption, onRunListKeyDown } from "@/components/im/run-options";
 import { clearAiContextAction, setAiModelAction, stopAiGenerationAction } from "@/app/(app)/messages/ai-actions";
-import { BOT_KIND_BADGE } from "@/lib/ai/shared";
+import { BOT_KIND_BADGE } from "@/lib/bots/bots-shared";
 import type { AiChatBot } from "@/lib/ai/runtime";
 
 const PILL =
