@@ -6,7 +6,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/menu";
 import { Badge } from "@/components/ui/badge";
 import type { MemberOption } from "@/lib/oa/types";
-import { BOT_KIND_BADGE, BOT_KIND_BADGE_COLOR } from "@/lib/ai/shared";
+import { BOT_KIND_BADGE, BOT_KIND_BADGE_COLOR } from "@/lib/bots/bots-shared";
 import { cn } from "@/lib/utils";
 
 function MemberList({

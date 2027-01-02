@@ -12,7 +12,8 @@ import {
   hermesSessionKey,
   validateHermesProfileName,
 } from "@/lib/ai/hermes";
-import { agentAuditDetail, botKindOf, normalizeModelList, providerAuditDetail } from "@/lib/ai/shared";
+import { agentAuditDetail, normalizeModelList, providerAuditDetail } from "@/lib/ai/shared";
+import { botKindOf } from "@/lib/bots/bots-shared";
 
 // 测试用占位 Key：运行时拼接，不含任何真实服务商前缀
 const fakeKey = (tail: string) => ["placeholder", "x".repeat(16), tail].join("-");

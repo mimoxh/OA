@@ -1,6 +1,6 @@
 # AI actions and messages: rules no check catches
 
-Read this before you add an AI action, an AI entry point, or a query over conversations or messages.
+Read this before you add an AI action, an AI entry point, or a query over conversations or messages, and before you change a bot of any kind.
 
 - An AI action never deletes for good: it moves things to the recycle bin or leaves them alone. An action that moves money, converts a document into an order or publishes without a draft state is L3.
 - A new way to run an agent goes through the gateway (`src/lib/ai/actions/gateway.ts`). Runs nobody is watching (`isUnattendedContext`) only leave PENDING cards, L1 included. One exception: a published workflow version started by a schedule or an event executes an L1 action whose catalog entry says `unattendedL1`, even if it notifies other people, within the rate limits and circuit breaker in `src/lib/ai/actions/unattended.ts`. L2 and L3 always wait for the person the run acts as, incomplete run information falls back to PENDING, and trust policies never apply to workflow runs, manual ones included. Mark an action `unattendedL1` only if its L1 path returns an `undo`, and add its case to `tests/workflow/gateway-unattended.test.ts`.
@@ -10,9 +10,6 @@ Read this before you add an AI action, an AI entry point, or a query over conver
 - Messages and cards store a reference, not a title; the card resolves it with the reader's rights.
 - A query over conversations or messages leaves out `studio: true` sessions and handles private Orca branches (`src/lib/orca/group-branch.ts`).
 - Being a member of a conversation is not enough to see it: the row of a direct chat with an Orca Bot outlives the grant. Put `orcaAllowedConversationWhere` into the query, or ask `isOrcaDirectAllowed` about a single id (`src/lib/orca/im-dm.ts`), and AI actions list what `/messages` lists.
-- Every path that binds a model provider to an agent checks `canBindAgentProvider`: system providers are for `settings:ai` only.
-- Members manage every kind of bot at `/settings/bots`. Link there with `botSettingsHref` and to the model services with `AI_SERVICES_URL` (`src/lib/bots/settings-shared.ts`): `/settings/webhooks`, and `/settings/ai` without a tab, are permanent redirects.
-- A message an AI bot sends unprompted (scheduled task, reminder, Hermes MCP push) goes through `src/lib/bots/push.ts`, which does the deduplication, the rate limit, the group join and the log. The caller decides who may send to whom first; a check that must still hold at delivery time goes in the target's `recheck`.
 - Files reach a task through one action, `pms_add_task_attachments`, whatever the channel: in IM the history lists each image and file with its message id, in AI Studio the message carries the tokens of the files uploaded with it, and Hermes sends the contents in the MCP call. A new source is a new argument there; checking and writing stay in `src/lib/pms/task-attachments.ts` and `task-staged-media.ts`.
 - File contents never go into a card, a draft or a plan. Turn them into upload tokens first, in `prepare` for a single action and in `stash` for a plan step. A token lasts one hour, so a card confirmed later fails and says so.
 - A task attachment that points at a chat file stops being readable when its message is recalled. Every path that serves attachments asks `recalledAttachmentIds` first, the Orca bridge included.
@@ -35,3 +32,17 @@ Chat tools, the REST API and the Hermes MCP server all run `WORKFLOW_TOOL_ACTION
 | Extra audit entry | none | none | `ai_mcp` for each call, names only |
 
 `restore` holds the whole previous draft. It is stored in `AiActionDraft.undoJson` for the undo and never goes into a result, a card or an audit entry, whichever way the call came in. `tests/workflow/mcp-server-tools.test.ts` runs the same operations through all three and compares them.
+
+## Bots: Webhook, AI and Orca
+
+- A bot is a `User` row with `isBot` plus exactly one extension: `WebhookConnector`, `AiAgent`, or `OrcaBotVirtualUser` pointing to an `OrcaBot`. Its id is the `User.id`. There is no registry table, and the two sets of push tables stay separate: both were considered and turned down.
+- Kinds, runtimes, capabilities and the feature matrix (`BotKind`, `BotRuntime`, `BotCapability`, `BOT_FEATURES`) are in `src/lib/bots/bots-shared.ts`, which is safe to import on the client. Hermes is a runtime of the `ai` kind. Deleting a bot keeps its `User` row without an extension, and `botRuntimeOf` answers `deleted`: select both `webhookConnector` and `aiAgent`, or a live bot reads as deleted.
+- Ask `src/lib/bots/access.ts` who may see or use a bot: `viewableBotUserWhere` for lists, search and pickers, `assertBotUsable` before a direct chat or a group invite, `botCapabilities` for the rest. It only joins the rules of the three kinds, and super admins have no bypass in any of them:
+  - Webhook bots are strictly private. `createdById` is the only key, and there is no way to share one.
+  - Every path that binds a model provider to an agent goes through `assertAgentProvider` or checks `canBindAgentProvider` (`src/lib/ai/admin.ts`): system providers are for `settings:ai` only. Provider choices in a form come from `loadAiSettings`, which already leaves them out for everyone else.
+  - Orca Bots go through `accessibleBotWhere`, and a Bot id reaches a viewer only as a `VisibleBotId`. With the plugin off, no Orca table is read: check `isOrcaPluginEnabled` first, then import `src/lib/orca/ownership.ts` dynamically. The rest is in `docs/agents/orca.md`.
+- A user's message reaches bots only through `dispatchBotMessage` (`src/lib/bots/dispatch.ts`), called by the four send actions in `src/app/(app)/messages/actions.ts`. Each adapter's `origins` says which of them trigger it, and the differences are intended. Messages written on a user's behalf (action gateway, task sharing) trigger no bot.
+- The "working" status of Webhook and Orca bots lives in `src/lib/bots/status.ts` (client-safe part: `status-shared.ts`). It is held in the memory of one process. AI replies use the `ai.status` event instead.
+- A message an AI bot sends unprompted (scheduled task, reminder, Hermes MCP push) goes through `deliverBotPush` or `sendBotPush` (`src/lib/bots/push.ts`), which does the deduplication, the rate limit, the group join and the log. `agentPushStore` and `hermesPushStore` adapt the two sets of tables. The caller decides who may send to whom first; a check that must still hold at delivery time goes in the target's `recheck`.
+- Members manage every kind of bot at `/settings/bots`; `/settings/ai` holds only the model services. Link with `botSettingsHref` and `AI_SERVICES_URL` (`src/lib/bots/settings-shared.ts`). `/settings/webhooks`, and `/settings/ai` without a valid tab, are permanent redirects: keep them.
+- Outside systems and clients already in use call these paths, so they stay as they are: `/api/im/webhooks/*`, `/api/ai/agents*`, `/api/ai/mcp`, `/api/ai/hermes/pair/**`, `/api/orca/bridge/**`, `/api/orca/bots/**`. Do not add `/api/bots/*`.

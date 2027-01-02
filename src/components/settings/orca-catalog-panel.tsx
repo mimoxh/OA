@@ -31,9 +31,8 @@ import {
   removeOrcaCustomModelAction,
   revealOrcaSyncKeyAction,
   rotateOrcaSyncKeyAction,
-} from "@/app/(app)/settings/webhooks/actions";
+} from "@/app/(app)/settings/bots/actions/orca-catalog";
 
-export type { OrcaCustomModelRow, OrcaSnapshotRow };
 export type OrcaSyncKeyRow = { exists: boolean; prefix: string | null; createdAt: string | null; lastUsedAt: string | null };
 
 const VIA_LABEL: Record<string, string> = { token: "同步命令", session: "设置页导入", local: "本机 Orca" };

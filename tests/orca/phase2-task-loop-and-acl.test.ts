@@ -54,8 +54,8 @@ import { OrcaPluginError } from "@/lib/orca/guard";
 import { grantOrcaBot, revokeOrcaBotGrant } from "@/lib/orca/ownership";
 import * as pmsService from "@/lib/pms/service";
 import * as imService from "@/lib/im/service";
-import { visibleBotUserWhere } from "@/lib/ai/visibility";
-import { listActiveBotStatusesForConversation } from "@/lib/im/webhook-bot-status";
+import { viewableBotUserWhere } from "@/lib/bots/access";
+import { listActiveBotStatusesForConversation } from "@/lib/bots/status";
 
 let getTaskOrcaRoute: typeof import("@/app/api/orca/tasks/[taskId]/route").GET;
 let actions: typeof import("@/app/(app)/orca/actions");
@@ -368,7 +368,7 @@ describe("Phase 2：受控虚拟执行者隔离、插件总开关与跨项目/�
     // 1. 绝不出现在普通人类用户查询、AI/Webhook 机器人可见查询、也不允许发起 IM 单聊
     const humanHit = await db.user.findFirst({ where: { id: vu.userId, isBot: false } });
     assert.equal(humanHit, null);
-    const visibleBotHit = await db.user.findFirst({ where: { id: vu.userId, AND: [visibleBotUserWhere(adminUser)] } });
+    const visibleBotHit = await db.user.findFirst({ where: { id: vu.userId, AND: [await viewableBotUserWhere(db, adminUser, { kinds: ["webhook", "ai"] })] } });
     assert.equal(visibleBotHit, null);
     // v5 起 Orca Bot 是所有者/被授权人的 IM 单聊对端（不再是 Webhook 机器人式全面隔离）；
     // 未授权成员既不能在通讯录看到它，也不能与它建立单聊（存在性零泄露，报「用户不存在或已停用」）。

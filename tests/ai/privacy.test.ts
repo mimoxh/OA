@@ -20,7 +20,8 @@ import {
   updateProvider,
   updateProviderSchema,
 } from "@/lib/ai/admin";
-import { loadAiViewer, visibleBotUserWhere, type AiViewer } from "@/lib/ai/visibility";
+import { loadAiViewer, type AiViewer } from "@/lib/ai/visibility";
+import { viewableBotUserWhere } from "@/lib/bots/access";
 import { dispatchAiReplies, getAiChatContext, setAiConversationModel } from "@/lib/ai/runtime";
 import type { z } from "zod";
 
@@ -91,7 +92,7 @@ after(async () => {
 });
 
 async function visibleBotIds(key: string) {
-  const rows = await db.user.findMany({ where: visibleBotUserWhere(await v(key)), select: { id: true } });
+  const rows = await db.user.findMany({ where: await viewableBotUserWhere(db, await v(key)), select: { id: true } });
   return rows.map((r) => r.id).sort();
 }
 
@@ -187,7 +188,7 @@ describe("内置 AI：创建者隔离与 API Key 保护", () => {
   });
 });
 
-describe("内置 AI：可见性（通讯录 / 搜索 / IM 选人共用 visibleBotUserWhere）", () => {
+describe("内置 AI：可见性（通讯录 / 搜索 / IM 选人共用 viewableBotUserWhere）", () => {
   it("A 看到自己的私有 Agent + 全员 Agent；B 只看到全员 Agent；超管看不到 A 的私有 Agent（只看到全员与自己创建的角色 Agent）", async () => {
     assert.deepEqual(await visibleBotIds("alice"), [alicePrivate.botUserId, sharedAll.botUserId].sort());
     assert.deepEqual(await visibleBotIds("bob"), [sharedAll.botUserId]);

@@ -14,7 +14,7 @@ import { SearchInput } from "@/components/ui/common";
 import { openGlobalContextMenu, shouldBypassContextMenu } from "@/components/ui/context-menu";
 import { EmptyState } from "@/components/ui/page";
 import { SegmentedControl } from "@/components/ui/tabs";
-import { BOT_KIND_BADGE, BOT_KIND_BADGE_COLOR } from "@/lib/ai/shared";
+import { BOT_KIND_BADGE, BOT_KIND_BADGE_COLOR } from "@/lib/bots/bots-shared";
 import { copyWithToast } from "@/lib/clipboard";
 import { groupContacts, type ContactGrouping } from "@/lib/contacts";
 import { INDEX_LETTERS, letterAnchorId } from "@/lib/pinyin";

@@ -709,7 +709,7 @@ describe("R3-1 设置页 Orca 模型目录 DTO：存量敏感自定义模型 / �
     const page = fs.readFileSync("src/app/(app)/settings/bots/page.tsx", "utf8");
     assert.match(page, /loadOrcaCatalogSettings\(db, \{ isAdmin \}\)/);
     assert.equal(/listCustomModels\(db\)|listSnapshotSummaries\(db\)/.test(page), false, "页面不再直接读未净化的列表");
-    const actions = fs.readFileSync("src/app/(app)/settings/webhooks/actions.ts", "utf8");
+    const actions = fs.readFileSync("src/app/(app)/settings/bots/actions/orca-catalog.ts", "utf8");
     assert.match(actions, /export async function deleteOrcaSnapshotAction\(snapshotId: string\)/);
     assert.match(actions, /deleteSnapshotById\(db, /);
     const panel = fs.readFileSync("src/components/settings/orca-catalog-panel.tsx", "utf8");

@@ -11,7 +11,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { Dot } from "@/components/ui/badge";
 import { Button, LinkButton } from "@/components/ui/button";
 import { TopBar } from "@/components/ui/page";
-import { BOT_KIND_TITLE } from "@/lib/ai/shared";
+import { BOT_KIND_TITLE } from "@/lib/bots/bots-shared";
 import type { MemberOption } from "@/lib/oa/types";
 import type { ContactCollab } from "@/lib/pms/contact-collab";
 import type { ProfileBackground } from "@/lib/profile-background/model";

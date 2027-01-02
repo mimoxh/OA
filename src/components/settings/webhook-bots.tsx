@@ -34,7 +34,7 @@ import {
   setWebhookBotEnabledAction,
   updateWebhookBotAction,
   type WebhookSecretReveal,
-} from "@/app/(app)/settings/webhooks/actions";
+} from "@/app/(app)/settings/bots/actions/webhook";
 
 type TriggerMode = WebhookBotRow["triggerMode"];
 

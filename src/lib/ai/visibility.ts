@@ -42,18 +42,6 @@ export function visibleAiBotUserWhere(viewer: AiViewer): Prisma.UserWhereInput {
   return { active: true, isBot: true, aiAgent: { is: visibleAiAgentWhere(viewer) } };
 }
 
-/**
- * 本人创建的 Webhook 机器人 + 可见的 AI Agent。
- * @deprecated 产品代码一律用 bots/access.ts 的 viewableBotUserWhere；只剩测试在用，机器人体系合并的 P6 阶段删除
- */
-export function visibleBotUserWhere(viewer: AiViewer): Prisma.UserWhereInput {
-  return {
-    active: true,
-    isBot: true,
-    OR: [{ webhookConnector: { is: { enabled: true, createdById: viewer.id } } }, { aiAgent: { is: visibleAiAgentWhere(viewer) } }],
-  };
-}
-
 export type AgentVisibilityTarget = {
   createdById: string | null;
   visibility: string;

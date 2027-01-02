@@ -25,9 +25,6 @@ import { agentLabel, effortChoices, findAgent, findModel } from "@/lib/im/orca-c
 import { ORCA_AGENT_LABELS } from "@/components/im/orca-agent-icons.generated";
 import { SELF_MANAGED_AGENT_HINT, isEmptyRunConfig, type ChatRunBot, type RunConfigPatch, type RunMetadata } from "@/lib/im/webhook-run-config";
 
-// 兼容既有导入路径（设置页等）
-export { RUN_FIELD_META, RunOption, onRunListKeyDown } from "@/components/im/run-options";
-
 type Field = RunField;
 type Shared = { value: string | null; mixed: boolean };
 

@@ -15,6 +15,7 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { AiAgent, AiHermesProfile, AiProvider } from "@/generated/prisma/client";
 import type { DbClient } from "@/lib/db";
+import { BOT_KIND_TITLE } from "@/lib/bots/bots-shared";
 import { BOT_PASSWORD_HASH, BOT_ROLE_KEY } from "@/lib/im/webhook-admin";
 import { decryptApiKey, encryptApiKey, maskStoredApiKey } from "./secret";
 import { validateAiUrl } from "./url";
@@ -40,7 +41,6 @@ import {
   AI_PROVIDER_SCOPES,
   AI_CAPABILITY_NAMES,
   AI_SYSTEM_PROVIDER_ADMIN_ONLY,
-  BOT_KIND_TITLE,
   HERMES_DEFAULT_MODEL,
   normalizeModelList,
   parseStringArray,

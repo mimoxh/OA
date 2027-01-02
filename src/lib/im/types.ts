@@ -1,6 +1,6 @@
 // IM 数据传输类型：可在客户端组件中 import type（不得引入服务端依赖）
 
-import type { BotKind } from "@/lib/ai/shared";
+import type { BotBadgeKind } from "@/lib/bots/bots-shared";
 import type { VisibleBotId, VisibleBotName } from "@/lib/orca/visible-bot-shared";
 
 export type UserLite = { id: string; name: string; avatarColor: string };
@@ -55,7 +55,7 @@ export type ConversationDTO = {
   /** 单聊对端为机器人（Webhook / AI Agent） */
   peerIsBot: boolean;
   /** 单聊对端机器人类型：webhook | hermes | ai；非机器人为 null */
-  peerBotKind: BotKind | null;
+  peerBotKind: BotBadgeKind | null;
   memberCount: number;
   role: "OWNER" | "ADMIN" | "MEMBER";
   lastSeq: number;
