@@ -257,7 +257,11 @@ describe("打包产物", () => {
   });
 
   const start = (mode: string) => spawn(process.execPath, [path.join(out, "cli.mjs"), mode], { cwd: os.tmpdir(), stdio: ["pipe", "pipe", "inherit"] });
-  const firstLine = async (p: ReturnType<typeof start>) => String((await once(createInterface({ input: p.stdout! }), "line"))[0]);
+  /** 没有输出就退出时直接报错，否则会一直等下去 */
+  const firstLine = async (p: ReturnType<typeof start>): Promise<string> => {
+    for await (const line of createInterface({ input: p.stdout! })) return line;
+    throw new Error("进程没有输出就退出了，原因见上面的错误输出");
+  };
 
   it("在仓库外运行 JS 与内存 SQL", async () => {
     assert.deepEqual(JSON.parse(await firstLine(start("run"))), { js: 42, sql: { columns: ["s"], rows: [{ s: 3 }], truncated: false }, refused: [true, true] });

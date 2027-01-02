@@ -156,25 +156,29 @@ export function WorkflowWebhooksSection({ workflowId, canPublish, canToggle, fie
           </DialogContent>
         </Dialog>
       )}
-      {open?.kind === "secret" && (
-        <Dialog open onOpenChange={(o) => !o && close()}>
-          <DialogContent
-            size="lg"
-            title={`「${open.item.name}」的签名密钥`}
-            description="密钥只显示这一次，关闭后不再显示；遗失请轮换。"
-            unsaved="acknowledge"
-            footer={
-              <Button variant="primary" className="max-md:h-11" onClick={close}>
-                我已保存
-              </Button>
-            }
-          >
-            <CopyBlock label="签名密钥" value={open.secret} data-webhook-secret />
-            <Usage url={urlOf(open.item.path)} fields={fields} className="mt-3" />
-          </DialogContent>
-        </Dialog>
-      )}
+      {open?.kind === "secret" && <SecretDialog name={open.item.name} secret={open.secret} url={urlOf(open.item.path)} fields={fields} onClose={close} />}
     </section>
+  );
+}
+
+function SecretDialog({ name, secret, url, fields, onClose }: { name: string; secret: string; url: string; fields: HookField[]; onClose: () => void }) {
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent
+        size="lg"
+        title={`「${name}」的签名密钥`}
+        description="密钥只显示这一次，关闭后不再显示；遗失请轮换。"
+        unsaved="acknowledge"
+        footer={
+          <Button variant="primary" onClick={onClose}>
+            我已保存
+          </Button>
+        }
+      >
+        <CopyBlock label="签名密钥" value={secret} data-webhook-secret />
+        <Usage url={url} fields={fields} className="mt-3" />
+      </DialogContent>
+    </Dialog>
   );
 }
 

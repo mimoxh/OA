@@ -56,6 +56,7 @@ const NO_CANCEL = new Map([
   ["src/components/im/message-item.tsx", "图片预览：footer 是下载原图"],
   ["src/components/settings/ai-mcp.tsx", "一次性密钥：「我已保存」"],
   ["src/components/settings/webhook-bots.tsx", "一次性密钥：「我已保存」"],
+  ["src/components/workflow/workflow-webhooks-section.tsx", "一次性密钥：「我已保存」"],
 ]);
 
 describe("弹窗关闭方式", () => {
@@ -87,7 +88,7 @@ describe("弹窗关闭方式", () => {
 
   it("只显示一次的密钥 / 凭据：点遮罩和 Esc 都关不掉，只能点「我已保存」", () => {
     const oneTime = dialogs.filter((el) => /我已保存/.test(el.attrs.get("footer") ?? "") || /仅显示这一次|只显示一次|无法再次查看/.test(el.attrs.get("description") ?? ""));
-    assert.deepEqual(oneTime.map((el) => el.file), ["src/components/settings/ai-mcp.tsx", "src/components/settings/webhook-bots.tsx"]);
+    assert.deepEqual(oneTime.map((el) => el.file), ["src/components/settings/ai-mcp.tsx", "src/components/settings/webhook-bots.tsx", "src/components/workflow/workflow-webhooks-section.tsx"]);
     for (const el of oneTime) {
       assert.equal(el.attrs.get("unsaved"), '"acknowledge"', el.at);
       assert.match(el.attrs.get("footer") ?? "", /^\{\s*<Button variant="primary" onClick=\{onClose\}>\s*我已保存\s*<\/Button>\s*\}$/, el.at);
