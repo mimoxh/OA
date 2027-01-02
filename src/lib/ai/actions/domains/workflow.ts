@@ -9,6 +9,7 @@
 import { z } from "zod";
 import type { db, DbClient } from "@/lib/db";
 import { hasPermission, type Permission } from "@/lib/permissions";
+import { actionModuleGuide } from "@/lib/workflow/core/action-modules";
 import { WORKFLOW_DESCRIPTION_MAX, WORKFLOW_NAME_MAX, WORKFLOW_RUN_STATUS, type WorkflowStatus } from "@/lib/workflow/definitions-shared";
 import { workflowHref } from "@/lib/workflow/href";
 import { PUBLISH_NOTE_MAX, sideEffectKind } from "@/lib/workflow/publish-shared";
@@ -280,7 +281,9 @@ const patchDraft = defineWriteAction({
             '{"op":"add_node","node":{"id","type","name","config","parentId"?}}；' +
             '{"op":"update_node","id","set":{"name"?,"onBranchFailure"?,"config"?}}，config 只写要改的顶层字段，写 null 为去掉；' +
             '{"op":"remove_node","id"}，须先删除它的连线；{"op":"add_edge","source","target","sourceHandle"?}；{"op":"remove_edge","id"}。' +
-            "config 的写法参照 workflow_get_node 返回的同类节点。不要写回「[已隐藏]」或「[已截断]」的内容",
+            "config 的写法参照 workflow_get_node 返回的同类节点。" +
+            `OA 业务节点的 type 都是 action，按 config.module 区分，新增时必须写 module：\n${actionModuleGuide("keys")}。\n` +
+            "没有 module 的 action 是旧写法，仍可修改，不必补。不要写回「[已隐藏]」或「[已截断]」的内容",
         ),
     })
     .strict(),

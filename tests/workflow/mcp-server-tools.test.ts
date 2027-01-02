@@ -19,6 +19,8 @@ import { loadAiViewer } from "@/lib/ai/visibility";
 import { SESSION_COOKIE, signSessionToken } from "@/lib/auth/token";
 import { db } from "@/lib/db";
 import { getOrCreateDirect } from "@/lib/im/service";
+import { ACTION_MODULES, moduleOfAction } from "@/lib/workflow/core/action-modules";
+import { workflowActionCatalog } from "@/lib/workflow/server/nodes";
 import { definitionHash } from "@/lib/workflow/server/publish-approval";
 import { POST as CREATE } from "@/app/api/workflow/route";
 import { GET as SUMMARY } from "@/app/api/workflow/[id]/route";
@@ -208,6 +210,17 @@ describe("工具列表", () => {
   });
 });
 
+describe("OA 业务节点", () => {
+  it("修改草稿的说明写明 7 个模块与全部动作，不含流程不能用的", async () => {
+    const { tools } = (await rpc("tools/list", {})).body.result;
+    const text = tools.find((t: any) => t.name === "workflow_patch_draft").inputSchema.properties.ops.description as string;
+    const words = new Set(text.match(/[a-z]+(?:_[a-z0-9]+)+/g));
+    for (const k of workflowActionCatalog().keys()) assert.ok(words.has(k), k);
+    for (const k of words) assert.ok(moduleOfAction(k) || ["add_node", "update_node", "remove_node", "add_edge", "remove_edge", "workflow_get_node"].includes(k), k);
+    for (const m of ACTION_MODULES) assert.ok(text.includes(`${m}（`), m);
+  });
+});
+
 describe("读取", () => {
   it("摘要：原样返回，不缩进、不加字段，很大的流程也不超过 12000 字符", async () => {
     const nodes = Array.from({ length: 150 }, (_, i) => ({ ...set(`n${i}`, "1"), name: `很长的节点名称-${i}-`.repeat(5) }) as RawNode);
@@ -375,6 +388,52 @@ describe("聊天、REST API 与 MCP 三个入口一致", () => {
       assert.ok(!JSON.stringify([got.preview, got.log, got.draft[4]]).includes(SECRET), label);
     }
     assert.deepEqual(risks, { 独占草稿: "L1 executed", 共享草稿: "L2 pending_confirmation", 新建: "L2 pending_confirmation", 送审: "L3 pending_confirmation", 运行: "L3 pending_confirmation" });
+  });
+
+  describe("修改 OA 业务节点", () => {
+    const act = (id: string, config: object) => raw(id, "action", { args: [], ...config });
+    const flow = (...nodes: RawNode[]) => def([start(), ...nodes, end()], []);
+    const OLD = act("old", { actionKey: "im_list_conversations" });
+    const CRM = act("pay", { module: "crm", actionKey: "crm_get_customer_360" });
+    const MISMATCH = act("bad", { module: "pms", actionKey: "im_list_conversations" });
+    const update = (id: string, config: object) => ({ op: "update_node", id, set: { config } });
+    const added = { op: "add_node", node: { id: "fresh", type: "action", name: "新", config: { actionKey: "im_list_conversations", args: [] } } };
+    const draft = flow(OLD, CRM, MISMATCH);
+    /** 三个入口各跑一遍；返回保存后的配置，被拒绝时返回原因，并确认草稿与修订号没变 */
+    const run = (ops: unknown[], id: string) =>
+      same(async (entry) => {
+        await db.aiActionDraft.deleteMany();
+        await db.workflow.update({ where: { id: WF }, data: { draftJson: JSON.stringify(draft), draftRevision: REV } });
+        const r = await entry("workflow_patch_draft", { workflowId: WF, baseRevision: REV, ops });
+        const now = await row();
+        if (!r.ok) {
+          assert.deepEqual([now.draftRevision, now.draftJson], [REV, JSON.stringify(draft)]);
+          return { refused: r.text.includes("invalid_schema") || /config\.module/.test(r.text) ? "invalid_schema" : reason(r).error, config: null };
+        }
+        assert.deepEqual([r.value.status, now.draftRevision], ["executed", REV + 1]);
+        return { refused: null, config: JSON.parse(now.draftJson).nodes.find((n: any) => n.id === id).config };
+      });
+
+    const accepted: [string, unknown[], string, object][] = [
+      ["新增时不带 module：存为旧版通用节点，不自动补", [added], "fresh", { actionKey: "im_list_conversations", args: [] }],
+      ["改旧节点的动作：仍没有 module", [update("old", { actionKey: "crm_get_customer_360" })], "old", { args: [], actionKey: "crm_get_customer_360" }],
+      ["改旧节点的参数：仍没有 module", [update("old", { args: [{ key: "limit", value: "5" }] })], "old", { args: [{ key: "limit", value: "5" }], actionKey: "im_list_conversations" }],
+      ["module 与动作在同一步里一起换", [update("pay", { module: "im", actionKey: "im_list_conversations" })], "pay", { args: [], module: "im", actionKey: "im_list_conversations" }],
+      ["module 写 null：退回旧版通用节点", [update("pay", { module: null })], "pay", { args: [], actionKey: "crm_get_customer_360" }],
+      ["改正原来就对不上的节点", [update("bad", { module: "im" })], "bad", { args: [], module: "im", actionKey: "im_list_conversations" }],
+    ];
+    for (const [name, ops, id, config] of accepted) it(name, async () => assert.deepEqual(await run(ops, id), { refused: null, config }));
+
+    it("只把动作换成别的模块的：拒绝，说明里给出正确的 module，草稿不变", async () => {
+      assert.match((await run([update("pay", { actionKey: "im_list_conversations" })], "pay")).refused!, /「列出我的会话」属于「IM 沟通」（module 为 im）.*草稿没有改动/);
+      assert.match((await run([update("bad", { actionKey: "crm_get_customer_360" })], "bad")).refused!, /module 为 crm/);
+    });
+
+    it("不认识的 module：拒绝", async () => assert.equal((await run([update("pay", { module: "erp" })], "pay")).refused, "invalid_schema"));
+
+    it("草稿里原来就对不上的，不妨碍修改别的节点", async () => {
+      assert.deepEqual(await run([{ op: "update_node", id: "pay", set: { name: "查客户" } }], "pay"), { refused: null, config: { args: [], module: "crm", actionKey: "crm_get_customer_360" } });
+    });
   });
 
   // ───────────── SQL 权限、防环与外部数据库（404）─────────────

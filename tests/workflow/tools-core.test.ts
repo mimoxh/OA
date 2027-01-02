@@ -19,6 +19,8 @@ import {
 } from "@/lib/workflow/server/tools";
 import { redactText } from "@/lib/workflow/server/tools/redact";
 import { assertLinearTime } from "../linear-time";
+import { ACTION_MODULES } from "@/lib/workflow/core/action-modules";
+import legacy from "./fixtures/legacy-action.json";
 import { ai, cond, def, end, raw, set, start, type RawEdge, type RawNode } from "./core/helpers";
 
 const PERMS = ["workflow:view", "workflow:edit", "workflow:run", "workflow:publish"];
@@ -76,6 +78,19 @@ describe("summarizeWorkflow", () => {
       assert.deepEqual([s.nodes.length, s.edges.length, s.truncated], [100, 200, false]);
       assert.ok(json.isWellFormed(), "不能把一个字切成两半");
     }
+  });
+
+  it("业务节点带 module；旧节点的摘要与以前逐字节相同；100 个业务节点、200 条边仍不超过上限", async () => {
+    await put(legacy.definition);
+    assert.equal(JSON.stringify((await summarizeWorkflow(db, "viewer", WF)).nodes), legacy.summaryNodes);
+
+    const draft = big(100, 200, (i) => `calendar_${i}`, "很长的名称".repeat(40));
+    draft.nodes = draft.nodes.map((n, i) => ({ ...n, type: "action", config: { module: ACTION_MODULES[i % 7], actionKey: "", args: [] } }));
+    await put(draft);
+    const s = await summarizeWorkflow(db, "owner", WF);
+    assert.ok(JSON.stringify(s).length <= SUMMARY_MAX_CHARS, String(JSON.stringify(s).length));
+    assert.deepEqual([s.nodes.length, s.edges.length, s.truncated], [100, 200, false]);
+    assert.deepEqual(s.nodes.slice(0, 7).map((n) => n.module), [...ACTION_MODULES]);
   });
 
   it("编号也极长，或节点远超发布上限：仍不超过，并说明没有列全", async () => {
@@ -243,6 +258,10 @@ describe("patchWorkflowDraft", () => {
 });
 
 describe("validateWorkflowTool", () => {
+  it("动作与模块对不上时报出来", async () => {
+    await put(def([start([]), raw("x", "action", { module: "pms", actionKey: "im_list_conversations", args: [] }), end()], ["start>x", "x>end"]));
+    assert.deepEqual((await validateWorkflowTool(db, "viewer", WF)).issues.map((i) => [i.code, i.nodeId, i.field]), [["module_mismatch", "x", "config.actionKey"]]);
+  });
   it("没有问题", async () => {
     assert.deepEqual(await validateWorkflowTool(db, "viewer", WF), { workflowId: WF, draftRevision: REV, ok: true, issues: [] });
   });
