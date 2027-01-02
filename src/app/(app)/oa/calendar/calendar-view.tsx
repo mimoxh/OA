@@ -36,6 +36,7 @@ import {
   MessagesSquare,
   Palette,
   Plus,
+  RefreshCw,
   Trash2,
   UserCheck,
   Video,
@@ -50,6 +51,7 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useAction } from "@/components/ui/use-action";
 import { startOrJoinConversationCall } from "@/components/call/store";
 import { copyWithToast } from "@/lib/clipboard";
+import { sourceInText, type CalendarSource } from "@/lib/calendar/shared";
 import { cn } from "@/lib/utils";
 import { openBizGroup } from "@/app/(app)/messages/actions";
 import { deleteEvent, respondEvent, saveEvent } from "./actions";
@@ -60,8 +62,11 @@ import {
   type CalendarEventMenuIcons,
   type CalendarRsvpStatus,
 } from "./calendar-menu-model";
-import { EventDialog, type CalEvent, type EventDraft } from "./event-dialog";
+import { EventDialog, isExternal, type CalEvent, type EventDraft } from "./event-dialog";
 import { MobileCalendar, type CalendarViewKind, type ParsedEvent } from "./mobile-calendar";
+import { SourceFilter, useHiddenSources } from "./source-filter";
+import { EventMark } from "./event-mark";
+import { SyncDrawer, useSyncDrawer } from "./sync-drawer";
 
 type View = CalendarViewKind;
 type Parsed = ParsedEvent;
@@ -118,6 +123,8 @@ export function CalendarView({
   anchor,
   events,
   members,
+  sources,
+  waiting,
   meId,
   openEventId,
 }: {
@@ -125,12 +132,17 @@ export function CalendarView({
   anchor: string;
   events: CalEvent[];
   members: MemberOption[];
+  sources: CalendarSource[];
+  /** 还没写回外部日历的条数，含已在 OA 删除的 */
+  waiting: number;
   meId: string;
   openEventId?: string;
 }) {
   const router = useRouter();
   const pathname = usePathname();
   const { run, pending } = useAction();
+  const sync = useSyncDrawer();
+  const hidden = useHiddenSources();
   const copiedEvent = useSyncExternalStore(subscribeCopiedEventClip, getCopiedEventClip, () => null);
   const anchorDate = useMemo(() => parse(anchor, "yyyy-MM-dd", new Date()), [anchor]);
   const [dialog, setDialog] = useState<{ kind: "new"; draft: EventDraft } | { kind: "event"; id: string } | null>(
@@ -171,7 +183,9 @@ export function CalendarView({
   const stepMobile = (dir: -1 | 1) =>
     goMobile(view, view === "day" ? addDays(anchorDate, dir) : view === "week" ? addWeeks(anchorDate, dir) : addMonths(anchorDate, dir));
 
-  const eventsOn = (day: Date) => parsed.filter((e) => e.start <= endOfDay(day) && e.end >= startOfDay(day));
+  const shown = useMemo(() => parsed.filter((e) => !hidden.has(e.source.id)), [parsed, hidden]);
+  const counts = useMemo(() => parsed.reduce<Record<string, number>>((n, e) => ({ ...n, [e.source.id]: (n[e.source.id] ?? 0) + 1 }), {}), [parsed]);
+  const eventsOn = (day: Date) => shown.filter((e) => e.start <= endOfDay(day) && e.end >= startOfDay(day));
 
   const closeDialog = () => {
     setDialog(null);
@@ -209,7 +223,7 @@ export function CalendarView({
 
   const getEventMenuItems = (e: Parsed) =>
     buildCalendarEventMenuItems(
-      e,
+      { ...e, external: isExternal(e) },
       meId,
       {
         onOpen: () => setDialog({ kind: "event", id: e.id }),
@@ -330,12 +344,19 @@ export function CalendarView({
   return (
     <div>
       <div className="md:hidden">
+        <div className="mb-2 flex items-start gap-2">
+          <SourceFilter sources={sources} counts={counts} hidden={hidden} className="min-w-0 flex-1" />
+          <Button variant="ghost" className="ml-auto shrink-0" onClick={sync.show}>
+            <RefreshCw className="size-3.5" />
+            {waiting ? <>待写回 <span className="font-mono">{waiting}</span></> : "同步设置"}
+          </Button>
+        </div>
         <MobileCalendar
           view={view}
           anchor={anchorDate}
           now={now}
           eventsOn={eventsOn}
-          events={parsed}
+          events={shown}
           meId={meId}
           onNavigate={goMobile}
           onStep={stepMobile}
@@ -371,12 +392,18 @@ export function CalendarView({
               </button>
             ))}
           </div>
+          <Button onClick={sync.show}>
+            <RefreshCw className="size-3.5" />
+            日历联动
+            {waiting > 0 && <span className="text-ink-3">待写回 <span className="font-mono">{waiting}</span></span>}
+          </Button>
           <Button variant="primary" onClick={() => newAt(now ?? anchorDate, Math.min(((now ?? anchorDate).getHours() || 8) + 1, 22))}>
             <Plus className="size-3.5" />
             新建日程
           </Button>
         </div>
       </div>
+      <SourceFilter sources={sources} counts={counts} hidden={hidden} className="mb-3" />
 
       {desktopView === "month" ? (
         <MonthGrid
@@ -417,6 +444,8 @@ export function CalendarView({
         <EventDialog key={current.id} event={current} members={members} meId={meId} onClose={closeDialog} />
       )}
 
+      <SyncDrawer {...sync.props} />
+
       <Dialog
         open={deleteTarget !== null}
         onOpenChange={(open) => {
@@ -428,7 +457,9 @@ export function CalendarView({
           title="删除日程"
           description={
             deleteTarget
-              ? deleteTarget.attendees.length
+              ? isExternal(deleteTarget)
+                ? `「${deleteTarget.title}」也会从${sourceInText(deleteTarget.source)}中删除。`
+                : deleteTarget.attendees.length
                 ? `删除日程「${deleteTarget.title}」后将通知所有参会人日程已取消。`
                 : `确定删除日程「${deleteTarget.title}」吗？`
               : undefined
@@ -442,7 +473,7 @@ export function CalendarView({
                 onClick={() => {
                   if (!deleteTarget) return;
                   void run(() => deleteEvent(deleteTarget.id), {
-                    success: "日程已删除",
+                    success: isExternal(deleteTarget) ? `已删除，待写回${sourceInText(deleteTarget.source, true)}` : "日程已删除",
                     onSuccess: () => setDeleteTarget(null),
                   });
                 }}
@@ -566,6 +597,7 @@ function MonthGrid({
                       {!bar && <span className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: e.color }} />}
                       {!bar && <span className="shrink-0 tabular-nums text-ink-3">{format(e.start, "HH:mm")}</span>}
                       <span className={cn("truncate", isPendingForMe(e, meId) && "italic")}>{e.title}</span>
+                      <EventMark event={e} className="ml-auto" />
                     </button>
                   );
                 })}
@@ -664,10 +696,11 @@ function WeekGrid({
                   onClick={() => onOpen(e.id)}
                   onContextMenu={onEventContextMenu(e)}
                   title={e.title}
-                  className={cn("block w-full truncate rounded px-1.5 py-[2px] text-left text-xs font-medium text-ink", isDeclined(e, meId) && "line-through opacity-50")}
+                  className={cn("flex w-full items-center gap-1 rounded px-1.5 py-[2px] text-left text-xs font-medium text-ink", isDeclined(e, meId) && "line-through opacity-50")}
                   style={{ backgroundColor: tint(e.color, "2e") }}
                 >
-                  {e.title}
+                  <span className="truncate">{e.title}</span>
+                  <EventMark event={e} className="ml-auto" />
                 </button>
               ))}
             </div>
@@ -721,7 +754,10 @@ function WeekGrid({
                         borderLeftColor: e.color,
                       }}
                     >
-                      <div className="truncate font-medium text-ink">{e.title}</div>
+                      <div className="flex items-center gap-1 font-medium text-ink">
+                        <span className="truncate">{e.title}</span>
+                        <EventMark event={e} className="ml-auto" />
+                      </div>
                       {height > 30 && (
                         <div className="truncate text-[11px] text-ink-2">
                           {format(e.start, "HH:mm")} - {format(e.end, "HH:mm")}

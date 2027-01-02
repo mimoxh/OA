@@ -107,6 +107,9 @@ model User {
   announcementReads AnnouncementRead[]
   eventsOrganized   CalendarEvent[]
   eventAttendances  EventAttendee[]
+  calendarAccounts       CalendarAccount[]
+  calendarCredentials    CalendarDeviceCredential[]
+  calendarSyncPreference CalendarSyncPreference?
 
   customersOwned     Customer[]
   opportunitiesOwned Opportunity[]
@@ -548,6 +551,24 @@ model CalendarEvent {
   organizer   User            @relation(fields: [organizerId], references: [id])
   attendees   EventAttendee[]
   createdAt   DateTime        @default(now())
+  // RFC 5545 UID。同一会议可能经两个人的外部日历各进一条，所以不唯一
+  uid             String?
+  updatedAt       DateTime? @updatedAt
+  // CONFIRMED | TENTATIVE | CANCELLED
+  status          String    @default("CONFIRMED")
+  syncVersion     Int       @default(1)
+  deletedAt       DateTime?
+  deletedById     String?
+  // 来自哪个 CalendarAccount；NULL 为 OA 本地。不做外键：SQLite 加外键要重建整张表
+  sourceAccountId String?
+  timeZone        String?
+  rrule           String?
+  readOnly        Boolean   @default(false)
+  syncLinks       CalendarSyncLink[]
+
+  @@index([organizerId, startAt])
+  @@index([uid])
+  @@index([deletedAt])
 }
 
 model EventAttendee {
@@ -560,7 +581,135 @@ model EventAttendee {
   status  String        @default("pending")
 
   @@unique([eventId, userId])
+  @@index([userId])
 }
+
+// 用户的一个外部日历。PHONE 是手机 CalDAV 一侧，每人一条，没有凭据
+model CalendarAccount {
+  id              String             @id @default(cuid())
+  userId          String
+  user            User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // PHONE | QQ | NETEASE_163 | NETEASE_126 | CALDAV；二期 GOOGLE | OUTLOOK | FEISHU | DINGTALK
+  provider        String
+  label           String
+  // NONE | BASIC | OAUTH
+  authKind        String             @default("BASIC")
+  serverUrl       String?
+  username        String?
+  // 授权码或 OAuth 令牌 JSON 的 AES-256-GCM 密文
+  secretEncrypted String?
+  secretHint      String?
+  calendarHref    String?
+  calendarName    String?
+  // 把 OA 日程也写入这个日历
+  mirrorOaEvents  Boolean            @default(false)
+  enabled         Boolean            @default(true)
+  // IDLE | SYNCING | ERROR | REAUTH
+  status          String             @default("IDLE")
+  // 适配器自己的增量游标，如 {"ctag":"..."}，对核心不透明
+  cursorJson      String?
+  lastSyncAt      DateTime?
+  nextSyncAt      DateTime?
+  lockedUntil     DateTime?
+  failureCount    Int                @default(0)
+  lastErrorCode   String?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+  links           CalendarSyncLink[]
+  logs            CalendarSyncLog[]
+
+  @@index([userId])
+  @@index([enabled, nextSyncAt])
+}
+
+// 一条 OA 日程在一个外部日历里的对应条目；待写回队列与删除墓碑也在这里
+model CalendarSyncLink {
+  id               String          @id @default(cuid())
+  accountId        String
+  account          CalendarAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  eventId          String
+  event            CalendarEvent   @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  externalUid      String
+  externalHref     String
+  // 重复日程展开出的单次；不重复的为空串，唯一键才能生效
+  recurrenceId     String          @default("")
+  etag             String?
+  remoteModifiedAt DateTime?
+  // 对方的原始 ICS：写回时只改 OA 认识的属性，其余原样保留
+  remoteIcs        String?
+  // 双方一致时的 CalendarEvent.syncVersion
+  syncedVersion    Int             @default(0)
+  // SYNCED | PENDING_PUT | PENDING_DELETE | DELETED | FAILED
+  state            String          @default("SYNCED")
+  attempts         Int             @default(0)
+  nextAttemptAt    DateTime?
+  lastErrorCode    String?
+  tombstoneAt      DateTime?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  @@unique([accountId, externalHref, recurrenceId])
+  @@unique([accountId, eventId])
+  @@index([eventId])
+  @@index([state, nextAttemptAt])
+}
+
+// 同步与冲突记录：只记数量、字段名、时间与错误码，不记标题、正文、地址和凭据
+model CalendarSyncLog {
+  id               String          @id @default(cuid())
+  accountId        String
+  account          CalendarAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  // 展示时按当前权限取标题，不做外键
+  eventId          String?
+  // SYNC | CONFLICT
+  kind             String
+  // OK | PARTIAL | ERROR
+  result           String
+  pulled           Int             @default(0)
+  pushed           Int             @default(0)
+  removed          Int             @default(0)
+  // OA | REMOTE
+  winner           String?
+  // 冲突涉及的字段名，如 ["startAt","location"]
+  fieldsJson       String?
+  localModifiedAt  DateTime?
+  remoteModifiedAt DateTime?
+  errorCode        String?
+  durationMs       Int?
+  createdAt        DateTime        @default(now())
+
+  @@index([accountId, createdAt])
+}
+
+// 每台设备一条的同步密码，或一条 .ics 订阅令牌。只存 SHA-256
+model CalendarDeviceCredential {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // CALDAV | ICS
+  kind       String
+  label      String
+  tokenHash  String    @unique
+  tokenHint  String
+  lastUsedAt DateTime?
+  lastClient String?
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([userId])
+}
+
+// 个人的对外同步偏好；没有记录时按默认值
+model CalendarSyncPreference {
+  userId             String   @id
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  shareAttendees     Boolean  @default(false)
+  onlyMineOrAccepted Boolean  @default(true)
+  // 改偏好时加一，参与 ETag，让手机重新拉取
+  version            Int      @default(1)
+  updatedAt          DateTime @updatedAt
+}
+
 
 // ───────────────────────────── CRM ─────────────────────────────
 

@@ -121,7 +121,7 @@ export async function applyUndo(ctx: ActionContext, spec: UndoSpec): Promise<str
       return "任务已恢复为修改前的状态";
     }
     case "event_rsvp": {
-      const att = await client.eventAttendee.findUnique({ where: { eventId_userId: { eventId: spec.eventId, userId: user.id } } });
+      const att = await client.eventAttendee.findFirst({ where: { eventId: spec.eventId, userId: user.id, event: { deletedAt: null } } });
       if (!att) throw new ToolDenied("你已不是该日程的参会人，无法撤销");
       if (att.status !== spec.after) throw new ToolDenied("日程回复在执行后又被修改过，无法撤销");
       await cal.setAttendeeStatus(client, user.id, spec.eventId, spec.before);

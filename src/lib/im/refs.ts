@@ -32,6 +32,7 @@ import {
   type StatusMeta,
 } from "@/lib/labels";
 import type { Card, DocRefFile, RefPreview, RefType, TaskRefData } from "./types";
+import { isImported } from "@/lib/calendar/visibility";
 
 const MAX_REFS = 20;
 
@@ -278,8 +279,8 @@ async function resolveOne(user: RefViewer, ref: { type: RefType; id: string }, c
       }
       case "event": {
         if (!perm("oa:view")) return forbidden(ref.type, ref.id);
-        const ev = await client.calendarEvent.findUnique({
-          where: { id: ref.id },
+        const ev = await client.calendarEvent.findFirst({
+          where: { id: ref.id, deletedAt: null },
           include: {
             organizer: { select: { name: true } },
             attendees: { select: { userId: true } },
@@ -289,7 +290,7 @@ async function resolveOne(user: RefViewer, ref: { type: RefType; id: string }, c
         const canSee =
           ev.organizerId === user.id ||
           ev.attendees.some((a) => a.userId === user.id) ||
-          perm("admin");
+          (!isImported(ev) && perm("admin"));
         if (!canSee) return forbidden(ref.type, ref.id);
         const pad = (n: number) => String(n).padStart(2, "0");
         const dateStr = `${ev.startAt.getFullYear()}-${pad(ev.startAt.getMonth() + 1)}-${pad(ev.startAt.getDate())}`;

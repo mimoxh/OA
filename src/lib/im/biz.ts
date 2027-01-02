@@ -13,6 +13,7 @@ import { BIZ_META } from "./biz-meta";
 import { conversationUserIds } from "./queries";
 import { appendMessage } from "./service";
 import type { BizType, Card } from "./types";
+import { isImported } from "@/lib/calendar/visibility";
 
 type Actor = ScopeSubject & { name: string; permissions: string[] };
 
@@ -136,8 +137,8 @@ async function loadBizDescriptor(client: DbClient, actor: Actor, bizType: BizTyp
     }
     case "event": {
       if (!hasPermission(actor.permissions, "oa:view")) throw new Error("你没有权限访问该日程");
-      const ev = await client.calendarEvent.findUnique({
-        where: { id: bizId },
+      const ev = await client.calendarEvent.findFirst({
+        where: { id: bizId, deletedAt: null },
         include: {
           organizer: { select: { id: true, name: true, avatarColor: true } },
           attendees: { select: { userId: true } },
@@ -147,8 +148,10 @@ async function loadBizDescriptor(client: DbClient, actor: Actor, bizType: BizTyp
       const isParticipant =
         ev.organizerId === actor.id ||
         ev.attendees.some((a) => a.userId === actor.id) ||
-        hasPermission(actor.permissions, "admin");
+        (!isImported(ev) && hasPermission(actor.permissions, "admin"));
       if (!isParticipant) throw new Error("你不是该日程的组织者或参会人");
+      // 外部账户的日程没有 OA 参会人，建群只会把私人内容带进聊天
+      if (isImported(ev) && !ev.attendees.length) throw new Error("外部日历的日程不能创建会议群");
       const memberIds = [...new Set([ev.organizerId, ...ev.attendees.map((a) => a.userId), actor.id])];
       const when = formatEventTime(ev.startAt, ev.endAt, ev.allDay);
       return {

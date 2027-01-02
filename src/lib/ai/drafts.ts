@@ -19,7 +19,8 @@ import { createPersonalSpace, PERSONAL_SPACE_NAME } from "@/lib/docs/personal";
 import { extractText } from "@/lib/docs/content";
 import { syncDocumentLinks } from "@/lib/docs/links";
 import { parseFormSchema, type FormField } from "@/lib/services/approval";
-import { audit, notify } from "@/lib/services/notify";
+import { createEvent } from "@/lib/oa/calendar-service";
+import { audit } from "@/lib/services/notify";
 import { publish } from "@/lib/realtime/publish";
 import { withRealtimeBuffer } from "@/lib/realtime/buffer";
 import { appendMessage, requireMember } from "@/lib/im/service";
@@ -578,36 +579,14 @@ const EXECUTORS: Record<AiDraftKind, (ctx: AiToolContext, draft: AiActionDraft) 
     requireModule(ctx, "oa:view", "oa", "OA 日程", "使用", DraftError);
     const p = parseJson<EventDraftPayload>(draft.payload)!;
     const { client, user } = ctx;
-    const start = new Date(p.startAt);
-    const end = new Date(p.endAt);
     const attendeeIds = p.attendees.map((a) => a.id).filter((id) => id !== user.id);
     if (attendeeIds.length) {
       const active = await client.user.findMany({ where: { id: { in: attendeeIds }, active: true, isBot: false }, select: { id: true } });
       const gone = p.attendees.filter((a) => !active.some((x) => x.id === a.id));
       if (gone.length) throw new DraftError(`参与人 ${names(gone.map((a) => a.name))} 已停用，请重新生成日程`);
     }
-    const ev = await client.calendarEvent.create({
-      data: {
-        title: p.title,
-        description: p.description,
-        location: p.location,
-        startAt: start,
-        endAt: end,
-        allDay: p.allDay,
-        organizerId: user.id,
-        attendees: { create: attendeeIds.map((userId) => ({ userId })) },
-      },
-    });
-    const link = eventLink(ev.id, start);
-    await notify(client, {
-      userIds: attendeeIds,
-      actorId: user.id,
-      type: "event",
-      title: `${user.name} 邀请你参加「${ev.title}」`,
-      body: [formatEventTime(start, end, p.allDay), ev.location].filter(Boolean).join(" · "),
-      link,
-    });
-    return { title: ev.title, href: link };
+    const ev = await createEvent(client, user, { title: p.title, description: p.description, location: p.location, startAt: p.startAt, endAt: p.endAt, allDay: p.allDay, attendeeIds });
+    return { title: ev.title, href: eventLink(ev.id, ev.startAt) };
   },
 
   async send_message(ctx, draft) {

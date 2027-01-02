@@ -5,6 +5,7 @@
 import { addDays, addMinutes, differenceInCalendarDays, endOfDay, startOfDay } from "date-fns";
 import { z } from "zod";
 import type { Prisma } from "@/generated/prisma/client";
+import { isImported, myEventsWhere } from "@/lib/calendar/visibility";
 import * as cal from "@/lib/oa/calendar-service";
 import { EVENT_STATUS } from "@/lib/oa/types";
 import { prepareEventDraft, type EventDraftPayload } from "../../drafts";
@@ -17,8 +18,6 @@ const RSVP = ["accepted", "tentative", "declined"] as const;
 const rsvpLabel = (s: string) => EVENT_STATUS[s]?.label ?? s;
 const RSVP_VERB: Record<string, string> = { accepted: "接受", tentative: "待定", declined: "拒绝" };
 const MAX_RANGE_DAYS = 62;
-
-const mineWhere = (userId: string): Prisma.CalendarEventWhereInput => ({ OR: [{ organizerId: userId }, { attendees: { some: { userId } } }] });
 
 function rangeOf(ctx: ActionContext, from?: string, to?: string) {
   const now = ctx.now ?? new Date();
@@ -46,7 +45,7 @@ const listEvents = defineReadAction({
     guard(ctx);
     const { start, end } = rangeOf(ctx, input.from, input.to);
     const where: Prisma.CalendarEventWhereInput = {
-      AND: [mineWhere(ctx.user.id), { startAt: { lte: end } }, { endAt: { gte: start } }, ...(input.keyword ? [{ title: { contains: input.keyword.trim() } }] : [])],
+      AND: [myEventsWhere(ctx.user.id), { startAt: { lte: end } }, { endAt: { gte: start } }, ...(input.keyword ? [{ title: { contains: input.keyword.trim() } }] : [])],
     };
     const rows = await ctx.client.calendarEvent.findMany({
       where,
@@ -116,6 +115,7 @@ const checkAvailability = defineReadAction({
       // 只查询时间字段：标题、描述、地点、参会人一律不读取
       const rows = await ctx.client.calendarEvent.findMany({
         where: {
+          deletedAt: null,
           AND: [
             { OR: [{ organizerId: p.id }, { attendees: { some: { userId: p.id, status: { not: "declined" } } } }] },
             { startAt: { lt: end } },
@@ -204,11 +204,12 @@ const updateEvent = defineWriteAction({
   guard,
   async prepare(ctx, input) {
     const ev = await ctx.client.calendarEvent.findFirst({
-      where: { AND: [{ id: input.eventId }, mineWhere(ctx.user.id)] },
+      where: { AND: [{ id: input.eventId }, myEventsWhere(ctx.user.id)] },
       include: { attendees: { include: { user: { select: { id: true, name: true } } } } },
     });
     if (!ev) throw new ToolDenied("日程不存在或当前用户无权查看");
-    if (ev.organizerId !== ctx.user.id && !ctx.user.permissions.includes("admin")) throw new ToolDenied("只有组织者可以修改或取消日程");
+    if (ev.organizerId !== ctx.user.id && (isImported(ev) || !ctx.user.permissions.includes("admin"))) throw new ToolDenied("只有组织者可以修改或取消日程");
+    if (ev.readOnly) throw new ToolDenied("重复日程请在原日历里修改");
     const when = cal.timeText(ev.startAt, ev.endAt, ev.allDay);
     if (input.cancel) {
       return {
@@ -305,8 +306,8 @@ const respondEvent = defineWriteAction({
   available: (ctx) => hasReceiptChannel(ctx) && canUse(ctx),
   guard,
   async prepare(ctx, input) {
-    const att = await ctx.client.eventAttendee.findUnique({
-      where: { eventId_userId: { eventId: input.eventId, userId: ctx.user.id } },
+    const att = await ctx.client.eventAttendee.findFirst({
+      where: { eventId: input.eventId, userId: ctx.user.id, event: { deletedAt: null } },
       include: { event: { select: { id: true, title: true, startAt: true, endAt: true, allDay: true, organizer: { select: { name: true } } } } },
     });
     if (!att) throw new ToolDenied("你不是该日程的参会人（或日程不存在）");

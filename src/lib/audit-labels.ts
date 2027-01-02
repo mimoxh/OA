@@ -31,6 +31,8 @@ export const AUDIT_ENTITY_LABELS: Record<string, string> = {
   ai_mcp: "Hermes MCP 接入",
   ai_mcp_push: "Hermes 主动推送",
   ai_hermes_pair: "Hermes 配对",
+  calendar_account: "外部日历账户",
+  calendar_device: "日历同步设备",
   workflow: "工作流",
   workflow_version: "工作流版本",
   workflow_mcp_server: "工作流 MCP Server",

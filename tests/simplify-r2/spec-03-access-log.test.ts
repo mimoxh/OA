@@ -70,7 +70,7 @@ async function gatewayWith(api: AccessLogApi, log: AccessLog): Promise<number> {
   upstream.listen(0, "127.0.0.1");
   await once(upstream, "listening");
   const nextPort = (upstream.address() as AddressInfo).port;
-  const gateway = await startGateway({ port: 0, host: "127.0.0.1", nextPort, collabPort: nextPort, rtPort: nextPort, enableControl: false });
+  const gateway = await startGateway({ port: 0, host: "127.0.0.1", nextPort, collabPort: nextPort, rtPort: nextPort, caldavPort: nextPort, enableControl: false });
   servers.push(upstream, gateway);
   api.attachAccessLog(gateway, log);
   return (gateway.address() as AddressInfo).port;

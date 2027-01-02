@@ -36,6 +36,10 @@ export type CalendarEventMenuTarget = {
   organizer: { id: string; name: string };
   attendees: { userId: string; status: string }[];
   meetingGroupId?: string | null;
+  /** 来自外部账户：没有 OA 参会人，也不能建会议群 */
+  external?: boolean;
+  /** 外部重复日程的某一次，只能在原日历里改 */
+  readOnly?: boolean;
 };
 
 export type CalendarRsvpStatus = "accepted" | "tentative" | "declined";
@@ -197,7 +201,7 @@ export function buildCalendarEventMenuItems(
   const items: ActionMenuItem[] = [
     {
       key: "open",
-      label: isOrganizer ? "查看 / 编辑日程" : "查看日程详情",
+      label: isOrganizer && !event.readOnly ? "查看 / 编辑日程" : "查看日程详情",
       icon: icons.open,
       onSelect: handlers.onOpen,
     },
@@ -236,7 +240,7 @@ export function buildCalendarEventMenuItems(
     });
   }
 
-  items.push(
+  if (!event.external) items.push(
     { kind: "separator", key: "sep-meeting" },
     {
       key: "meeting-group",
@@ -250,6 +254,8 @@ export function buildCalendarEventMenuItems(
       icon: icons.videoCall,
       onSelect: handlers.onStartVideoCall,
     },
+  );
+  items.push(
     { kind: "separator", key: "sep-copy" },
     {
       key: "copy-event",
@@ -276,7 +282,7 @@ export function buildCalendarEventMenuItems(
     onSelect: () => handlers.onCopyLink(href),
   });
 
-  if (isOrganizer) {
+  if (isOrganizer && !event.readOnly) {
     items.push(
       { kind: "separator", key: "sep-org" },
       {

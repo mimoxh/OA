@@ -1,7 +1,7 @@
 /**
  * 桌面一体包的服务端入口（由 scripts/desktop/bundle-server.mjs 打包为 standalone 目录内的 oa-server.mjs）。
  * Tauri 壳以子进程启动它，一个 Node 进程内同时运行：
- *   网关（对外端口）→ Next standalone / 协同服务 / 实时服务（随机回环端口）
+ *   网关（对外端口）→ Next standalone / 协同服务 / 实时服务 / CalDAV 服务（随机回环端口）
  * 壳传入的环境变量：
  *   OA_DATA_DIR       数据目录（数据库、附件、密钥、备份）
  *   OA_PORT           对外端口（默认 17300）
@@ -110,7 +110,7 @@ async function main() {
   const applied = migrate(dbFile, migrationsDir, dirs.backups);
   if (applied.length) log("已执行数据库迁移：", applied.join(", "));
 
-  const [nextPort, collabPort, rtPort] = await freePorts(3);
+  const [nextPort, collabPort, rtPort, caldavPort] = await freePorts(4);
   const managed = {
     NODE_ENV: "production",
     NEXT_TELEMETRY_DISABLED: "1",
@@ -127,6 +127,7 @@ async function main() {
     REALTIME_HOST: "127.0.0.1",
     REALTIME_INTERNAL_URL: `http://127.0.0.1:${rtPort}`,
     REALTIME_PUBLIC_URL: "/rt",
+    CALDAV_PORT: String(caldavPort),
     SESSION_COOKIE_SECURE: "false",
     PORT: String(nextPort),
     HOSTNAME: "127.0.0.1",
@@ -145,6 +146,7 @@ async function main() {
   // 独立入口文件（代码拆分共享 Prisma 等模块），模块加载即开始监听，所以要在设置好环境变量之后再导入
   await import(pathToFileURL(path.join(APP_DIR, "oa-collab.mjs")).href);
   await import(pathToFileURL(path.join(APP_DIR, "oa-realtime.mjs")).href);
+  await import(pathToFileURL(path.join(APP_DIR, "oa-caldav.mjs")).href);
   createRequire(import.meta.url)(path.join(APP_DIR, "server.js"));
   await waitForHttp(nextPort, 60_000);
 
@@ -154,6 +156,7 @@ async function main() {
     nextPort,
     collabPort,
     rtPort,
+    caldavPort,
     controlToken: process.env.OA_CONTROL_TOKEN ?? "",
     onShutdown: () => {
       log("收到退出请求，正在保存文档并退出");

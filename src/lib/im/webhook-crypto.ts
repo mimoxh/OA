@@ -200,7 +200,7 @@ export function isLinkLocalAddress(ip: string): boolean {
 }
 
 /** Clash / Mihomo 等代理 TUN 模式的 FakeIP 网段 */
-function isFakeIp(ip: string): boolean {
+export function isFakeIp(ip: string): boolean {
   const v4 = asV4(ip);
   return !!v4 && inV4Range(v4, "198.18.0.0", 15);
 }

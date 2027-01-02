@@ -9,6 +9,7 @@ type GatewayOptions = {
   nextPort: number;
   collabPort: number;
   rtPort: number;
+  caldavPort: number;
   controlToken?: string;
   onShutdown?: () => void;
   /** 是否启用仅回环可用的桌面壳控制接口 /__oa/*（桌面端默认开启，容器模式关闭） */
@@ -60,13 +61,16 @@ function urlHeadersAcceptable(rawHeaders: readonly string[]): boolean {
   return true;
 }
 
+/** 手机日历的请求交给 CalDAV 服务。按原始路径判断，规范化后才像 /caldav 的地址不算 */
+const CALDAV_PATH_RE = /^\/(?:caldav(?=[/?]|$)|\.well-known\/caldav(?=\?|$))/;
+
 function isLoopback(addr: string | undefined) {
   return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
 }
 
 /**
- * 对外网关：整个服务只占一个端口。普通 HTTP 转发给 Next；
- * WebSocket 的 /collab 转发给 Hocuspocus，/rt 转发给实时服务。协同 / 实时服务的内部 HTTP 接口不对外暴露。
+ * 对外网关：整个服务只占一个端口。/caldav 与 /.well-known/caldav 转发给 CalDAV 服务，其余 HTTP 转发给 Next；
+ * WebSocket 的 /collab 转发给 Hocuspocus，/rt 转发给实时服务。各服务的内部 HTTP 接口（含 /health）不对外暴露。
  */
 export function startGateway(opts: GatewayOptions) {
   const agent = new http.Agent({ keepAlive: true, maxSockets: 256 });
@@ -119,7 +123,7 @@ export function startGateway(opts: GatewayOptions) {
     if (!req.headers["x-forwarded-host"] && req.headers.host) headers["x-forwarded-host"] = req.headers.host;
 
     const upstream = http.request(
-      { host: "127.0.0.1", port: opts.nextPort, method: req.method, path: url, headers, agent },
+      { host: "127.0.0.1", port: CALDAV_PATH_RE.test(url) ? opts.caldavPort : opts.nextPort, method: req.method, path: url, headers, agent },
       (upRes) => {
         res.writeHead(upRes.statusCode ?? 502, upRes.statusMessage, upRes.headers);
         upRes.pipe(res);

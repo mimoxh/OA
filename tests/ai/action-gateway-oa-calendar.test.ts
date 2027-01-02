@@ -116,7 +116,9 @@ describe("日历日程域", () => {
     assert.equal(cancel.result.risk, "L2");
     assert.match((await f.card(cancel.result.draftId)).draft!.action!.warning!, /通知 1 位参会人/);
     assert.equal((await confirmDraft(db, cancel.result.draftId, ids.alice)).status, "CONFIRMED");
-    assert.equal(await db.calendarEvent.count({ where: { id: ev.id } }), 0);
+    const gone = await db.calendarEvent.findUniqueOrThrow({ where: { id: ev.id } });
+    assert.equal(gone.status, "CANCELLED");
+    assert.ok(gone.deletedAt);
   });
 });
 
