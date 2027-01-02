@@ -1,6 +1,7 @@
 /** 版本与送审的类型和文案，页面与服务端共用 */
 import { aiActionMeta } from "@/lib/ai/actions/catalog";
 import type { StatusMeta } from "@/lib/labels";
+import { ACTION_MODULE_META, isActionModule, type ActionModule } from "./core/action-modules";
 import { DATABASE_ACCESS_LABELS, type DatabaseAccessMode } from "./connect/databases-shared";
 
 export const WORKFLOW_VERSION_STATUS: Record<string, StatusMeta> = {
@@ -52,6 +53,8 @@ export type SideEffectItem = {
   nodeId: string;
   nodeName: string;
   kind: "http" | "mcp" | "skill" | "action" | "approval" | "sql" | "subflow";
+  /** OA 动作所属的业务模块；旧节点与以前存下的审批单没有，也可能是这个版本不认识的值 */
+  module?: ActionModule;
   /** 具体调用什么：方法与地址、Server 与工具、Skill 与修订号、动作名 */
   target: string;
   /** 只有 OA 动作（含 Skill 封装的）有等级；按目标动态判级的列出全部可能 */
@@ -63,6 +66,9 @@ export type SideEffectItem = {
 };
 
 export const SIDE_EFFECT_KIND: Record<SideEffectItem["kind"], string> = { http: "HTTP 请求", mcp: "MCP 工具", skill: "Skill", action: "OA 动作", approval: "人工审批", sql: "SQL 写入", subflow: "子流程" };
+
+/** 这一项的类别名称：OA 动作写模块名，没有或不认识时写「OA 动作」。展示副作用的地方都用它 */
+export const sideEffectKind = (i: Pick<SideEffectItem, "kind" | "module">): string => (i.kind === "action" && isActionModule(i.module) ? ACTION_MODULE_META[i.module].label : SIDE_EFFECT_KIND[i.kind]);
 
 export const RISK_COLOR: Record<RiskLevel, StatusMeta["color"]> = { L1: "green", L2: "yellow", L3: "red" };
 
@@ -85,7 +91,7 @@ export function readSideEffectItems(formData: Record<string, unknown>): SideEffe
 }
 
 export const sideEffectLine = (i: SideEffectItem) =>
-  `${i.nodeName}：${SIDE_EFFECT_KIND[i.kind]} ${i.target}${i.risks.length ? `（${i.risks.join(" / ")}）` : ""}${i.inLoop ? "，循环内可能执行多次" : ""}。${i.handling}`;
+  `${i.nodeName}：${sideEffectKind(i)} ${i.target}${i.risks.length ? `（${i.risks.join(" / ")}）` : ""}${i.inLoop ? "，循环内可能执行多次" : ""}。${i.handling}`;
 
 /** 审批人要逐字看的内容：脚本与 SQL 全文、等待规则、锁定的子流程 */
 export type ReviewItem = {

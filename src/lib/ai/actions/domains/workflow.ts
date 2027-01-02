@@ -11,7 +11,7 @@ import type { db, DbClient } from "@/lib/db";
 import { hasPermission, type Permission } from "@/lib/permissions";
 import { WORKFLOW_DESCRIPTION_MAX, WORKFLOW_NAME_MAX, WORKFLOW_RUN_STATUS, type WorkflowStatus } from "@/lib/workflow/definitions-shared";
 import { workflowHref } from "@/lib/workflow/href";
-import { PUBLISH_NOTE_MAX, SIDE_EFFECT_KIND } from "@/lib/workflow/publish-shared";
+import { PUBLISH_NOTE_MAX, sideEffectKind } from "@/lib/workflow/publish-shared";
 import { RUN_TRIGGER_FILTERS } from "@/lib/workflow/run-filter";
 import type { DraftPatchResult } from "@/lib/workflow/server/tools";
 import { WORKFLOW_TOOL_ACTIONS } from "../catalog";
@@ -350,7 +350,7 @@ const submitVersion = defineWriteAction({
     return explained(async () => {
       const { draftRevision: baseRevision } = await getWorkflow(ctx.client, ctx.user.id, id);
       const p = await previewWorkflowPublish(ctx.client, ctx.user.id, id, { baseRevision });
-      const effects = p.sideEffects.map((i) => `${clip(redactText(i.nodeName), 40)}（${[SIDE_EFFECT_KIND[i.kind], ...i.risks].join(" ")}）`);
+      const effects = p.sideEffects.map((i) => `${clip(redactText(i.nodeName), 40)}（${[sideEffectKind(i), ...i.risks].join(" ")}）`);
       return {
         risk: "L3" as const,
         // 拍板的是此刻的草稿，之后又被改过就不提交
