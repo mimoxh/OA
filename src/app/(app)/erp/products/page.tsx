@@ -5,11 +5,13 @@ import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
 import { formatMoney, formatNumber } from "@/lib/format";
 import { str } from "@/lib/erp/params";
+import { listProducts } from "@/lib/erp/product";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { FilterPills, SearchInput } from "@/components/ui/common";
 import { EmptyState, Page, PageHeader, TopBar } from "@/components/ui/page";
 import { Table, TBody, TD, TEmpty, TH, THead, TR } from "@/components/ui/table";
+import { productFormData } from "@/lib/erp/product-form";
 import { ProductDialog } from "@/components/erp/product-dialog";
 import { ActionButton } from "@/components/erp/action-button";
 import { setProductActive } from "@/app/(app)/erp/actions";
@@ -30,7 +32,7 @@ export default async function ProductsPage({ searchParams }: PageProps<"/erp/pro
     ...(status === "active" ? { active: true } : status === "inactive" ? { active: false } : {}),
   };
   const [products, cats, stock, total] = await Promise.all([
-    db.product.findMany({ where, orderBy: [{ active: "desc" }, { sku: "asc" }] }),
+    listProducts(db, user, where),
     db.product.groupBy({ by: ["category"], _count: { _all: true }, orderBy: { category: "asc" } }),
     db.inventory.groupBy({ by: ["productId"], _sum: { quantity: true, reservedQty: true } }),
     db.product.count(),
@@ -45,6 +47,7 @@ export default async function ProductsPage({ searchParams }: PageProps<"/erp/pro
         actions={
           canEdit && (
             <ProductDialog
+              showCost={canCost}
               categories={categories}
               trigger={
                 <Button variant="primary">
@@ -153,7 +156,7 @@ export default async function ProductsPage({ searchParams }: PageProps<"/erp/pro
                     {canEdit && (
                       <TD className="text-right">
                         <div className="flex justify-end gap-1">
-                          <ProductDialog categories={categories} product={p} trigger={<Button variant="ghost" size="xs">编辑</Button>} />
+                          <ProductDialog showCost={canCost} categories={categories} product={productFormData(p)} trigger={<Button variant="ghost" size="xs">编辑</Button>} />
                           <ActionButton
                             variant="ghost"
                             size="xs"

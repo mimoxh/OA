@@ -5,6 +5,8 @@ import { can, requireUser } from "@/lib/auth/dal";
 import { formatDate, formatDateTime, formatMoney, formatNumber } from "@/lib/format";
 import { MOVEMENT_TYPE, PURCHASE_STATUS, SALES_STATUS } from "@/lib/labels";
 import { movementRefHref } from "@/lib/erp/labels";
+import { getProductDetail } from "@/lib/erp/product";
+import { productFormData } from "@/lib/erp/product-form";
 import { recentProductPurchases } from "@/lib/erp/purchase-read";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,18 +22,7 @@ export default async function ProductDetailPage({ params }: PageProps<"/erp/prod
   const user = await requireUser();
   const canEdit = can(user, "erp:product");
   const canCost = can(user, "erp:cost_view");
-  const product = await db.product.findUnique({
-    where: { id },
-    include: {
-      inventories: { include: { warehouse: true, location: true }, orderBy: { warehouse: { code: "asc" } } },
-      stockMovements: { include: { warehouse: true, user: true }, orderBy: { createdAt: "desc" }, take: 20 },
-      salesItems: {
-        include: { order: { include: { customer: true } } },
-        orderBy: { order: { orderDate: "desc" } },
-        take: 8,
-      },
-    },
-  });
+  const product = await getProductDetail(db, user, id);
   if (!product) notFound();
   const purchaseItems = await recentProductPurchases(db, user, product.id);
   const cats = await db.product.findMany({ distinct: ["category"], select: { category: true } });
@@ -39,7 +30,8 @@ export default async function ProductDetailPage({ params }: PageProps<"/erp/prod
 
   const qty = product.inventories.reduce((s, i) => s + i.quantity, 0);
   const reserved = product.inventories.reduce((s, i) => s + i.reservedQty, 0);
-  const margin = product.price > 0 ? Math.round(((product.price - product.cost) / product.price) * 1000) / 10 : 0;
+  const cost = product.cost ?? 0;
+  const margin = product.price > 0 ? Math.round(((product.price - cost) / product.price) * 1000) / 10 : 0;
   const low = product.safetyStock > 0 && qty < product.safetyStock;
 
   return (
@@ -58,7 +50,7 @@ export default async function ProductDetailPage({ params }: PageProps<"/erp/prod
               >
                 {product.active ? "停用" : "启用"}
               </ActionButton>
-              <ProductDialog categories={categories} product={product} trigger={<Button variant="primary">编辑</Button>} />
+              <ProductDialog showCost={canCost} categories={categories} product={productFormData(product)} trigger={<Button variant="primary">编辑</Button>} />
             </>
           )
         }
@@ -81,7 +73,7 @@ export default async function ProductDetailPage({ params }: PageProps<"/erp/prod
             <Property label="分类">{product.category ?? "—"}</Property>
             <Property label="单位">{product.unit}</Property>
             <Property label="售价">{formatMoney(product.price)}</Property>
-            {canCost && <Property label="成本（加权平均）">{formatMoney(product.cost)}</Property>}
+            {canCost && <Property label="成本（加权平均）">{formatMoney(cost)}</Property>}
             {canCost && <Property label="毛利率">{product.price > 0 ? `${margin}%` : "—"}</Property>}
             <Property label="单位重量">{product.weight} kg</Property>
             <Property label="安全库存">
@@ -99,7 +91,7 @@ export default async function ProductDetailPage({ params }: PageProps<"/erp/prod
               <div key={label as string} className="rounded-lg border border-line p-3">
                 <div className="text-xs text-ink-2">{label}</div>
                 <div className={`mt-1 text-lg font-semibold tabular-nums ${label === "总库存" && low ? "text-danger" : ""}`}>
-                  {v === null ? formatMoney(qty * product.cost) : formatNumber(v as number)}
+                  {v === null ? formatMoney(qty * cost) : formatNumber(v as number)}
                 </div>
               </div>
             ))}

@@ -5,20 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
+import type { ProductFormData } from "@/lib/erp/product-form";
 import { saveProduct } from "@/app/(app)/erp/actions";
-
-export type ProductFormData = {
-  id: string;
-  sku: string;
-  name: string;
-  category: string | null;
-  unit: string;
-  spec: string | null;
-  price: number;
-  cost: number;
-  weight: number;
-  safetyStock: number;
-};
 
 function initial(p?: ProductFormData) {
   return {
@@ -28,7 +16,7 @@ function initial(p?: ProductFormData) {
     unit: p?.unit ?? "件",
     spec: p?.spec ?? "",
     price: p ? String(p.price) : "",
-    cost: p ? String(p.cost) : "",
+    cost: String(p?.cost ?? ""),
     weight: p ? String(p.weight) : "0",
     safetyStock: p ? String(p.safetyStock) : "0",
   };
@@ -36,7 +24,18 @@ function initial(p?: ProductFormData) {
 
 const num = (s: string) => (s.trim() === "" ? 0 : Number(s));
 
-export function ProductDialog({ product, categories, trigger }: { product?: ProductFormData; categories: string[]; trigger: ReactNode }) {
+export function ProductDialog({
+  product,
+  categories,
+  trigger,
+  showCost,
+}: {
+  product?: ProductFormData;
+  categories: string[];
+  trigger: ReactNode;
+  /** 有「查看成本价」：false 时页面没有拿到成本，留空保存不改成本 */
+  showCost: boolean;
+}) {
   const formId = useId();
   const [open, setOpen] = useState(false);
   const [v, setV] = useState(() => initial(product));
@@ -55,7 +54,7 @@ export function ProductDialog({ product, categories, trigger }: { product?: Prod
           unit: v.unit,
           spec: v.spec,
           price: num(v.price),
-          cost: num(v.cost),
+          cost: !showCost && v.cost.trim() === "" ? null : num(v.cost),
           weight: num(v.weight),
           safetyStock: num(v.safetyStock),
         }),
@@ -107,7 +106,7 @@ export function ProductDialog({ product, categories, trigger }: { product?: Prod
           <Field label="售价（元）" required>
             <Input type="number" step="0.01" min="0" value={v.price} onChange={set("price")} />
           </Field>
-          <Field label="成本（元）" required hint="入库时按移动加权平均自动更新">
+          <Field label="成本（元）" required={showCost} hint={showCost ? "入库时按移动加权平均自动更新" : product ? "你没有「查看成本价」权限；留空则保留原成本" : "你没有「查看成本价」权限；留空为 0，入库后自动更新"}>
             <Input type="number" step="0.01" min="0" value={v.cost} onChange={set("cost")} />
           </Field>
           <Field label="单位重量（kg）" hint="用于运输单计算货重">

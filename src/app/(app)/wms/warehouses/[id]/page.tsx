@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
 import { formatDateTime, formatMoney, formatNumber } from "@/lib/format";
 import { LOCATION_TYPE } from "@/lib/wms/constants";
+import { listStock, stockValue } from "@/lib/wms/stock-read";
 import { UserChip } from "@/components/ui/avatar";
 import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,22 +24,16 @@ export default async function WarehouseDetailPage({ params }: PageProps<"/wms/wa
     include: {
       manager: { select: { name: true, avatarColor: true } },
       locations: { orderBy: { code: "asc" }, include: { _count: { select: { inventories: true } } } },
-      inventories: {
-        include: {
-          product: { select: { id: true, sku: true, name: true, unit: true, safetyStock: true, cost: true } },
-          location: { select: { code: true } },
-        },
-        orderBy: { product: { sku: "asc" } },
-      },
     },
   });
   if (!wh) notFound();
-  const [users, recent] = await Promise.all([
+  const [stock, users, recent] = await Promise.all([
+    listStock(db, user, { warehouseId: wh.id }),
     canEdit ? db.user.findMany({ where: { active: true, isBot: false }, orderBy: { name: "asc" }, select: { id: true, name: true } }) : Promise.resolve([]),
     db.stockMovement.findMany({ where: { warehouseId: wh.id }, orderBy: { createdAt: "desc" }, take: 8, include: movementInclude }),
   ]);
-  const qty = wh.inventories.reduce((s, i) => s + i.quantity, 0);
-  const value = wh.inventories.reduce((s, i) => s + i.quantity * i.product.cost, 0);
+  const qty = stock.reduce((s, i) => s + i.quantity, 0);
+  const value = stockValue(user, stock);
 
   return (
     <>
@@ -79,7 +74,7 @@ export default async function WarehouseDetailPage({ params }: PageProps<"/wms/wa
             <UserChip name={wh.manager?.name} color={wh.manager?.avatarColor} />
           </Property>
           <Property label="库存">
-            {formatNumber(qty)} 件 · {wh.inventories.length} 个 SKU · {formatMoney(value)}
+            {formatNumber(qty)} 件 · {stock.length} 个 SKU{value !== null && ` · ${formatMoney(value)}`}
           </Property>
           <Property label="创建时间">{formatDateTime(wh.createdAt)}</Property>
         </Properties>
@@ -151,12 +146,12 @@ export default async function WarehouseDetailPage({ params }: PageProps<"/wms/wa
                 <TH className="text-right">库存</TH>
                 <TH className="text-right">预占</TH>
                 <TH className="text-right">可用</TH>
-                <TH className="text-right">金额</TH>
+                {value !== null && <TH className="text-right">金额</TH>}
               </TR>
             </THead>
             <TBody>
-              {wh.inventories.length === 0 && <TEmpty colSpan={7}>该仓库暂无库存</TEmpty>}
-              {wh.inventories.map((i) => {
+              {stock.length === 0 && <TEmpty colSpan={value === null ? 6 : 7}>该仓库暂无库存</TEmpty>}
+              {stock.map((i) => {
                 const low = i.quantity < i.product.safetyStock;
                 return (
                   <TR key={i.id}>
@@ -166,7 +161,7 @@ export default async function WarehouseDetailPage({ params }: PageProps<"/wms/wa
                     <TD className={cn("text-right tabular-nums", low && "font-medium text-danger")}>{formatNumber(i.quantity)}</TD>
                     <TD className="text-right tabular-nums text-ink-2">{i.reservedQty || "—"}</TD>
                     <TD className="text-right tabular-nums">{formatNumber(i.quantity - i.reservedQty)}</TD>
-                    <TD className="text-right tabular-nums text-ink-2">{formatMoney(i.quantity * i.product.cost)}</TD>
+                    {i.value !== null && <TD className="text-right tabular-nums text-ink-2">{formatMoney(i.value)}</TD>}
                   </TR>
                 );
               })}

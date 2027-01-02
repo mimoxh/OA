@@ -5,6 +5,8 @@ import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/dal";
 import { formatDate, formatMoney, formatNumber } from "@/lib/format";
 import { INBOUND_STATUS, INBOUND_TYPE, OUTBOUND_STATUS, OUTBOUND_TYPE } from "@/lib/labels";
+import { listStock, stockValue } from "@/lib/wms/stock-read";
+import { cn } from "@/lib/utils";
 import { LinkButton } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/badge";
 import { Card, EmptyState, Page, PageHeader, Section, StatCard, TopBar } from "@/components/ui/page";
@@ -17,7 +19,7 @@ export default async function WmsOverviewPage() {
   const user = await requireUser();
   const today = startOfDay(new Date());
   const [inventories, products, warehouses, pendingIn, pendingOut, todayMoves, recent] = await Promise.all([
-    db.inventory.findMany({ include: { product: { select: { cost: true } } } }),
+    listStock(db, user),
     db.product.findMany({ where: { active: true }, select: { id: true, safetyStock: true } }),
     db.warehouse.findMany({ orderBy: { code: "asc" }, select: { id: true, name: true, code: true } }),
     db.inboundOrder.findMany({
@@ -35,7 +37,7 @@ export default async function WmsOverviewPage() {
   ]);
 
   const totalQty = inventories.reduce((s, i) => s + i.quantity, 0);
-  const totalValue = inventories.reduce((s, i) => s + i.quantity * i.product.cost, 0);
+  const totalValue = stockValue(user, inventories);
   const totalReserved = inventories.reduce((s, i) => s + i.reservedQty, 0);
   const byProduct = new Map<string, number>();
   for (const i of inventories) byProduct.set(i.productId, (byProduct.get(i.productId) ?? 0) + i.quantity);
@@ -49,7 +51,7 @@ export default async function WmsOverviewPage() {
       ...w,
       color: BAR_COLORS[idx % BAR_COLORS.length],
       qty: rows.reduce((s, i) => s + i.quantity, 0),
-      value: rows.reduce((s, i) => s + i.quantity * i.product.cost, 0),
+      value: stockValue(user, rows),
       skus: rows.filter((i) => i.quantity > 0).length,
     };
   });
@@ -74,7 +76,7 @@ export default async function WmsOverviewPage() {
         <PageHeader icon="🏭" title="仓储概览" description="库存总览、待处理出入库与最新库存动态" />
         <ModuleEntries moduleKey="wms" permissions={user.permissions} />
 
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className={cn("grid grid-cols-2 gap-3", totalValue === null ? "lg:grid-cols-3" : "lg:grid-cols-4")}>
           <StatCard
             label="总库存量"
             value={formatNumber(totalQty)}
@@ -82,7 +84,7 @@ export default async function WmsOverviewPage() {
             icon={<Boxes />}
             href="/wms/inventory"
           />
-          <StatCard label="库存金额" value={formatMoney(totalValue)} hint="按产品当前成本计算" icon={<PackageOpen />} href="/wms/inventory" />
+          {totalValue !== null && <StatCard label="库存金额" value={formatMoney(totalValue)} hint="按产品当前成本计算" icon={<PackageOpen />} href="/wms/inventory" />}
           <StatCard
             label="待收货入库单"
             value={pendingIn.length}
@@ -136,7 +138,7 @@ export default async function WmsOverviewPage() {
                   <span className="flex-1 truncate">{w.name}</span>
                   <span className="tabular-nums text-ink-2">{formatNumber(w.qty)}</span>
                   <span className="w-12 text-right tabular-nums text-ink-3">{totalQty ? Math.round((w.qty / totalQty) * 100) : 0}%</span>
-                  <span className="w-28 text-right tabular-nums text-ink-2">{formatMoney(w.value)}</span>
+                  {w.value !== null && <span className="w-28 text-right tabular-nums text-ink-2">{formatMoney(w.value)}</span>}
                 </Link>
               ))}
             </div>

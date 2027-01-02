@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
 import { formatMoney, formatNumber } from "@/lib/format";
 import { str } from "@/lib/search-params";
+import { listStock, stockValue } from "@/lib/wms/stock-read";
 import { Badge } from "@/components/ui/badge";
 import { SearchInput } from "@/components/ui/common";
 import { Page, PageHeader, TopBar } from "@/components/ui/page";
@@ -27,21 +28,13 @@ export default async function InventoryPage({ searchParams }: PageProps<"/wms/in
     ...(q ? { product: { OR: [{ sku: { contains: q } }, { name: { contains: q } }, { category: { contains: q } }] } } : {}),
   };
   const [rows, warehouses] = await Promise.all([
-    db.inventory.findMany({
-      where,
-      include: {
-        product: { select: { id: true, sku: true, name: true, unit: true, safetyStock: true, cost: true, category: true } },
-        warehouse: { select: { id: true, name: true } },
-        location: { select: { code: true } },
-      },
-      orderBy: [{ product: { sku: "asc" } }, { warehouse: { code: "asc" } }],
-    }),
+    listStock(db, user, where),
     db.warehouse.findMany({ where: { active: true }, orderBy: { code: "asc" }, select: { id: true, name: true } }),
   ]);
   const list = lowOnly ? rows.filter((r) => r.quantity < r.product.safetyStock) : rows;
   const lowTotal = rows.filter((r) => r.quantity < r.product.safetyStock).length;
   const sumQty = list.reduce((s, r) => s + r.quantity, 0);
-  const sumValue = list.reduce((s, r) => s + r.quantity * r.product.cost, 0);
+  const sumValue = stockValue(user, list);
 
   return (
     <>
@@ -59,9 +52,11 @@ export default async function InventoryPage({ searchParams }: PageProps<"/wms/in
               <span className="text-ink-2">
                 库存合计 <span className="font-medium tabular-nums text-ink">{formatNumber(sumQty)}</span>
               </span>
-              <span className="text-ink-2">
-                库存金额 <span className="font-medium tabular-nums text-ink">{formatMoney(sumValue)}</span>
-              </span>
+              {sumValue !== null && (
+                <span className="text-ink-2">
+                  库存金额 <span className="font-medium tabular-nums text-ink">{formatMoney(sumValue)}</span>
+                </span>
+              )}
               <span className="text-ink-2">
                 低于安全库存 <span className={cn("font-medium tabular-nums", lowTotal ? "text-danger" : "text-ink")}>{lowTotal}</span>
               </span>

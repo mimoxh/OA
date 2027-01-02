@@ -10,6 +10,7 @@ import { withdrawApproval } from "@/lib/services/approval";
 import { calcTotal, cancelSalesOrder, confirmSalesOrder, createSalesOrderFromOpportunity } from "@/lib/services/flows";
 import { parseDateInput } from "@/lib/format";
 import { assertProducts, linesSchema, money, optText } from "@/lib/erp/lines";
+import { productSchema, writeProduct } from "@/lib/erp/product";
 import { purchaseSchema, savePurchase, submitPurchase } from "@/lib/erp/purchase-write";
 import { parseInput } from "@/lib/erp/validate";
 import { assertOpportunityAccess, assertPurchaseAccess, assertSalesAccess } from "@/lib/auth/scope-guard";
@@ -23,31 +24,12 @@ function refresh() {
 
 // ───────────────────────── 产品 ─────────────────────────
 
-const productSchema = z.object({
-  id: z.string().optional(),
-  sku: z.string().trim().min(1, "请填写 SKU").max(40, "SKU 不能超过 40 个字符"),
-  name: z.string().trim().min(1, "请填写产品名称").max(100, "名称不能超过 100 个字"),
-  category: optText(40),
-  unit: z.string().trim().min(1, "请填写单位").max(10, "单位不能超过 10 个字"),
-  spec: optText(200),
-  price: money("售价"),
-  cost: money("成本"),
-  weight: z.number({ error: "重量必须是数字" }).min(0, "重量不能为负数"),
-  safetyStock: z.number({ error: "安全库存必须是数字" }).int("安全库存必须为整数").min(0, "安全库存不能为负数"),
-});
-
 export async function saveProduct(input: z.input<typeof productSchema>) {
   return runAction("erp:product", async (user) => {
     const v = parseInput(productSchema, input);
-    const dup = await db.product.findFirst({ where: { sku: v.sku, ...(v.id ? { id: { not: v.id } } : {}) } });
-    if (dup) throw new Error(`SKU「${v.sku}」已被产品「${dup.name}」使用`);
-    const { id, ...data } = v;
-    const product = id
-      ? await db.product.update({ where: { id }, data })
-      : await db.product.create({ data });
-    await audit(db, { entityType: "product", entityId: product.id, action: id ? "updated" : "created", userId: user.id });
+    const id = await db.$transaction((tx) => writeProduct(tx, user.id, v));
     refresh();
-    return { id: product.id };
+    return { id };
   });
 }
 

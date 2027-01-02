@@ -3,6 +3,7 @@ import { Factory, MapPin, Plus } from "lucide-react";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
 import { formatMoney, formatNumber } from "@/lib/format";
+import { listStock, stockValue } from "@/lib/wms/stock-read";
 import { Avatar } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,17 +13,17 @@ import { WarehouseDialog } from "@/components/wms/warehouse-forms";
 export default async function WarehousesPage() {
   const user = await requireUser();
   const canEdit = can(user, "wms:manage");
-  const [warehouses, users] = await Promise.all([
+  const [warehouses, stock, users] = await Promise.all([
     db.warehouse.findMany({
       orderBy: { code: "asc" },
       include: {
         manager: { select: { name: true, avatarColor: true } },
         _count: { select: { locations: true } },
-        inventories: { select: { quantity: true, product: { select: { cost: true } } } },
         inboundOrders: { where: { status: "PENDING" }, select: { id: true } },
         outboundOrders: { where: { status: { in: ["PENDING", "PICKING"] } }, select: { id: true } },
       },
     }),
+    listStock(db, user),
     canEdit ? db.user.findMany({ where: { active: true, isBot: false }, orderBy: { name: "asc" }, select: { id: true, name: true } }) : Promise.resolve([]),
   ]);
 
@@ -51,8 +52,9 @@ export default async function WarehousesPage() {
         ) : (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {warehouses.map((w) => {
-              const qty = w.inventories.reduce((s, i) => s + i.quantity, 0);
-              const value = w.inventories.reduce((s, i) => s + i.quantity * i.product.cost, 0);
+              const rows = stock.filter((i) => i.warehouseId === w.id);
+              const qty = rows.reduce((s, i) => s + i.quantity, 0);
+              const value = stockValue(user, rows);
               return (
                 <Link
                   key={w.id}
@@ -82,10 +84,12 @@ export default async function WarehousesPage() {
                       <div className="text-xs text-ink-3">库存量</div>
                       <div className="font-medium tabular-nums">{formatNumber(qty)}</div>
                     </div>
-                    <div className="col-span-2">
-                      <div className="text-xs text-ink-3">库存金额</div>
-                      <div className="font-medium tabular-nums">{formatMoney(value)}</div>
-                    </div>
+                    {value !== null && (
+                      <div className="col-span-2">
+                        <div className="text-xs text-ink-3">库存金额</div>
+                        <div className="font-medium tabular-nums">{formatMoney(value)}</div>
+                      </div>
+                    )}
                   </div>
                   <div className="mt-3 flex items-center justify-between text-xs text-ink-2">
                     <span className="flex items-center gap-1.5">
