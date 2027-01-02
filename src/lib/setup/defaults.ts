@@ -29,6 +29,7 @@ const DOCS_WRITER: Permission[] = ["docs:view", "docs:edit", "docs:space_create"
 /**
  * 内置角色：admin（超级管理员）/ member 为系统角色，其余为可修改的岗位模板（审批流程按 roleKey 引用）。
  * 销售只做销售单、采购只做采购单与供应商，不再共用 ERP 全部权限。
+ * 导出（<模块>:export）只给总经理、财务（财务）与仓库（仓储）；销售默认没有，客户名单由管理员按需授权。
  */
 export const ROLE_TEMPLATES: RoleTemplate[] = [
   { key: "admin", name: "超级管理员", description: "拥有全部权限，系统内置且不可修改", permissions: ["admin"], system: true },
@@ -43,10 +44,14 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
       "oa:flow",
       "oa:approval_all",
       "crm:view",
+      "crm:export",
       "erp:view",
       "erp:cost_view",
+      "erp:export",
       "finance:view",
+      "finance:export",
       "wms:view",
+      "wms:export",
       "tms:view",
       "pms:view",
       "pms:write",
@@ -71,7 +76,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
   {
     key: "warehouse",
     name: "仓库管理员",
-    permissions: [...DOCS_WRITER, "oa:view", "erp:view", "wms:view", "wms:write", "wms:manage", "tms:view", "webhook:use", "ai:use"],
+    permissions: [...DOCS_WRITER, "oa:view", "erp:view", "wms:view", "wms:write", "wms:manage", "wms:export", "tms:view", "webhook:use", "ai:use"],
   },
   {
     key: "dispatcher",
@@ -87,7 +92,7 @@ export const ROLE_TEMPLATES: RoleTemplate[] = [
   {
     key: "finance",
     name: "财务",
-    permissions: [...DOCS_WRITER, "oa:view", "erp:view", "erp:cost_view", "finance:view", "finance:payment", "finance:voucher", "finance:void", "webhook:use", "ai:use"],
+    permissions: [...DOCS_WRITER, "oa:view", "erp:view", "erp:cost_view", "finance:view", "finance:payment", "finance:voucher", "finance:void", "finance:export", "webhook:use", "ai:use"],
   },
   {
     key: "member",

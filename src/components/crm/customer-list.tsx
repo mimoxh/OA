@@ -13,25 +13,16 @@ import { IconButton } from "@/components/ui/button";
 import { openGlobalContextMenu, shouldBypassContextMenu } from "@/components/ui/context-menu";
 import { Table, TBody, TD, TEmpty, TH, THead, TR } from "@/components/ui/table";
 import { useAction } from "@/components/ui/use-action";
+import { ListCells, ListHead } from "@/components/lists/list-cells";
 import { copyWithToast } from "@/lib/clipboard";
 import { formatRelative } from "@/lib/format";
 import { CUSTOMER_LEVEL, CUSTOMER_STATUS } from "@/lib/labels";
+import type { CustomerListRow } from "@/lib/lists/customers";
+import type { ColumnState } from "@/lib/lists/define";
 import { openBizGroup } from "@/app/(app)/messages/actions";
 
-export type CustomerListRow = {
-  id: string;
-  code: string;
-  name: string;
-  industry: string | null;
-  level: keyof typeof CUSTOMER_LEVEL;
-  status: keyof typeof CUSTOMER_STATUS;
-  phone: string | null;
-  owner: { name: string; avatarColor: string } | null;
-  opportunityCount: number;
-  lastFollowUpAt: string | null;
-};
-
-export function CustomerList({ rows }: { rows: CustomerListRow[] }) {
+/** columns 只含正在显示的列 */
+export function CustomerList({ rows, columns }: { rows: CustomerListRow[]; columns: ColumnState[] }) {
   const router = useRouter();
   const { run } = useAction();
   const [sheetCustomer, setSheetCustomer] = useState<CustomerListRow | null>(null);
@@ -147,43 +138,51 @@ export function CustomerList({ rows }: { rows: CustomerListRow[] }) {
       <Table className="max-md:hidden">
         <THead>
           <TR>
-            <TH>编码</TH>
-            <TH>客户名称</TH>
-            <TH>行业</TH>
-            <TH>等级</TH>
-            <TH>状态</TH>
-            <TH>负责人</TH>
-            <TH>电话</TH>
-            <TH className="text-right">商机</TH>
-            <TH>最近跟进</TH>
+            <ListHead columns={columns} />
             <TH className="w-8" />
           </TR>
         </THead>
         <TBody>
-          {rows.length === 0 && <TEmpty colSpan={10}>没有符合条件的客户</TEmpty>}
+          {rows.length === 0 && <TEmpty colSpan={columns.length + 1}>没有符合条件的客户</TEmpty>}
           {rows.map((c) => (
             <TR key={c.id} data-customer-row={c.id} onContextMenu={onContextMenuFor(c)} className="group">
-              <TD className="font-mono text-xs text-ink-2">{c.code}</TD>
-              <TD>
-                <Link href={`/crm/customers/${c.id}`} className="font-medium hover:text-accent hover:underline">
-                  {c.name}
-                </Link>
-              </TD>
-              <TD className="text-ink-2">{c.industry ?? "—"}</TD>
-              <TD>
-                <StatusBadge map={CUSTOMER_LEVEL} value={c.level} />
-              </TD>
-              <TD>
-                <StatusBadge map={CUSTOMER_STATUS} value={c.status} />
-              </TD>
-              <TD>
-                <UserChip name={c.owner?.name} color={c.owner?.avatarColor} />
-              </TD>
-              <TD className="tabular-nums text-ink-2">{c.phone ?? "—"}</TD>
-              <TD className="text-right tabular-nums text-ink-2">{c.opportunityCount}</TD>
-              <TD className="whitespace-nowrap text-ink-2">
-                {c.lastFollowUpAt ? formatRelative(c.lastFollowUpAt) : <span className="text-ink-3">未跟进</span>}
-              </TD>
+              <ListCells
+                columns={columns}
+                plain={(id) => c.extra[id] ?? "—"}
+                cells={{
+                  code: () => <TD className="font-mono text-xs text-ink-2">{c.code}</TD>,
+                  name: () => (
+                    <TD>
+                      <Link href={`/crm/customers/${c.id}`} className="font-medium hover:text-accent hover:underline">
+                        {c.name}
+                      </Link>
+                    </TD>
+                  ),
+                  industry: () => <TD className="text-ink-2">{c.industry ?? "—"}</TD>,
+                  level: () => (
+                    <TD>
+                      <StatusBadge map={CUSTOMER_LEVEL} value={c.level} />
+                    </TD>
+                  ),
+                  status: () => (
+                    <TD>
+                      <StatusBadge map={CUSTOMER_STATUS} value={c.status} />
+                    </TD>
+                  ),
+                  owner: () => (
+                    <TD>
+                      <UserChip name={c.owner?.name} color={c.owner?.avatarColor} />
+                    </TD>
+                  ),
+                  phone: () => <TD className="tabular-nums text-ink-2">{c.phone ?? "—"}</TD>,
+                  opps: () => <TD className="text-right tabular-nums text-ink-2">{c.opportunityCount}</TD>,
+                  last: () => (
+                    <TD className="whitespace-nowrap text-ink-2">
+                      {c.lastFollowUpAt ? formatRelative(c.lastFollowUpAt) : <span className="text-ink-3">未跟进</span>}
+                    </TD>
+                  ),
+                }}
+              />
               <TD className="text-right">
                 <ActionDropdownMenu
                   items={() => getItems(c)}

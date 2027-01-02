@@ -1,55 +1,36 @@
 import Link from "next/link";
 import { Plus } from "lucide-react";
-import type { Prisma, SalesStatus } from "@/generated/prisma/client";
+import type { SalesStatus } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
 import { salesScopeWhere } from "@/lib/auth/data-scope";
 import { formatDate, formatMoney } from "@/lib/format";
 import { SALES_STATUS } from "@/lib/labels";
-import { oneOf, str } from "@/lib/erp/params";
+import { displayValue } from "@/lib/lists/define";
+import { loadColumns } from "@/lib/lists/prefs";
+import { SALES_STATUSES, salesList, salesSearchWhere } from "@/lib/lists/sales";
 import { StatusBadge } from "@/components/ui/badge";
 import { LinkButton } from "@/components/ui/button";
 import { UserChip } from "@/components/ui/avatar";
 import { FilterPills, SearchInput } from "@/components/ui/common";
 import { EmptyState, Page, PageHeader, TopBar } from "@/components/ui/page";
-import { Table, TBody, TD, TEmpty, TH, THead, TR } from "@/components/ui/table";
+import { Table, TBody, TD, TEmpty, THead, TR } from "@/components/ui/table";
 import { MobileCard, MobileList } from "@/components/mobile/mobile-list";
-
-const STATUSES = Object.keys(SALES_STATUS) as SalesStatus[];
+import { ListCells, ListHead } from "@/components/lists/list-cells";
+import { ListTools } from "@/components/lists/list-tools";
 
 export default async function SalesListPage({ searchParams }: PageProps<"/erp/sales">) {
   const user = await requireUser();
   const canEdit = can(user, "erp:sales");
-  const sp = await searchParams;
-  const q = str(sp.q);
-  const status = oneOf(str(sp.status), STATUSES);
-  const scope = await salesScopeWhere(db, user);
-  const keyword: Prisma.SalesOrderWhereInput = q
-    ? {
-        OR: [
-          { no: { contains: q } },
-          { customer: { name: { contains: q } } },
-          { consignee: { contains: q } },
-          { remark: { contains: q } },
-        ],
-      }
-    : {};
-  const search: Prisma.SalesOrderWhereInput = { AND: [scope, keyword] };
-  const [orders, groups, total] = await Promise.all([
-    db.salesOrder.findMany({
-      where: { ...search, ...(status ? { status } : {}) },
-      include: {
-        customer: true,
-        warehouse: true,
-        createdBy: true,
-        opportunity: { select: { id: true, name: true } },
-        _count: { select: { items: true } },
-      },
-      orderBy: [{ orderDate: "desc" }, { createdAt: "desc" }],
-    }),
-    db.salesOrder.groupBy({ by: ["status"], where: search, _count: { _all: true } }),
-    db.salesOrder.count({ where: scope }),
+  const filter = salesList.parse(await searchParams);
+  const [orders, columns, groups, total] = await Promise.all([
+    salesList.load(db, user, filter),
+    loadColumns(db, user, salesList, filter),
+    db.salesOrder.groupBy({ by: ["status"], where: await salesSearchWhere(db, user, filter.q), _count: { _all: true } }),
+    db.salesOrder.count({ where: await salesScopeWhere(db, user) }),
   ]);
+  const shown = columns.filter((c) => c.visible);
+  const plain = new Map(salesList.columns.map((c) => [c.id, c]));
   const counts = Object.fromEntries(groups.map((g) => [g.status, g._count._all])) as Partial<Record<SalesStatus, number>>;
 
   return (
@@ -68,8 +49,11 @@ export default async function SalesListPage({ searchParams }: PageProps<"/erp/sa
       <Page wide>
         <PageHeader icon="🧾" title="销售订单" description="草稿 → 确认预占库存 → 仓库发货 → 运输签收生成应收 → 收款完成" />
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <FilterPills options={STATUSES.filter((s) => counts[s]).map((s) => ({ value: s, label: SALES_STATUS[s].label, count: counts[s] }))} />
-          <SearchInput placeholder="搜索单号、客户、收货人…" />
+          <FilterPills options={SALES_STATUSES.filter((s) => counts[s]).map((s) => ({ value: s, label: SALES_STATUS[s].label, count: counts[s] }))} />
+          <div className="flex flex-wrap items-center gap-2">
+            <SearchInput placeholder="搜索单号、客户、收货人…" />
+            <ListTools listId={salesList.id} columns={columns} canExport={can(user, "erp:export")} />
+          </div>
         </div>
         {total === 0 ? (
           <EmptyState
@@ -102,43 +86,50 @@ export default async function SalesListPage({ searchParams }: PageProps<"/erp/sa
           <Table className="max-md:hidden">
             <THead>
               <TR>
-                <TH>单号</TH>
-                <TH>客户</TH>
-                <TH>发货仓库</TH>
-                <TH className="text-right">金额</TH>
-                <TH>状态</TH>
-                <TH>收货人</TH>
-                <TH>创建人</TH>
-                <TH>下单日期</TH>
+                <ListHead columns={shown} />
               </TR>
             </THead>
             <TBody>
-              {orders.length === 0 && <TEmpty colSpan={8}>没有符合条件的销售订单</TEmpty>}
+              {orders.length === 0 && <TEmpty colSpan={shown.length}>没有符合条件的销售订单</TEmpty>}
               {orders.map((o) => (
                 <TR key={o.id}>
-                  <TD>
-                    <Link href={`/erp/sales/${o.id}`} className="font-medium hover:underline font-mono">
-                      {o.no}
-                    </Link>
-                    <div className="max-w-56 truncate text-xs text-ink-3">
-                      {o._count.items} 种产品{o.opportunity && ` · 商机：${o.opportunity.name}`}
-                    </div>
-                  </TD>
-                  <TD>
-                    <Link href={`/crm/customers/${o.customerId}`} className="hover:underline">
-                      {o.customer.name}
-                    </Link>
-                  </TD>
-                  <TD className="text-ink-2">{o.warehouse.name}</TD>
-                  <TD className="text-right font-medium tabular-nums">{formatMoney(o.totalAmount)}</TD>
-                  <TD>
-                    <StatusBadge map={SALES_STATUS} value={o.status} />
-                  </TD>
-                  <TD className="text-ink-2">{o.consignee ?? "—"}</TD>
-                  <TD>
-                    <UserChip name={o.createdBy.name} color={o.createdBy.avatarColor} />
-                  </TD>
-                  <TD className="text-ink-2">{formatDate(o.orderDate)}</TD>
+                  <ListCells
+                    columns={shown}
+                    plain={(id) => displayValue(plain.get(id)!.kind, plain.get(id)!.value(o))}
+                    cells={{
+                      no: () => (
+                        <TD>
+                          <Link href={`/erp/sales/${o.id}`} className="font-medium hover:underline font-mono">
+                            {o.no}
+                          </Link>
+                          <div className="max-w-56 truncate text-xs text-ink-3">
+                            {o._count.items} 种产品{o.opportunity && ` · 商机：${o.opportunity.name}`}
+                          </div>
+                        </TD>
+                      ),
+                      customer: () => (
+                        <TD>
+                          <Link href={`/crm/customers/${o.customerId}`} className="hover:underline">
+                            {o.customer.name}
+                          </Link>
+                        </TD>
+                      ),
+                      warehouse: () => <TD className="text-ink-2">{o.warehouse.name}</TD>,
+                      amount: () => <TD className="text-right font-medium tabular-nums">{formatMoney(o.totalAmount)}</TD>,
+                      status: () => (
+                        <TD>
+                          <StatusBadge map={SALES_STATUS} value={o.status} />
+                        </TD>
+                      ),
+                      consignee: () => <TD className="text-ink-2">{o.consignee ?? "—"}</TD>,
+                      creator: () => (
+                        <TD>
+                          <UserChip name={o.createdBy.name} color={o.createdBy.avatarColor} />
+                        </TD>
+                      ),
+                      date: () => <TD className="text-ink-2">{formatDate(o.orderDate)}</TD>,
+                    }}
+                  />
                 </TR>
               ))}
             </TBody>

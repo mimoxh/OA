@@ -153,3 +153,5 @@ export async function recentProductPurchases(client: DbClient, user: PurchaseVie
   const show = canViewPurchaseCost(user);
   return rows.map((i) => withPrice(i, show));
 }
+
+export type PurchaseDetail = NonNullable<Awaited<ReturnType<typeof getPurchaseDetail>>>;

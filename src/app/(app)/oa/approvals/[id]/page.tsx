@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { Ban, Check, CircleDashed, Clock, ExternalLink, Flag, RotateCcw, Send, X } from "lucide-react";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
+import { getCompanyName } from "@/lib/company";
 import { parseFormSchema, parseSteps, type FormField } from "@/lib/services/approval";
 import { APPROVAL_STATUS, APPROVAL_TASK_STATUS } from "@/lib/labels";
 import { formatDate, formatDateTime, formatMoney, formatNumber, formatRelative } from "@/lib/format";
@@ -18,6 +19,8 @@ import { NotificationsChanged } from "@/components/oa/notifications-changed";
 import { cn } from "@/lib/utils";
 import { DecisionBar, WithdrawButton } from "./approval-actions";
 import { ApprovalComments } from "./approval-comments";
+import { ApprovalPrint } from "./approval-print";
+import { PrintButton } from "@/components/print/print-portal";
 import { ShareToChatButton } from "@/components/im/share-to-chat";
 import { RegisterPageContext } from "@/components/ai-studio/page-context";
 import { workflowHref } from "@/lib/workflow/href";
@@ -76,7 +79,7 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
   const showCost = canViewApprovalCost(user, inst);
   const userFieldIds = fields.filter((f) => f.type === "user" && typeof data[f.name] === "string").map((f) => String(data[f.name]));
 
-  const [refUsers, comments, marked, preview, po, voucher, workflowVersion] = await Promise.all([
+  const [refUsers, comments, marked, preview, po, voucher, workflowVersion, company] = await Promise.all([
     db.user.findMany({ where: { id: { in: userFieldIds } }, select: { id: true, name: true, avatarColor: true } }),
     db.comment.findMany({
       where: { targetType: "approval", targetId: inst.id },
@@ -94,6 +97,7 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
     inst.bizType === "workflow_version" && inst.bizId
       ? db.workflowVersion.findUnique({ where: { id: inst.bizId }, select: { version: true, workflow: { select: { id: true, name: true } } } })
       : Promise.resolve(null),
+    getCompanyName(db),
   ]);
   const usersById = new Map(refUsers.map((u) => [u.id, u]));
 
@@ -122,6 +126,15 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
   const shownFields: FormField[] = workflowVersion && data[REVIEW_FIELD.name] && !fields.some((f) => f.name === REVIEW_FIELD.name) ? [...fields, REVIEW_FIELD] : fields;
   const extraKeys = workflowVersion ? [] : Object.keys(data).filter((k) => !fields.some((f) => f.name === k));
 
+  const numberText = (f: FormField, v: unknown) => (/金额|费用|预算|元/.test(f.label) ? formatMoney(Number(v)) : formatNumber(Number(v), 2));
+  function printValue(f: FormField): string {
+    const v = data[f.name];
+    if (v === undefined || v === null || v === "") return "—";
+    if (f.type === "user") return usersById.get(String(v))?.name ?? "（成员不存在）";
+    if (f.type === "number") return numberText(f, v);
+    return f.type === "date" ? formatDate(String(v)) : String(v);
+  }
+
   function renderValue(f: FormField) {
     const v = data[f.name];
     if (f.name === "sideEffects" && sideEffects?.length) return <SideEffectList items={sideEffects} />;
@@ -131,10 +144,7 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
       const u = usersById.get(String(v));
       return u ? <UserChip name={u.name} color={u.avatarColor} /> : <span className="text-ink-3">（成员不存在）</span>;
     }
-    if (f.type === "number") {
-      const n = Number(v);
-      return <span className="tabular-nums">{/金额|费用|预算|元/.test(f.label) ? formatMoney(n) : formatNumber(n, 2)}</span>;
-    }
+    if (f.type === "number") return <span className="tabular-nums">{numberText(f, v)}</span>;
     if (f.type === "date") return formatDate(String(v));
     if (f.type === "textarea") return <span className="whitespace-pre-wrap">{String(v)}</span>;
     if (f.type === "select") return <Badge color="blue">{String(v)}</Badge>;
@@ -159,6 +169,7 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
         actions={
           <>
             <ShareToChatButton refType="approval" refId={inst.id} title={inst.title} subtitle={`${inst.flow.name} · ${inst.no}`} />
+            <PrintButton className="max-md:hidden" />
             {isApplicant && inst.status === "PENDING" && <WithdrawButton instanceId={inst.id} />}
             {canResubmit && (
               <LinkButton href={`/oa/approvals/new?flow=${inst.flow.key}&from=${inst.id}`} className="max-md:hidden">
@@ -168,6 +179,27 @@ export default async function ApprovalDetailPage({ params }: PageProps<"/oa/appr
             )}
           </>
         }
+      />
+      <ApprovalPrint
+        company={company}
+        no={inst.no}
+        title={inst.title}
+        fields={[
+          { label: "流程", value: inst.flow.name },
+          { label: "状态", value: APPROVAL_STATUS[inst.status].label },
+          { label: "申请人", value: inst.applicant.name },
+          { label: "部门", value: inst.applicant.department?.name },
+          { label: "提交时间", value: formatDateTime(inst.createdAt), mono: true, wide: true },
+          ...shownFields.map((f) => ({ label: f.label, value: printValue(f), wide: true })),
+          ...extraKeys.map((k) => ({ label: k, value: String(data[k] ?? "—"), wide: true })),
+          ...(po ? [{ label: "关联单据", value: `采购订单 ${po.no} · ${po.supplier.name}${showCost ? ` · ${formatMoney(po.totalAmount)}` : ""}`, wide: true }] : []),
+          ...(workflowVersion ? [{ label: "关联工作流", value: `${workflowVersion.workflow.name} v${workflowVersion.version}`, wide: true }] : []),
+          ...(voucher ? [{ label: "记账凭证", value: voucher.no, mono: true, wide: true }] : []),
+        ]}
+        applicant={inst.applicant.name}
+        submittedAt={inst.createdAt}
+        nodes={nodes.map((n) => ({ name: n.name, waiting: n.state === "waiting", tasks: n.tasks, expected: n.preview?.approvers.map((a) => a.name) ?? [] }))}
+        hidesCost={!showCost}
       />
       <Page>
         <PageHeader

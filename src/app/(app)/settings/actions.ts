@@ -9,6 +9,7 @@ import { audit } from "@/lib/services/notify";
 import { MODULES, PERMISSION_LABELS, isAlwaysOnModule, normalizePermissions, type ModuleKey } from "@/lib/permissions";
 import { appDependents, appName, missingRequirements } from "@/lib/apps";
 import { getDisabledApps } from "@/lib/apps-store";
+import { COMPANY_NAME_MAX, setCompanyName } from "@/lib/company";
 import { parseInput } from "@/lib/oa/validate";
 import { createPersonalSpace } from "@/lib/docs/personal";
 import {
@@ -478,6 +479,23 @@ export async function setAppEnabled(key: string, enabled: boolean) {
       });
       await audit(tx, { entityType: "app", entityId: k, action: enabled ? "enable" : "disable", detail: name, userId: user.id });
     });
+    revalidatePath("/", "layout");
+  });
+}
+
+// ───────────── 公司信息 ─────────────
+
+const companyNameSchema = z
+  .string()
+  .trim()
+  .max(COMPANY_NAME_MAX, `公司名称不能超过 ${COMPANY_NAME_MAX} 字`)
+  .regex(/^[^\p{Cc}\u2028\u2029]*$/u, "公司名称不能换行");
+
+/** 打印件抬头用的公司名称，留空即清除 */
+export async function saveCompanyName(name: string) {
+  return runAction("settings:apps", async (user) => {
+    const value = parseInput(companyNameSchema, name);
+    await db.$transaction((tx) => setCompanyName(tx, user.id, value));
     revalidatePath("/", "layout");
   });
 }

@@ -56,10 +56,10 @@ description: "Build a new OA business module, or add an entity (table, list, det
 
 ## 5. 页面与写入
 
-1. 列表页：桌面 `Table`，手机 `MobileList`（`src/components/mobile/mobile-list.tsx`），筛选放在 URL 参数里。
+1. 列表页：桌面 `Table`，手机 `MobileList`（`src/components/mobile/mobile-list.tsx`），筛选放在 URL 参数里。要列设置或 CSV 导出时，按 `docs/DEVELOPMENT.md` 的「业务列表」一节把列定义放进 `src/lib/lists/`，并新增 `<module>:export` 权限点。
 2. 详情页：`PageHeader`、`Properties`、分节，末尾放操作日志 `AuditTimeline`（`src/components/erp/audit-timeline.tsx`）。
 3. 写入：模块的 `actions.ts` 里用 `runAction("<module>:write", …)`，zod 校验，先断言数据范围再改。逻辑放进 `src/lib/<module>/`，测试和 AI 动作才能复用。
-4. 需要打印时参照 `src/app/(app)/wms/outbound/[id]/page.tsx`：同一页面加打印样式，由按钮调用浏览器打印。
+4. 需要打印时用 `PrintSheet` 与 `PrintButton`（`src/components/print`），约定见 `docs/DEVELOPMENT.md` 的「打印单据」一节，样板是 `src/app/(app)/erp/purchase/[id]/purchase-print.tsx`。
 
 完成：桌面与手机宽度都用 `verify-oa` 技能（`.agents/skills/verify-oa/SKILL.md`）打开过，无横向溢出。
 

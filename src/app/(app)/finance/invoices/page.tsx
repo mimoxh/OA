@@ -1,58 +1,38 @@
 import Link from "next/link";
-import type { InvoiceType, Prisma } from "@/generated/prisma/client";
+import type { InvoiceType } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
-import { requireUser } from "@/lib/auth/dal";
+import { can, requireUser } from "@/lib/auth/dal";
 import { formatDate, formatMoney } from "@/lib/format";
 import { INVOICE_STATUS } from "@/lib/labels";
-import { oneOf, round2, str } from "@/lib/erp/params";
+import { round2 } from "@/lib/erp/params";
+import { displayValue } from "@/lib/lists/define";
+import { invoiceList, invoiceWhere } from "@/lib/lists/invoices";
+import { loadColumns } from "@/lib/lists/prefs";
 import { StatusBadge } from "@/components/ui/badge";
 import { FilterPills, SearchInput } from "@/components/ui/common";
 import { Page, PageHeader, TopBar } from "@/components/ui/page";
-import { Table, TBody, TD, TEmpty, TH, THead, TR } from "@/components/ui/table";
+import { Table, TBody, TD, TEmpty, THead, TR } from "@/components/ui/table";
 import { QueryTabs } from "@/components/finance/query-tabs";
 import { MobileCard, MobileField, MobileList } from "@/components/mobile/mobile-list";
+import { ListCells, ListHead } from "@/components/lists/list-cells";
+import { ListTools } from "@/components/lists/list-tools";
 
 export default async function InvoicesPage({ searchParams }: PageProps<"/finance/invoices">) {
-  await requireUser();
-  const sp = await searchParams;
-  const type: InvoiceType = oneOf(str(sp.type), ["RECEIVABLE", "PAYABLE"] as const) ?? "RECEIVABLE";
-  const status = str(sp.status);
-  const q = str(sp.q);
-  const now = new Date();
+  const user = await requireUser();
+  const filter = invoiceList.parse(await searchParams);
+  const { type, status } = filter;
 
-  const statusWhere: Prisma.InvoiceWhereInput =
-    status === "open"
-      ? { status: { in: ["UNPAID", "PARTIAL"] } }
-      : status === "overdue"
-        ? { status: { in: ["UNPAID", "PARTIAL"] }, dueDate: { lt: now } }
-        : oneOf(status, ["UNPAID", "PARTIAL", "PAID", "VOID"] as const)
-          ? { status: status as "UNPAID" }
-          : {};
-  const search: Prisma.InvoiceWhereInput = q
-    ? {
-        OR: [
-          { no: { contains: q } },
-          { memo: { contains: q } },
-          { customer: { name: { contains: q } } },
-          { supplier: { name: { contains: q } } },
-          { salesOrder: { no: { contains: q } } },
-          { purchaseOrder: { no: { contains: q } } },
-        ],
-      }
-    : {};
-
-  const [invoices, typeCounts, sums] = await Promise.all([
-    db.invoice.findMany({
-      where: { type, ...statusWhere, ...search },
-      include: { customer: true, supplier: true, salesOrder: true, purchaseOrder: true },
-      orderBy: [{ createdAt: "desc" }],
-    }),
+  const [invoices, columns, typeCounts, sums] = await Promise.all([
+    invoiceList.load(db, user, filter),
+    loadColumns(db, user, invoiceList, filter),
     db.invoice.groupBy({ by: ["type"], where: { status: { in: ["UNPAID", "PARTIAL"] } }, _count: { _all: true } }),
     db.invoice.aggregate({
-      where: { AND: [{ type, ...statusWhere, ...search }, { status: { not: "VOID" } }] },
+      where: { AND: [invoiceWhere(filter), { status: { not: "VOID" } }] },
       _sum: { amount: true, paidAmount: true },
     }),
   ]);
+  const shown = columns.filter((c) => c.visible);
+  const plain = new Map(invoiceList.columns.map((c) => [c.id, c]));
   const openCount = Object.fromEntries(typeCounts.map((t) => [t.type, t._count._all]));
   const keep = (t: InvoiceType) => {
     const p = new URLSearchParams();
@@ -94,13 +74,15 @@ export default async function InvoicesPage({ searchParams }: PageProps<"/finance
               <span className="mx-2 text-ink-3">·</span>
               未结 <span className="font-medium text-ink tabular-nums">{formatMoney(total - paid)}</span>
             </span>
-            <SearchInput placeholder="搜索发票号、往来单位、单据…" />
+            <div className="flex flex-wrap items-center gap-2">
+              <SearchInput placeholder="搜索发票号、往来单位、单据…" />
+              <ListTools listId={invoiceList.id} columns={columns} canExport={can(user, "finance:export")} />
+            </div>
           </div>
         </div>
         <MobileList empty="没有符合条件的发票">
           {invoices.map((i) => {
-            const open = i.status === "UNPAID" || i.status === "PARTIAL";
-            const overdue = open && i.dueDate && i.dueDate < now;
+            const overdue = i.overdueDays !== null;
             return (
               <MobileCard
                 key={i.id}
@@ -112,7 +94,7 @@ export default async function InvoicesPage({ searchParams }: PageProps<"/finance
                   <>
                     <span className={overdue ? "font-medium text-danger" : undefined}>
                       到期 {formatDate(i.dueDate)}
-                      {overdue && ` · 逾期 ${Math.floor((now.getTime() - i.dueDate!.getTime()) / 864e5)} 天`}
+                      {overdue && ` · 逾期 ${i.overdueDays} 天`}
                     </span>
                     <MobileField label={receivable ? "已收" : "已付"}>{formatMoney(i.paidAmount)}</MobileField>
                   </>
@@ -132,65 +114,73 @@ export default async function InvoicesPage({ searchParams }: PageProps<"/finance
         <Table className="max-md:hidden">
           <THead>
             <TR>
-              <TH>发票号</TH>
-              <TH>{receivable ? "客户" : "供应商"}</TH>
-              <TH>关联单据</TH>
-              <TH className="text-right">金额</TH>
-              <TH className="text-right">{receivable ? "已收" : "已付"}</TH>
-              <TH className="text-right">未结</TH>
-              <TH>到期日</TH>
-              <TH>状态</TH>
+              <ListHead columns={shown} />
             </TR>
           </THead>
           <TBody>
-            {invoices.length === 0 && <TEmpty colSpan={8}>没有符合条件的发票</TEmpty>}
+            {invoices.length === 0 && <TEmpty colSpan={shown.length}>没有符合条件的发票</TEmpty>}
             {invoices.map((i) => {
-              const open = i.status === "UNPAID" || i.status === "PARTIAL";
-              const overdue = open && i.dueDate && i.dueDate < now;
+              const overdue = i.overdueDays !== null;
               return (
                 <TR key={i.id}>
-                  <TD>
-                    <Link href={`/finance/invoices/${i.id}`} className="font-medium hover:underline font-mono">
-                      {i.no}
-                    </Link>
-                    <div className="text-xs text-ink-3">开票 {formatDate(i.createdAt)}</div>
-                  </TD>
-                  <TD className="max-w-56 truncate">
-                    {i.customer ? (
-                      <Link href={`/crm/customers/${i.customer.id}`} className="hover:underline">
-                        {i.customer.name}
-                      </Link>
-                    ) : i.supplier ? (
-                      <Link href={`/erp/suppliers/${i.supplier.id}`} className="hover:underline">
-                        {i.supplier.name}
-                      </Link>
-                    ) : (
-                      "—"
-                    )}
-                  </TD>
-                  <TD>
-                    {i.salesOrder ? (
-                      <Link href={`/erp/sales/${i.salesOrder.id}`} className="text-accent hover:underline font-mono">
-                        {i.salesOrder.no}
-                      </Link>
-                    ) : i.purchaseOrder ? (
-                      <Link href={`/erp/purchase/${i.purchaseOrder.id}`} className="text-accent hover:underline font-mono">
-                        {i.purchaseOrder.no}
-                      </Link>
-                    ) : (
-                      <span className="text-ink-3">—</span>
-                    )}
-                  </TD>
-                  <TD className="text-right tabular-nums">{formatMoney(i.amount)}</TD>
-                  <TD className="text-right tabular-nums text-ink-2">{formatMoney(i.paidAmount)}</TD>
-                  <TD className="text-right font-medium tabular-nums">{i.status === "VOID" ? "—" : formatMoney(i.amount - i.paidAmount)}</TD>
-                  <TD className={overdue ? "font-medium text-danger" : "text-ink-2"}>
-                    {formatDate(i.dueDate)}
-                    {overdue && <div className="text-xs">已逾期 {Math.floor((now.getTime() - i.dueDate!.getTime()) / 864e5)} 天</div>}
-                  </TD>
-                  <TD>
-                    <StatusBadge map={INVOICE_STATUS} value={i.status} />
-                  </TD>
+                  <ListCells
+                    columns={shown}
+                    plain={(id) => displayValue(plain.get(id)!.kind, plain.get(id)!.value(i))}
+                    cells={{
+                      no: () => (
+                        <TD>
+                          <Link href={`/finance/invoices/${i.id}`} className="font-medium hover:underline font-mono">
+                            {i.no}
+                          </Link>
+                          <div className="text-xs text-ink-3">开票 {formatDate(i.createdAt)}</div>
+                        </TD>
+                      ),
+                      party: () => (
+                        <TD className="max-w-56 truncate">
+                          {i.customer ? (
+                            <Link href={`/crm/customers/${i.customer.id}`} className="hover:underline">
+                              {i.customer.name}
+                            </Link>
+                          ) : i.supplier ? (
+                            <Link href={`/erp/suppliers/${i.supplier.id}`} className="hover:underline">
+                              {i.supplier.name}
+                            </Link>
+                          ) : (
+                            "—"
+                          )}
+                        </TD>
+                      ),
+                      ref: () => (
+                        <TD>
+                          {i.salesOrder ? (
+                            <Link href={`/erp/sales/${i.salesOrder.id}`} className="text-accent hover:underline font-mono">
+                              {i.salesOrder.no}
+                            </Link>
+                          ) : i.purchaseOrder ? (
+                            <Link href={`/erp/purchase/${i.purchaseOrder.id}`} className="text-accent hover:underline font-mono">
+                              {i.purchaseOrder.no}
+                            </Link>
+                          ) : (
+                            <span className="text-ink-3">—</span>
+                          )}
+                        </TD>
+                      ),
+                      amount: () => <TD className="text-right tabular-nums">{formatMoney(i.amount)}</TD>,
+                      paid: () => <TD className="text-right tabular-nums text-ink-2">{formatMoney(i.paidAmount)}</TD>,
+                      open: () => <TD className="text-right font-medium tabular-nums">{i.open === null ? "—" : formatMoney(i.open)}</TD>,
+                      due: () => (
+                        <TD className={overdue ? "font-medium text-danger" : "text-ink-2"}>
+                          {formatDate(i.dueDate)}
+                          {overdue && <div className="text-xs">已逾期 {i.overdueDays} 天</div>}
+                        </TD>
+                      ),
+                      status: () => (
+                        <TD>
+                          <StatusBadge map={INVOICE_STATUS} value={i.status} />
+                        </TD>
+                      ),
+                    }}
+                  />
                 </TR>
               );
             })}

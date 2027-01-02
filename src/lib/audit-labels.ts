@@ -42,6 +42,8 @@ export const AUDIT_ENTITY_LABELS: Record<string, string> = {
   approval: "审批",
   approval_flow: "审批流程",
   announcement: "公告",
+  company: "公司信息",
+  list: "业务列表",
   customer: "客户",
   opportunity: "商机",
   product: "产品",
@@ -171,6 +173,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   share_session: "共享会话至项目",
   unshare_session: "取消会话共享",
   export_doc: "沉淀为云文档",
+  export_csv: "导出 CSV",
   denied: "越权拦截",
 };
 
@@ -178,4 +181,4 @@ export const auditEntityLabel = (t: string) => AUDIT_ENTITY_LABELS[t] ?? t;
 export const auditActionLabel = (a: string) => AUDIT_ACTION_LABELS[a] ?? a;
 
 /** 权限与组织类的高敏感操作（审计页高亮） */
-export const SENSITIVE_AUDIT_ACTIONS = new Set(["permissions", "data_scope", "roles", "member_add", "member_remove", "deactivate", "reset_password", "disable", "delete", "revoke", "denied"]);
+export const SENSITIVE_AUDIT_ACTIONS = new Set(["permissions", "data_scope", "roles", "member_add", "member_remove", "deactivate", "reset_password", "disable", "delete", "revoke", "denied", "export_csv"]);

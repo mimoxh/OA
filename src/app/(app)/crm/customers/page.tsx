@@ -1,6 +1,5 @@
 import Link from "next/link";
 import { Plus } from "lucide-react";
-import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
 import { customerScopeWhere } from "@/lib/auth/data-scope";
@@ -12,40 +11,21 @@ import { getActiveUsers } from "@/lib/members";
 import { UrlSelect } from "@/components/crm/url-select";
 import { CustomerDialog } from "@/components/crm/customer-dialog";
 import { CustomerList } from "@/components/crm/customer-list";
-
-const str = (v: string | string[] | undefined) => (typeof v === "string" ? v : "");
+import { ListTools } from "@/components/lists/list-tools";
+import { customerList, customerListRows } from "@/lib/lists/customers";
+import { loadColumns } from "@/lib/lists/prefs";
 
 export default async function CustomersPage({ searchParams }: PageProps<"/crm/customers">) {
   const user = await requireUser();
   const canEdit = can(user, "crm:write");
-  const sp = await searchParams;
-  const q = str(sp.q).trim();
-  const status = str(sp.status);
-  const level = str(sp.level);
-  const owner = str(sp.owner);
-
-  const scope = await customerScopeWhere(db, user);
-  const where: Prisma.CustomerWhereInput = {
-    AND: [scope],
-    ...(q ? { OR: [{ name: { contains: q } }, { code: { contains: q } }, { phone: { contains: q } }, { industry: { contains: q } }] } : {}),
-    ...(status in CUSTOMER_STATUS ? { status: status as keyof typeof CUSTOMER_STATUS } : {}),
-    ...(level ? { level } : {}),
-    ...(owner === "none" ? { ownerId: null } : owner ? { ownerId: owner } : {}),
-  };
-  const [rows, total, users] = await Promise.all([
-    db.customer.findMany({
-      where,
-      orderBy: [{ code: "desc" }],
-      include: {
-        owner: { select: { name: true, avatarColor: true } },
-        followUps: { orderBy: { createdAt: "desc" }, take: 1, select: { createdAt: true } },
-        _count: { select: { opportunities: true, contacts: true } },
-      },
-    }),
-    db.customer.count({ where: scope }),
+  const filter = customerList.parse(await searchParams);
+  const [rows, columns, total, users] = await Promise.all([
+    customerList.load(db, user, filter),
+    loadColumns(db, user, customerList, filter),
+    db.customer.count({ where: await customerScopeWhere(db, user) }),
     getActiveUsers(),
   ]);
-  const filtered = !!(q || status || level || owner);
+  const filtered = !!(filter.q || filter.status || filter.level || filter.owner);
 
   return (
     <>
@@ -79,24 +59,12 @@ export default async function CustomersPage({ searchParams }: PageProps<"/crm/cu
             </Link>
           )}
           <span className="ml-auto text-xs text-ink-3">{rows.length} 条结果</span>
+          <ListTools listId={customerList.id} columns={columns} canExport={can(user, "crm:export")} />
         </div>
         {total === 0 ? (
           <EmptyState icon="🏢" title="还没有客户" description="从新建第一个客户开始，记录联系人和跟进情况。" />
         ) : (
-          <CustomerList
-            rows={rows.map((c) => ({
-              id: c.id,
-              code: c.code,
-              name: c.name,
-              industry: c.industry,
-              level: c.level as keyof typeof CUSTOMER_LEVEL,
-              status: c.status,
-              phone: c.phone,
-              owner: c.owner,
-              opportunityCount: c._count.opportunities,
-              lastFollowUpAt: c.followUps[0] ? c.followUps[0].createdAt.toISOString() : null,
-            }))}
-          />
+          <CustomerList rows={customerListRows(rows, columns)} columns={columns.filter((c) => c.visible)} />
         )}
       </Page>
     </>

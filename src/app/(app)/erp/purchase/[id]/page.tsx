@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { ExternalLink } from "lucide-react";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
+import { getCompanyName } from "@/lib/company";
 import { formatDate, formatDateTime, formatMoney, formatNumber } from "@/lib/format";
 import { APPROVAL_STATUS, APPROVAL_TASK_STATUS, INBOUND_STATUS, INVOICE_STATUS, PURCHASE_STATUS } from "@/lib/labels";
 import { ERP_AUDIT_ACTION, PURCHASE_STEPS } from "@/lib/erp/labels";
@@ -18,6 +19,8 @@ import { ActionButton } from "@/components/erp/action-button";
 import { AuditTimeline } from "@/components/erp/audit-timeline";
 import { StatusSteps } from "@/components/erp/status-steps";
 import { InvoicePayments } from "@/components/finance/invoice-payments";
+import { PrintButton } from "@/components/print/print-portal";
+import { PurchasePrint } from "./purchase-print";
 import {
   cancelPurchaseOrder,
   deletePurchaseOrder,
@@ -32,7 +35,7 @@ export default async function PurchaseDetailPage({ params }: PageProps<"/erp/pur
   const po = await getPurchaseDetail(db, user, id);
   if (!po) notFound();
   const canCost = canViewPurchaseCost(user);
-  const [instances, logs] = await Promise.all([
+  const [instances, logs, company] = await Promise.all([
     db.approvalInstance.findMany({
       where: { bizType: "purchase_order", bizId: po.id },
       include: { tasks: { include: { approver: true }, orderBy: [{ step: "asc" }, { createdAt: "asc" }] }, applicant: true },
@@ -43,6 +46,7 @@ export default async function PurchaseDetailPage({ params }: PageProps<"/erp/pur
       include: { user: true },
       orderBy: { createdAt: "desc" },
     }),
+    getCompanyName(db),
   ]);
   const current = instances.find((i) => i.id === po.approvalInstanceId) ?? instances[0];
   const history = instances.filter((i) => i.id !== current?.id);
@@ -111,7 +115,16 @@ export default async function PurchaseDetailPage({ params }: PageProps<"/erp/pur
 
   return (
     <>
-      <TopBar crumbs={[{ label: "ERP 企业资源", href: "/erp" }, { label: "采购订单", href: "/erp/purchase" }, { label: po.no }]} actions={actions} />
+      <TopBar
+        crumbs={[{ label: "ERP 企业资源", href: "/erp" }, { label: "采购订单", href: "/erp/purchase" }, { label: po.no }]}
+        actions={
+          <>
+            <PrintButton className="max-md:hidden" />
+            {actions}
+          </>
+        }
+      />
+      <PurchasePrint po={po} company={company} approvalNo={current?.no} />
       <Page>
         <PageHeader
           icon="🛒"

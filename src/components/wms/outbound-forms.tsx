@@ -3,12 +3,13 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ClipboardList, Plus, Printer, Truck } from "lucide-react";
+import { ClipboardList, Plus, Truck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmButton } from "@/components/ui/common";
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { Field, Select, Textarea } from "@/components/ui/input";
 import { useAction } from "@/components/ui/use-action";
+import { PrintButton } from "@/components/print/print-portal";
 import { ItemLines, newLine, type Line, type ProductOption } from "@/components/wms/item-lines";
 import { cancelOutbound, confirmShip, createOutbound, startPick } from "@/app/(app)/wms/actions";
 
@@ -121,10 +122,7 @@ export function OutboundActions({
   const open = status === "PENDING" || status === "PICKING";
   return (
     <div className="flex items-center gap-2">
-      <Button onClick={() => window.print()}>
-        <Printer className="size-3.5" />
-        打印拣货单
-      </Button>
+      <PrintButton label="打印拣货单" />
       {canEdit && open && type === "OTHER" && (
         <ConfirmButton
           danger

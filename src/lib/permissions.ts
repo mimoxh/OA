@@ -101,6 +101,7 @@ export const PERMISSION_GROUPS = [
       { key: "crm:view", label: "查看", description: "按数据范围查看客户、联系人、商机与跟进" },
       { key: "crm:write", label: "新建 / 编辑", description: "新建与编辑客户、联系人、商机，记录跟进" },
       { key: "crm:manage", label: "删除 / 管理", description: "删除客户、联系人、商机，删除他人的跟进记录", danger: true },
+      { key: "crm:export", label: "导出", description: "把客户列表导出为 CSV（数据范围内、当前筛选的记录）", danger: true },
     ],
   },
   {
@@ -115,6 +116,7 @@ export const PERMISSION_GROUPS = [
       { key: "erp:supplier", label: "供应商管理", description: "新建、编辑、删除供应商" },
       { key: "erp:purchase", label: "采购订单", description: "新建、提交、撤回、取消、删除采购订单" },
       { key: "erp:sales", label: "销售订单", description: "新建、确认、取消、删除销售订单，商机转订单" },
+      { key: "erp:export", label: "导出", description: "把销售单列表导出为 CSV（数据范围内、当前筛选的记录）", danger: true },
     ],
   },
   {
@@ -127,6 +129,7 @@ export const PERMISSION_GROUPS = [
       { key: "finance:payment", label: "收付款", description: "登记发票收款 / 付款" },
       { key: "finance:voucher", label: "凭证与科目", description: "录入手工凭证、新建与重命名会计科目" },
       { key: "finance:void", label: "发票作废", description: "作废应收 / 应付发票", danger: true },
+      { key: "finance:export", label: "导出", description: "把应收应付列表导出为 CSV", danger: true },
     ],
   },
   {
@@ -138,6 +141,7 @@ export const PERMISSION_GROUPS = [
       { key: "wms:view", label: "查看", description: "查看库存、出入库单与库存流水" },
       { key: "wms:write", label: "出入库作业", description: "新建与执行入库、出库、调拨（按数据范围限定可操作的仓库）" },
       { key: "wms:manage", label: "仓库管理 / 盘点", description: "维护仓库与库位、库存盘点调整", danger: true },
+      { key: "wms:export", label: "导出", description: "把库存列表导出为 CSV，成本价与金额另需「查看成本价」", danger: true },
     ],
   },
   {
@@ -231,7 +235,7 @@ export const PERMISSION_GROUPS = [
       { key: "settings:members", label: "成员管理", description: "新建、编辑、停用成员，重置密码，分配角色（不能管理超级管理员）" },
       { key: "settings:departments", label: "部门管理", description: "维护部门树与部门负责人" },
       { key: "settings:roles", label: "角色权限", description: "管理角色、权限、数据范围与角色成员（不能授予超出自身的权限）", danger: true },
-      { key: "settings:apps", label: "应用管理", description: "全局启用 / 停用应用，接收新版本通知并更新 OA（建议仅超级管理员或受控授权）", danger: true },
+      { key: "settings:apps", label: "应用管理", description: "全局启用 / 停用应用，设置公司名称，接收新版本通知并更新 OA（建议仅超级管理员或受控授权）", danger: true },
       { key: "settings:audit", label: "操作审计", description: "查看全站操作审计日志" },
       { key: "settings:orca_catalog", label: "Orca 模型目录管理", description: "管理 Orca 目录同步密钥、自定义模型与快照" },
       {
@@ -358,6 +362,7 @@ export const SETTINGS_ADMIN_PAGES = [
   { href: "/settings/departments", label: "部门", perm: "settings:departments", group: "组织管理" },
   { href: "/settings/roles", label: "角色权限", perm: "settings:roles", group: "组织管理" },
   { href: "/settings/apps", label: "应用管理", perm: "settings:apps", group: "系统" },
+  { href: "/settings/company", label: "公司信息", perm: "settings:apps", group: "系统" },
   { href: "/settings/update", label: "版本与更新", perm: "settings:apps", group: "系统" },
   { href: "/settings/audit", label: "操作审计", perm: "settings:audit", group: "系统" },
 ] as const satisfies readonly { href: string; label: string; perm: Permission; group: string }[];

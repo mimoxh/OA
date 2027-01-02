@@ -1,11 +1,12 @@
 import Link from "next/link";
 import { History } from "lucide-react";
-import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
 import { formatMoney, formatNumber } from "@/lib/format";
-import { str } from "@/lib/search-params";
-import { listStock, stockValue } from "@/lib/wms/stock-read";
+import { displayValue } from "@/lib/lists/define";
+import { inventoryList, isLowStock } from "@/lib/lists/inventory";
+import { loadColumns } from "@/lib/lists/prefs";
+import { stockValue } from "@/lib/wms/stock-read";
 import { Badge } from "@/components/ui/badge";
 import { SearchInput } from "@/components/ui/common";
 import { Page, PageHeader, TopBar } from "@/components/ui/page";
@@ -14,25 +15,25 @@ import { AdjustButton, TransferButton } from "@/components/wms/inventory-actions
 import { ClearFilters, UrlSelect, UrlToggle } from "@/components/wms/url-filters";
 import { cn } from "@/lib/utils";
 import { MobileCard, MobileField, MobileList } from "@/components/mobile/mobile-list";
+import { ListCells, ListHead } from "@/components/lists/list-cells";
+import { ListTools } from "@/components/lists/list-tools";
 
 export default async function InventoryPage({ searchParams }: PageProps<"/wms/inventory">) {
   const user = await requireUser();
   const canEdit = can(user, "wms:write");
-  const sp = await searchParams;
-  const q = str(sp.q).trim();
-  const warehouseId = str(sp.warehouse);
-  const lowOnly = str(sp.low) === "1";
+  const filter = inventoryList.parse(await searchParams);
+  const { q, warehouseId, lowOnly } = filter;
 
-  const where: Prisma.InventoryWhereInput = {
-    ...(warehouseId ? { warehouseId } : {}),
-    ...(q ? { product: { OR: [{ sku: { contains: q } }, { name: { contains: q } }, { category: { contains: q } }] } } : {}),
-  };
-  const [rows, warehouses] = await Promise.all([
-    listStock(db, user, where),
+  // 低库存计数不受「只看低库存」影响，所以先取全部再筛
+  const [rows, columns, warehouses] = await Promise.all([
+    inventoryList.load(db, user, { ...filter, lowOnly: false }),
+    loadColumns(db, user, inventoryList, filter),
     db.warehouse.findMany({ where: { active: true }, orderBy: { code: "asc" }, select: { id: true, name: true } }),
   ]);
-  const list = lowOnly ? rows.filter((r) => r.quantity < r.product.safetyStock) : rows;
-  const lowTotal = rows.filter((r) => r.quantity < r.product.safetyStock).length;
+  const list = lowOnly ? rows.filter(isLowStock) : rows;
+  const lowTotal = rows.filter(isLowStock).length;
+  const shown = columns.filter((c) => c.visible);
+  const plain = new Map(inventoryList.columns.map((c) => [c.id, c]));
   const sumQty = list.reduce((s, r) => s + r.quantity, 0);
   const sumValue = stockValue(user, list);
 
@@ -68,10 +69,13 @@ export default async function InventoryPage({ searchParams }: PageProps<"/wms/in
           <UrlSelect param="warehouse" placeholder="全部仓库" options={warehouses.map((w) => ({ value: w.id, label: w.name }))} />
           <UrlToggle param="low" label="只看低库存" />
           <ClearFilters keys={["q", "warehouse", "low"]} />
+          <div className="ml-auto">
+            <ListTools listId={inventoryList.id} columns={columns} canExport={can(user, "wms:export")} />
+          </div>
         </div>
         <MobileList empty={q || warehouseId || lowOnly ? "没有符合条件的库存" : "暂无库存记录"}>
           {list.map((r) => {
-            const low = r.quantity < r.product.safetyStock;
+            const low = isLowStock(r);
             const available = r.quantity - r.reservedQty;
             const row = {
               productId: r.product.id,
@@ -125,43 +129,47 @@ export default async function InventoryPage({ searchParams }: PageProps<"/wms/in
         <Table className="max-md:hidden">
           <THead>
             <TR>
-              <TH>SKU</TH>
-              <TH>产品</TH>
-              <TH>仓库</TH>
-              <TH>默认库位</TH>
-              <TH className="text-right">库存</TH>
-              <TH className="text-right">预占</TH>
-              <TH className="text-right">可用</TH>
-              <TH className="text-right">安全库存</TH>
-              <TH>状态</TH>
+              <ListHead columns={shown} />
               <TH className="text-right">操作</TH>
             </TR>
           </THead>
           <TBody>
-            {list.length === 0 && <TEmpty colSpan={10}>{q || warehouseId || lowOnly ? "没有符合条件的库存" : "暂无库存记录"}</TEmpty>}
+            {list.length === 0 && <TEmpty colSpan={shown.length + 1}>{q || warehouseId || lowOnly ? "没有符合条件的库存" : "暂无库存记录"}</TEmpty>}
             {list.map((r) => {
-              const low = r.quantity < r.product.safetyStock;
+              const low = isLowStock(r);
               const available = r.quantity - r.reservedQty;
               return (
                 <TR key={r.id} className={cn(low && "bg-tag-red/25")}>
-                  <TD className="font-mono text-xs text-ink-2">{r.product.sku}</TD>
-                  <TD>
-                    <div className="font-medium">{r.product.name}</div>
-                    {r.product.category && <div className="text-xs text-ink-3">{r.product.category}</div>}
-                  </TD>
-                  <TD className="whitespace-nowrap">
-                    <Link href={`/wms/warehouses/${r.warehouse.id}`} className="hover:underline">
-                      {r.warehouse.name}
-                    </Link>
-                  </TD>
-                  <TD className="font-mono text-xs">{r.location?.code ?? <span className="text-ink-3">—</span>}</TD>
-                  <TD className={cn("text-right font-medium tabular-nums", low && "text-danger")}>
-                    {formatNumber(r.quantity)} <span className="text-xs font-normal text-ink-3">{r.product.unit}</span>
-                  </TD>
-                  <TD className="text-right tabular-nums text-ink-2">{r.reservedQty ? formatNumber(r.reservedQty) : "—"}</TD>
-                  <TD className="text-right tabular-nums">{formatNumber(available)}</TD>
-                  <TD className="text-right tabular-nums text-ink-2">{formatNumber(r.product.safetyStock)}</TD>
-                  <TD>{low ? <Badge color="red">低于安全库存</Badge> : <Badge color="green">正常</Badge>}</TD>
+                  <ListCells
+                    columns={shown}
+                    plain={(id) => displayValue(plain.get(id)!.kind, plain.get(id)!.value(r))}
+                    cells={{
+                      sku: () => <TD className="font-mono text-xs text-ink-2">{r.product.sku}</TD>,
+                      name: () => (
+                        <TD>
+                          <div className="font-medium">{r.product.name}</div>
+                          {r.product.category && <div className="text-xs text-ink-3">{r.product.category}</div>}
+                        </TD>
+                      ),
+                      warehouse: () => (
+                        <TD className="whitespace-nowrap">
+                          <Link href={`/wms/warehouses/${r.warehouse.id}`} className="hover:underline">
+                            {r.warehouse.name}
+                          </Link>
+                        </TD>
+                      ),
+                      loc: () => <TD className="font-mono text-xs">{r.location?.code ?? <span className="text-ink-3">—</span>}</TD>,
+                      qty: () => (
+                        <TD className={cn("text-right font-medium tabular-nums", low && "text-danger")}>
+                          {formatNumber(r.quantity)} <span className="text-xs font-normal text-ink-3">{r.product.unit}</span>
+                        </TD>
+                      ),
+                      rsv: () => <TD className="text-right tabular-nums text-ink-2">{r.reservedQty ? formatNumber(r.reservedQty) : "—"}</TD>,
+                      avail: () => <TD className="text-right tabular-nums">{formatNumber(available)}</TD>,
+                      safe: () => <TD className="text-right tabular-nums text-ink-2">{formatNumber(r.product.safetyStock)}</TD>,
+                      status: () => <TD>{low ? <Badge color="red">低于安全库存</Badge> : <Badge color="green">正常</Badge>}</TD>,
+                    }}
+                  />
                   <TD>
                     <div className="flex items-center justify-end gap-0.5">
                       {canEdit && (

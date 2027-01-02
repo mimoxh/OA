@@ -1,45 +1,43 @@
-/** 视图偏好写入队列：每个目标都是完整状态，因此最新操作直接覆盖未发送的旧操作。纯逻辑，不依赖 React。 */
+/** 个人偏好（视图页签、列表列设置）的写入队列：每个目标都是完整状态，因此最新操作直接覆盖未发送的旧操作。纯逻辑，不依赖 React。 */
 import { cloneViewPrefs, emptyViewPrefs, type ViewPrefs } from "@/lib/base/core/view-prefs";
 
-export interface ViewPrefsWrite {
-  prefs: ViewPrefs;
+export interface PrefsWrite<T> {
+  prefs: T;
   reset?: boolean;
 }
 
-type Writer = (target: ViewPrefsWrite) => Promise<ViewPrefs>;
-
-const cloneWrite = (target: ViewPrefsWrite): ViewPrefsWrite => ({ prefs: cloneViewPrefs(target.prefs), reset: target.reset === true });
-
-export interface ViewPrefsQueue {
-  enqueue: (target: ViewPrefsWrite) => void;
+export interface PrefsQueue<T> {
+  enqueue: (target: PrefsWrite<T>) => void;
   busy: () => boolean;
-  confirmed: () => ViewPrefs;
+  confirmed: () => T;
   /** 空闲时用服务端载荷替换确认基线；有写入在路上时返回 false。 */
-  adoptConfirmed: (prefs: ViewPrefs) => boolean;
+  adoptConfirmed: (prefs: T) => boolean;
 }
+
+interface QueueHandlers<T> {
+  writer: (target: PrefsWrite<T>) => Promise<T>;
+  onConfirmed?: (saved: T, meta: { final: boolean }) => void;
+  onFailure?: (error: unknown, confirmed: T) => void;
+}
+
+export type ViewPrefsWrite = PrefsWrite<ViewPrefs>;
+export type ViewPrefsQueue = PrefsQueue<ViewPrefs>;
 
 /**
  * 一个 in-flight + 一个 pending 的 latest-wins 队列。
  * 旧目标失败但已有新目标时不再回滚 / 报错，直接尝试新目标；只有最后一个目标也失败才回到确认态。
  */
-export function createViewPrefsQueue({
-  writer,
-  onConfirmed,
-  onFailure,
-}: {
-  writer: Writer;
-  onConfirmed?: (saved: ViewPrefs, meta: { final: boolean }) => void;
-  onFailure?: (error: unknown, confirmed: ViewPrefs) => void;
-}): ViewPrefsQueue {
-  let confirmed = emptyViewPrefs();
+export function createPrefsQueue<T>({ empty, clone, writer, onConfirmed, onFailure }: QueueHandlers<T> & { empty: () => T; clone: (prefs: T) => T }): PrefsQueue<T> {
+  const cloneWrite = (target: PrefsWrite<T>): PrefsWrite<T> => ({ prefs: clone(target.prefs), reset: target.reset === true });
+  let confirmed = empty();
   let inFlight = false;
-  let pending: ViewPrefsWrite | null = null;
+  let pending: PrefsWrite<T> | null = null;
 
-  const start = (target: ViewPrefsWrite) => {
+  const start = (target: PrefsWrite<T>) => {
     inFlight = true;
     void writer(cloneWrite(target)).then(
       (saved) => {
-        confirmed = cloneViewPrefs(saved);
+        confirmed = clone(saved);
         const next = pending;
         if (next) {
           pending = null;
@@ -47,7 +45,7 @@ export function createViewPrefsQueue({
         } else {
           inFlight = false;
         }
-        onConfirmed?.(cloneViewPrefs(saved), { final: !next });
+        onConfirmed?.(clone(saved), { final: !next });
       },
       (error: unknown) => {
         const next = pending;
@@ -56,7 +54,7 @@ export function createViewPrefsQueue({
           start(next);
         } else {
           inFlight = false;
-          onFailure?.(error, cloneViewPrefs(confirmed));
+          onFailure?.(error, clone(confirmed));
         }
       },
     );
@@ -69,11 +67,13 @@ export function createViewPrefsQueue({
       else start(write);
     },
     busy: () => inFlight || pending !== null,
-    confirmed: () => cloneViewPrefs(confirmed),
+    confirmed: () => clone(confirmed),
     adoptConfirmed(prefs) {
       if (inFlight || pending) return false;
-      confirmed = cloneViewPrefs(prefs);
+      confirmed = clone(prefs);
       return true;
     },
   };
 }
+
+export const createViewPrefsQueue = (handlers: QueueHandlers<ViewPrefs>): ViewPrefsQueue => createPrefsQueue({ ...handlers, empty: emptyViewPrefs, clone: cloneViewPrefs });

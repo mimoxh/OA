@@ -64,6 +64,28 @@ export default async function Page({ searchParams }: PageProps<"/crm/customers">
 }
 ```
 
+## 业务列表：列设置与 CSV 导出
+
+客户、销售订单、发票、库存四张列表的列、筛选和取数定义在 `src/lib/lists/<列表>.ts`，页面、列设置和导出都从这里取，登记在 `registry.ts`。
+
+- 新增一列：在列表定义里加一项，写明 `kind`；受权限限制的列写 `requires`，没有该权限的人在表格、列设置和导出里都看不到它，对应的值还要在读取函数里按权限返回 `null`。单元格需要链接或状态点时，在页面的 `cells` 里按列 id 加一项，否则按类型显示文字。
+- 个人列设置存在 `BaseView`，id 为 `prefs:list:<列表>:<用户>`，`tableKind` 为 `list`。不要把 `list` 加进 `TABLE_KINDS`，那会让它出现在多维表格里。
+- 导出 `GET /api/lists/<列表>/export`：按当前筛选、当前可见列及顺序输出，单次最多 20000 行，写审计日志。数字列输出原始数值（`-2` 仍是 `-2`）；文本列以 `=`、`+`、`-`、`@` 开头时加单引号，防止被表格软件当成公式。
+- 导出权限点是 `crm:export`、`erp:export`、`finance:export`、`wms:export`。全新安装时，经理有全部四项，仓库有 `wms:export`，财务有 `finance:export`，销售没有。
+
+**发布说明要写明**：
+
+- 仍用旧版 `<模块>:edit` 权限的角色，升级后自动获得对应模块的导出权限；不希望他们导出的，请在「设置 · 角色权限」里取消「导出」。
+- 已经保存为新版权限的角色不会自动获得导出权限，需要手动勾选。
+- 库存列表新增「成本价」「库存金额」两列，有「查看成本价」权限的成员默认能看到。
+- 「设置 · 公司信息」可以填写公司名称，印在审批单、采购单、销售单和拣货单的抬头；不填则不显示。
+
+## 打印单据
+
+- 详情页放一份 `PrintSheet`（`src/components/print/print-sheet.tsx`），用 `PrintButton` 调用浏览器打印。打印样式只写在这个组件里，页面不要自己写 `@media print`。样板：`src/app/(app)/erp/purchase/[id]/purchase-print.tsx`。
+- 打印内容会随页面下发到浏览器，看不到的金额必须在服务端去掉，并用 `PrintNote` 注明「本打印件不含单价与金额。」。
+- 抬头传 `getCompanyName(db)`（`src/lib/company.ts`）。`AppSetting` 没有存值的列，公司名称写在 `key` 里：`company-name:<名称>`，最多一行；读写都走这个文件。
+
 ## 数据修改
 
 - 每个模块一个 `actions.ts`（`"use server"`），每个导出函数都通过 `runAction("crm:write", async (user) => { ... })` 包装，用 zod 校验输入，修改后 `revalidatePath(...)`。抛出的 `Error` 文案（中文）会直接提示给用户。

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
+import { getCompanyName } from "@/lib/company";
 import { canAccessSales } from "@/lib/auth/scope-guard";
 import { formatDate, formatDateTime, formatMoney, formatNumber } from "@/lib/format";
 import { OPPORTUNITY_STAGE, OUTBOUND_STATUS, SALES_STATUS, TRANSPORT_STATUS } from "@/lib/labels";
@@ -16,6 +17,8 @@ import { ActionButton } from "@/components/erp/action-button";
 import { AuditTimeline } from "@/components/erp/audit-timeline";
 import { StatusSteps } from "@/components/erp/status-steps";
 import { InvoicePayments } from "@/components/finance/invoice-payments";
+import { PrintButton } from "@/components/print/print-portal";
+import { SalesPrint } from "./sales-print";
 import { cancelSales, confirmSales, deleteSalesOrder } from "@/app/(app)/erp/actions";
 
 export default async function SalesDetailPage({ params }: PageProps<"/erp/sales/[id]">) {
@@ -39,11 +42,12 @@ export default async function SalesDetailPage({ params }: PageProps<"/erp/sales/
     },
   });
   if (!so || !(await canAccessSales(db, user, id))) notFound();
-  const [logs, inventories] = await Promise.all([
+  const [logs, inventories, company] = await Promise.all([
     db.auditLog.findMany({ where: { entityType: "sales_order", entityId: so.id }, include: { user: true }, orderBy: { createdAt: "desc" } }),
     so.status === "DRAFT"
       ? db.inventory.findMany({ where: { warehouseId: so.warehouseId, productId: { in: so.items.map((i) => i.productId) } } })
       : Promise.resolve([]),
+    getCompanyName(db),
   ]);
   const avail = new Map(inventories.map((i) => [i.productId, i.quantity - i.reservedQty]));
   const shortage = so.status === "DRAFT" ? so.items.filter((i) => (avail.get(i.productId) ?? 0) < i.quantity) : [];
@@ -101,7 +105,16 @@ export default async function SalesDetailPage({ params }: PageProps<"/erp/sales/
 
   return (
     <>
-      <TopBar crumbs={[{ label: "ERP 企业资源", href: "/erp" }, { label: "销售订单", href: "/erp/sales" }, { label: so.no }]} actions={actions} />
+      <TopBar
+        crumbs={[{ label: "ERP 企业资源", href: "/erp" }, { label: "销售订单", href: "/erp/sales" }, { label: so.no }]}
+        actions={
+          <>
+            <PrintButton className="max-md:hidden" />
+            {actions}
+          </>
+        }
+      />
+      <SalesPrint so={so} company={company} />
       <Page>
         <PageHeader
           icon="🧾"

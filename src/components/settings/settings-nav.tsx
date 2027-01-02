@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bot, Building, KeyRound, LayoutGrid, PackageCheck, ScrollText, Sparkles, UserRound, Users, Workflow } from "lucide-react";
+import { Bot, Building, Building2, KeyRound, LayoutGrid, PackageCheck, ScrollText, Sparkles, UserRound, Users, Workflow } from "lucide-react";
 import type { ReactNode } from "react";
 import { AI_SERVICES_LABEL, AI_SERVICES_URL, BOT_SETTINGS_LABEL, BOT_SETTINGS_PATH, canOpenAiSettings } from "@/lib/bots/settings-shared";
 import { hasPermission, SETTINGS_ADMIN_PAGES } from "@/lib/permissions";
@@ -15,6 +15,7 @@ const ICONS: Record<string, ReactNode> = {
   "/settings/departments": <Building />,
   "/settings/roles": <KeyRound />,
   "/settings/apps": <LayoutGrid />,
+  "/settings/company": <Building2 />,
   [UPDATE_PAGE]: <PackageCheck />,
   "/settings/audit": <ScrollText />,
 };

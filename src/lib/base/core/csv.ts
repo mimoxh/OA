@@ -73,6 +73,15 @@ function escapeCsvCell(value: string): string {
   return safe;
 }
 
+/** 数字原样写，负数不加引号，Excel 里能直接求和；null 写成空 */
+export type CsvCell = string | number | null;
+
+/** 按类型写单元格的 CSV：UTF-8 BOM、CRLF，只有文字做公式防护 */
+export function serializeCsv(header: readonly string[], rows: readonly (readonly CsvCell[])[]): string {
+  const cell = (v: CsvCell) => (v === null ? "" : typeof v === "number" ? String(v) : escapeCsvCell(v));
+  return "\uFEFF" + [header, ...rows].map((r) => r.map(cell).join(",")).join("\r\n");
+}
+
 export function serializeDatabaseCsv(
   properties: readonly FieldDefinition[],
   rows: readonly DatabaseRow[],

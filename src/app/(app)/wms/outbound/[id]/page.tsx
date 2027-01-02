@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { db } from "@/lib/db";
 import { can, requireUser } from "@/lib/auth/dal";
+import { getCompanyName } from "@/lib/company";
 import { formatDateTime, formatNumber } from "@/lib/format";
 import { OUTBOUND_STATUS, OUTBOUND_TYPE, SALES_STATUS, TRANSPORT_STATUS } from "@/lib/labels";
 import { StatusBadge } from "@/components/ui/badge";
@@ -12,15 +13,7 @@ import { MovementTable, movementInclude } from "@/components/wms/movement-table"
 import { OutboundActions } from "@/components/wms/outbound-forms";
 import { Steps } from "@/components/wms/steps";
 import { cn } from "@/lib/utils";
-
-const PRINT_CSS = `
-@media print {
-  @page { margin: 14mm; }
-  body * { visibility: hidden !important; }
-  #pick-list, #pick-list * { visibility: visible !important; }
-  #pick-list { display: block !important; position: absolute; left: 0; top: 0; width: 100%; }
-}
-`;
+import { PickList } from "./pick-list";
 
 export default async function OutboundDetailPage({ params }: PageProps<"/wms/outbound/[id]">) {
   const { id } = await params;
@@ -38,12 +31,13 @@ export default async function OutboundDetailPage({ params }: PageProps<"/wms/out
   });
   if (!order) notFound();
 
-  const [inventories, movements] = await Promise.all([
+  const [inventories, movements, company] = await Promise.all([
     db.inventory.findMany({
       where: { warehouseId: order.warehouseId, productId: { in: order.items.map((i) => i.productId) } },
       include: { location: { select: { code: true, zone: true } } },
     }),
     db.stockMovement.findMany({ where: { refType: "outbound", refId: order.id }, orderBy: { createdAt: "asc" }, include: movementInclude }),
+    getCompanyName(db),
   ]);
   const invMap = new Map(inventories.map((i) => [i.productId, i]));
   const open = order.status === "PENDING" || order.status === "PICKING";
@@ -53,11 +47,11 @@ export default async function OutboundDetailPage({ params }: PageProps<"/wms/out
 
   return (
     <>
-      <style>{PRINT_CSS}</style>
       <TopBar
         crumbs={[{ label: "WMS 仓储", href: "/wms" }, { label: "出库单", href: "/wms/outbound" }, { label: order.no }]}
         actions={<OutboundActions id={order.id} status={order.status} type={order.type} canEdit={canEdit} />}
       />
+      <PickList order={order} locations={new Map(inventories.map((i) => [i.productId, i.location?.code ?? ""]))} company={company} />
       <Page>
         <PageHeader
           icon="📤"
@@ -185,61 +179,6 @@ export default async function OutboundDetailPage({ params }: PageProps<"/wms/out
           </Section>
         )}
       </Page>
-
-      <div id="pick-list" className="hidden bg-canvas p-2 text-[12px] text-black">
-        <div className="flex items-end justify-between border-b-2 border-black pb-2">
-          <div>
-            <div className="text-xl font-bold">拣货单</div>
-            <div className="mt-1">
-              {order.warehouse.name}（<span className="font-mono">{order.warehouse.code}</span>）
-            </div>
-          </div>
-          <div className="text-right">
-            <div className="text-base font-semibold font-mono">{order.no}</div>
-            <div>打印时间：{formatDateTime(new Date())}</div>
-          </div>
-        </div>
-        <div className="mt-2 grid grid-cols-2 gap-1">
-          <div>类型：{OUTBOUND_TYPE[order.type].label}</div>
-          <div>状态：{OUTBOUND_STATUS[order.status].label}</div>
-          <div>关联销售单：<span className="font-mono">{order.salesOrder?.no ?? "—"}</span></div>
-          <div>客户：{order.salesOrder?.customer.name ?? "—"}</div>
-          <div className="col-span-2">收货地址：{order.salesOrder?.shippingAddress ?? "—"}</div>
-          <div className="col-span-2">备注：{order.remark ?? "—"}</div>
-        </div>
-        <table className="mt-3 w-full border-collapse">
-          <thead>
-            <tr>
-              {["序号", "库位", "SKU", "产品", "数量", "单位", "实拣", "签字"].map((h) => (
-                <th key={h} className="border border-black px-1.5 py-1 text-left font-semibold">
-                  {h}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {[...order.items]
-              .sort((a, b) => (invMap.get(a.productId)?.location?.code ?? "").localeCompare(invMap.get(b.productId)?.location?.code ?? ""))
-              .map((i, idx) => (
-                <tr key={i.id}>
-                  <td className="border border-black px-1.5 py-1">{idx + 1}</td>
-                  <td className="border border-black px-1.5 py-1 font-mono">{invMap.get(i.productId)?.location?.code ?? ""}</td>
-                  <td className="border border-black px-1.5 py-1 font-mono">{i.product.sku}</td>
-                  <td className="border border-black px-1.5 py-1">{i.product.name}</td>
-                  <td className="border border-black px-1.5 py-1 text-right">{i.quantity}</td>
-                  <td className="border border-black px-1.5 py-1">{i.product.unit}</td>
-                  <td className="w-16 border border-black px-1.5 py-1" />
-                  <td className="w-20 border border-black px-1.5 py-1" />
-                </tr>
-              ))}
-          </tbody>
-        </table>
-        <div className="mt-6 grid grid-cols-3 gap-4">
-          <div>拣货人：________________</div>
-          <div>复核人：________________</div>
-          <div>日期：________________</div>
-        </div>
-      </div>
     </>
   );
 }
