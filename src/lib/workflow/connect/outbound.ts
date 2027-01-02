@@ -11,7 +11,7 @@ import { lookup } from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
 import { isIP, type LookupFunction } from "node:net";
-import { isLinkLocalAddress, isMetadataAddress, isMetadataHost, isPrivateAddress, isPrivateHostname, type ResolveHost } from "@/lib/im/webhook-crypto";
+import { isFakeIp, isLinkLocalAddress, isMetadataAddress, isMetadataHost, isPrivateAddress, isPrivateHostname, type ResolveHost } from "@/lib/im/webhook-crypto";
 import { parseUrlBounded } from "@/lib/url/bounded";
 
 export const OUTBOUND_MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -19,8 +19,10 @@ export const OUTBOUND_MAX_HEADER_BYTES = 16 * 1024;
 export const OUTBOUND_TIMEOUT_MS = 30_000;
 
 const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
+/** 只有日历同步能用的 WebDAV 方法，工作流的 HTTP 节点不开放 */
+const WEBDAV_METHODS = new Set(["PROPFIND", "REPORT"]);
 /** 这些状态码的 Response 不能带响应体 */
-const NULL_BODY_STATUS = new Set([204, 205]);
+const NULL_BODY_STATUS = new Set([204, 205, 304]);
 /** 由本模块决定的请求头，调用方传入的值会被丢弃 */
 const CONTROLLED_HEADERS = new Set(["host", "connection", "keep-alive", "content-length", "transfer-encoding", "te", "trailer", "upgrade", "expect", "accept-encoding"]);
 
@@ -64,15 +66,19 @@ export type OutboundOptions = {
   ca?: string;
   /** 代替系统 DNS；结果同样要通过校验 */
   resolve?: ResolveHost;
+  /** 允许 PROPFIND 与 REPORT，并把重定向响应交给调用方判断，仍不自动跟随 */
+  webdav?: boolean;
+  /** 放行代理软件的 FakeIP 网段（198.18.0.0/15）。只能用于代码里写死的公网主机，不能用于用户填写的地址 */
+  allowFakeIp?: boolean;
 };
 
 const targetOf = (url: URL) => `${url.protocol}//${url.host}`;
 /** 去掉 IPv6 的方括号与末尾的点 */
 export const hostOf = (url: URL) => url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
 
-function assertAddress(ip: string, target: string, allowPrivate: boolean): void {
+function assertAddress(ip: string, target: string, allowPrivate: boolean, allowFakeIp = false): void {
   if (isMetadataAddress(ip) || isLinkLocalAddress(ip)) throw new WorkflowOutboundError("address_blocked", `${target} 指向云元数据或链路本地地址，已拦截（该限制不可放行）`);
-  if (!allowPrivate && isPrivateAddress(ip)) throw new WorkflowOutboundError("address_blocked", `${target} 指向内网、环回或保留地址，已拦截。如果是可信的内网服务，请管理员在连接中允许访问内网`);
+  if (!allowPrivate && isPrivateAddress(ip) && !(allowFakeIp && isFakeIp(ip))) throw new WorkflowOutboundError("address_blocked", `${target} 指向内网、环回或保留地址，已拦截。如果是可信的内网服务，请管理员在连接中允许访问内网`);
 }
 
 /** 不查 DNS 的主机校验，外部数据库也用它；target 只用于报错 */
@@ -97,7 +103,7 @@ type Address = { address: string; family: number };
 const systemResolve: ResolveHost = (host) => lookup(host, { all: true, verbatim: true });
 
 /** 解析一次并校验全部结果；host 须先经过 assertOutboundHost。连接必须固定到返回的地址，见 pinnedLookup */
-export async function resolveOutboundHost(host: string, target: string, options: Pick<OutboundOptions, "allowPrivateNetwork" | "resolve">): Promise<Address[]> {
+export async function resolveOutboundHost(host: string, target: string, options: Pick<OutboundOptions, "allowPrivateNetwork" | "resolve" | "allowFakeIp">): Promise<Address[]> {
   if (isIP(host)) return [{ address: host, family: isIP(host) }];
   let found: Address[];
   try {
@@ -106,7 +112,7 @@ export async function resolveOutboundHost(host: string, target: string, options:
     throw new WorkflowOutboundError("dns_failed", `${target} 域名解析失败${errorCode(e)}`);
   }
   if (!found.length) throw new WorkflowOutboundError("dns_failed", `${target} 域名没有解析到任何地址`);
-  for (const { address } of found) assertAddress(address, target, !!options.allowPrivateNetwork);
+  for (const { address } of found) assertAddress(address, target, !!options.allowPrivateNetwork, options.allowFakeIp);
   return found.map(({ address }) => ({ address, family: isIP(address) }));
 }
 
@@ -134,10 +140,10 @@ function connectionError(e: unknown, target: string): WorkflowOutboundError {
 type PreparedRequest = { method: string; headers: Record<string, string>; body: Uint8Array | null; signal: AbortSignal | null };
 
 /** 借标准 Request 解析 init 的各种写法。用占位地址，避免平台的报错带出真实地址 */
-async function prepareRequest(input: string | URL | Request, init: RequestInit): Promise<PreparedRequest> {
+async function prepareRequest(input: string | URL | Request, init: RequestInit, webdav = false): Promise<PreparedRequest> {
   const source = input instanceof Request ? input : null;
   const method = (init.method ?? source?.method ?? "GET").toUpperCase();
-  if (!METHODS.has(method)) throw new WorkflowOutboundError("invalid_request", "不支持的请求方法");
+  if (!METHODS.has(method) && !(webdav && WEBDAV_METHODS.has(method))) throw new WorkflowOutboundError("invalid_request", "不支持的请求方法");
   const signal = init.signal === undefined ? (source?.signal ?? null) : init.signal;
   signal?.throwIfAborted();
   try {
@@ -163,9 +169,9 @@ function responseHeaders(res: http.IncomingMessage): Headers {
 }
 
 /** 响应头阶段的检查，返回不应继续读取的原因 */
-function rejectResponse(res: http.IncomingMessage, method: string, target: string): WorkflowOutboundError | null {
+function rejectResponse(res: http.IncomingMessage, method: string, target: string, webdav = false): WorkflowOutboundError | null {
   const status = res.statusCode ?? 0;
-  if (status >= 300 && status < 400) return new WorkflowOutboundError("redirect_blocked", `${target} 返回了重定向（${status}），工作流不跟随重定向，请直接填写最终地址`);
+  if (status >= 300 && status < 400 && !webdav) return new WorkflowOutboundError("redirect_blocked", `${target} 返回了重定向（${status}），工作流不跟随重定向，请直接填写最终地址`);
   if (status < 200 || status > 599) return new WorkflowOutboundError("unsupported_response", `${target} 返回了无法识别的状态码`);
   if (method === "HEAD") return null;
   const encoding = res.headers["content-encoding"]?.trim().toLowerCase();
@@ -185,7 +191,7 @@ export async function workflowSafeFetch(input: string | URL | Request, init: Req
   if (!(timeoutMs > 0 && timeoutMs <= OUTBOUND_TIMEOUT_MS)) throw new WorkflowOutboundError("invalid_request", `超时时间须在 ${OUTBOUND_TIMEOUT_MS / 1000} 秒以内`);
   const url = assertOutboundUrl(input instanceof Request ? input.url : String(input), !!options.allowPrivateNetwork);
   const target = targetOf(url);
-  const request = await prepareRequest(input, init);
+  const request = await prepareRequest(input, init, options.webdav);
   request.signal?.throwIfAborted();
 
   return new Promise<Response>((resolve, reject) => {
@@ -216,7 +222,7 @@ export async function workflowSafeFetch(input: string | URL | Request, init: Req
     const onResponse = (res: http.IncomingMessage) => {
       res.on("error", (e) => fail(connectionError(e, target)));
       if (settled) return void res.destroy();
-      const rejected = rejectResponse(res, request.method, target);
+      const rejected = rejectResponse(res, request.method, target, options.webdav);
       if (rejected) return fail(rejected);
 
       const status = res.statusCode ?? 0;

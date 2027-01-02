@@ -1,7 +1,7 @@
 /**
  * 容器 / NAS 单端口独立运行入口（由 scripts/docker/bundle-server.mjs 打包为 oa-standalone.mjs）。
  * 单 Node 进程内统一运行：
- *   对外网关（默认 0.0.0.0:3000）→ Next standalone / Hocuspocus 协同 / Realtime WS（内部 127.0.0.1 随机端口）
+ *   对外网关（默认 0.0.0.0:3000）→ Next standalone / Hocuspocus 协同 / Realtime WS / CalDAV（内部 127.0.0.1 随机端口）
  *
  * 特性：
  * - 内部管理端口与 /publish、/restore、/broadcast 等接口仅监听 127.0.0.1，不对外暴露；
@@ -98,19 +98,21 @@ async function main() {
   if (applied.length) log("已执行数据库迁移：", applied.join(", "));
   else log("数据库结构已是最新（SQLite WAL 模式）");
 
-  const [nextPort, collabPort, rtPort] = await freePorts(3);
-  const runtimeEnv = buildStandaloneRuntimeEnv(cfg, { nextPort, collabPort, rtPort }, auth.secret, process.env);
+  const [nextPort, collabPort, rtPort, caldavPort] = await freePorts(4);
+  const runtimeEnv = buildStandaloneRuntimeEnv(cfg, { nextPort, collabPort, rtPort, caldavPort }, auth.secret, process.env);
   Object.assign(process.env, runtimeEnv);
 
-  // 先加载协同与实时服务，再启动 Next standalone（均绑定在 127.0.0.1 随机端口）
+  // 先加载协同、实时与 CalDAV 服务，再启动 Next standalone（均绑定在 127.0.0.1 随机端口）
   await import(pathToFileURL(path.join(APP_DIR, "oa-collab.mjs")).href);
   await import(pathToFileURL(path.join(APP_DIR, "oa-realtime.mjs")).href);
+  await import(pathToFileURL(path.join(APP_DIR, "oa-caldav.mjs")).href);
   createRequire(import.meta.url)(path.join(APP_DIR, "server.js"));
 
   await Promise.all([
     waitForHttp(nextPort, "/login", "Next 服务", 60_000),
     waitForHttp(collabPort, "/health", "协同服务", 30_000),
     waitForHttp(rtPort, "/health", "实时服务", 30_000),
+    waitForHttp(caldavPort, "/health", "CalDAV 服务", 30_000),
   ]);
 
   const gateway = await startGateway({
@@ -119,13 +121,15 @@ async function main() {
     nextPort,
     collabPort,
     rtPort,
+    caldavPort,
     enableControl: false,
     healthCheck: async () => {
-      const [collab, realtime] = await Promise.all([
+      const [collab, realtime, caldav] = await Promise.all([
         probeOk(`http://127.0.0.1:${collabPort}/health`),
         probeOk(`http://127.0.0.1:${rtPort}/health`),
+        probeOk(`http://127.0.0.1:${caldavPort}/health`),
       ]);
-      return { ok: collab && realtime, services: { next: true, collab, realtime } };
+      return { ok: collab && realtime && caldav, services: { next: true, collab, realtime, caldav } };
     },
   });
 

@@ -102,13 +102,14 @@ describe("standalone 环境变量解析与密钥管理", () => {
 
   it("buildStandaloneRuntimeEnv 绑定内部服务到 127.0.0.1 并默认使用同源 /collab 与 /rt", () => {
     const cfg = resolveStandaloneConfig({ OA_DATA_DIR: "/data" }, "/app", "/app");
-    const env = buildStandaloneRuntimeEnv(cfg, { nextPort: 40001, collabPort: 40002, rtPort: 40003 }, "sec", {});
+    const env = buildStandaloneRuntimeEnv(cfg, { nextPort: 40001, collabPort: 40002, rtPort: 40003, caldavPort: 40004 }, "sec", {});
     assert.equal(env.HOSTNAME, "127.0.0.1");
     assert.equal(env.COLLAB_HOST, "127.0.0.1");
     assert.equal(env.REALTIME_HOST, "127.0.0.1");
     assert.equal(env.PORT, "40001");
     assert.equal(env.COLLAB_PORT, "40002");
     assert.equal(env.REALTIME_PORT, "40003");
+    assert.equal(env.CALDAV_PORT, "40004");
     assert.equal(env.COLLAB_PUBLIC_URL, "/collab");
     assert.equal(env.REALTIME_PUBLIC_URL, "/rt");
     assert.equal(env.COLLAB_HTTP_URL, "http://127.0.0.1:40002");
@@ -308,7 +309,7 @@ describe("SQLite migrate：空库初始化、WAL、增量备份与 CLI 已有库
 });
 
 describe("单端口网关：反代头透传、/health 探活、禁用控制面与 WS 路由", () => {
-  it("透传 X-Forwarded-Proto/Host，暴露 /health，关闭 /__oa/* 并正确分流 /collab 与 /rt WebSocket", async () => {
+  it("透传 X-Forwarded-Proto/Host，暴露 /health，关闭 /__oa/* 并正确分流 /collab、/rt WebSocket 与 /caldav", async () => {
     const receivedHeaders: http.IncomingHttpHeaders[] = [];
     const nextSrv = http.createServer((req, res) => {
       receivedHeaders.push(req.headers);
@@ -329,7 +330,13 @@ describe("单端口网关：反代头透传、/health 探活、禁用控制面�
       ws.close();
     });
 
-    const [nextPort, collabPort, rtPort] = await Promise.all([listenServer(nextSrv), listenServer(collabSrv), listenServer(rtSrv)]);
+    const caldavSrv = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => res.writeHead(207, { "X-Service": "caldav" }).end(JSON.stringify({ method: req.method, url: req.url, depth: req.headers.depth, auth: req.headers.authorization, ifMatch: req.headers["if-match"], from: req.headers["x-forwarded-for"], body: Buffer.concat(chunks).toString() })));
+    });
+
+    const [nextPort, collabPort, rtPort, caldavPort] = await Promise.all([listenServer(nextSrv), listenServer(collabSrv), listenServer(rtSrv), listenServer(caldavSrv)]);
     const gwPort = await (async () => {
       const probe = http.createServer();
       const p = await listenServer(probe);
@@ -343,6 +350,7 @@ describe("单端口网关：反代头透传、/health 探活、禁用控制面�
       nextPort,
       collabPort,
       rtPort,
+      caldavPort,
       enableControl: false,
       healthCheck: async () => ({ ok: true, services: { next: true, collab: true, realtime: true } }),
     });
@@ -379,6 +387,24 @@ describe("单端口网关：反代头透传、/health 探活、禁用控制面�
         });
       assert.equal(await readWs(`ws://127.0.0.1:${gwPort}/collab?doc=abc`), "collab:/?doc=abc");
       assert.equal(await readWs(`ws://127.0.0.1:${gwPort}/rt?token=xyz`), "rt:/?token=xyz");
+
+      // 5) /caldav 与发现地址交给 CalDAV 服务：方法、请求头、请求体原样，来源地址追加在最后
+      const raw = (method: string, p: string, headers: Record<string, string> = {}, body = "") =>
+        new Promise<{ service: string | undefined; text: string }>((resolve, reject) => {
+          const req = http.request({ host: "127.0.0.1", port: gwPort, method, path: p, headers }, (res) => {
+            let text = "";
+            res.on("data", (c) => (text += String(c)));
+            res.on("end", () => resolve({ service: res.headers["x-service"] as string | undefined, text }));
+          });
+          req.on("error", reject);
+          req.end(body);
+        });
+      const dav = await raw("PROPFIND", "/caldav/calendars/me/", { Depth: "1", Authorization: "Basic eA==", "If-Match": '"v1"', "X-Forwarded-For": "9.9.9.9" }, "<x/>");
+      assert.deepEqual(JSON.parse(dav.text), { method: "PROPFIND", url: "/caldav/calendars/me/", depth: "1", auth: "Basic eA==", ifMatch: '"v1"', from: "9.9.9.9, 127.0.0.1", body: "<x/>" });
+      for (const [method, p] of [["REPORT", "/caldav/calendars/me/oa/"], ["OPTIONS", "/caldav"], ["PROPFIND", "/.well-known/caldav"], ["GET", "/caldav?x=1"], ["GET", "/caldav/../health"]]) assert.equal((await raw(method, p)).service, "caldav", `${method} ${p}`);
+      for (const p of ["/caldavx", "/x/caldav", "/.well-known/caldav/health", "/.well-known/other", "/%63aldav/"]) assert.equal((await raw("GET", p)).service, undefined, p);
+      // 各服务自己的 /health 不外露，网关的 /health 只有汇总结果
+      assert.equal((await raw("GET", "/health")).service, undefined);
     } finally {
       gw.close();
       collabWss.close();
@@ -387,6 +413,7 @@ describe("单端口网关：反代头透传、/health 探活、禁用控制面�
         new Promise((r) => nextSrv.close(r)),
         new Promise((r) => collabSrv.close(r)),
         new Promise((r) => rtSrv.close(r)),
+        new Promise((r) => caldavSrv.close(r)),
       ]);
     }
   });

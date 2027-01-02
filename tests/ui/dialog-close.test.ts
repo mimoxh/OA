@@ -52,6 +52,7 @@ const PRIMITIVE = "src/components/ui/dialog.tsx";
 /** 有 footer、但没有「取消」的弹窗：里面没有要保存的输入，或者操作点了就生效 */
 const NO_CANCEL = new Map([
   ["src/app/(app)/oa/calendar/event-dialog.tsx", "日程详情：只有接受 / 拒绝与会议入口"],
+  ["src/app/(app)/oa/calendar/sync-drawer.tsx", "一次性密钥：「我已保存」"],
   ["src/components/contacts/background-dialog.tsx", "个性化背景：选了就保存，footer 是「恢复默认」"],
   ["src/components/im/message-item.tsx", "图片预览：footer 是下载原图"],
   ["src/components/settings/ai-mcp.tsx", "一次性密钥：「我已保存」"],
@@ -88,7 +89,7 @@ describe("弹窗关闭方式", () => {
 
   it("只显示一次的密钥 / 凭据：点遮罩和 Esc 都关不掉，只能点「我已保存」", () => {
     const oneTime = dialogs.filter((el) => /我已保存/.test(el.attrs.get("footer") ?? "") || /仅显示这一次|只显示一次|无法再次查看/.test(el.attrs.get("description") ?? ""));
-    assert.deepEqual(oneTime.map((el) => el.file), ["src/components/settings/ai-mcp.tsx", "src/components/settings/webhook-bots.tsx", "src/components/workflow/workflow-webhooks-section.tsx"]);
+    assert.deepEqual(oneTime.map((el) => el.file), ["src/app/(app)/oa/calendar/sync-drawer.tsx", "src/components/settings/ai-mcp.tsx", "src/components/settings/webhook-bots.tsx", "src/components/workflow/workflow-webhooks-section.tsx"]);
     for (const el of oneTime) {
       assert.equal(el.attrs.get("unsaved"), '"acknowledge"', el.at);
       assert.match(el.attrs.get("footer") ?? "", /^\{\s*<Button variant="primary" onClick=\{onClose\}>\s*我已保存\s*<\/Button>\s*\}$/, el.at);

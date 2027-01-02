@@ -89,7 +89,7 @@ async function assertRejected(lines: readonly string[], what: string): Promise<v
 
 before(async () => {
   const [nextPort, rtPort, collabPort] = await Promise.all([listen(nextUpstream), listen(rtUpstream), listen(collabUpstream)]);
-  gateway = await startGateway({ port: 0, host: "127.0.0.1", nextPort, collabPort, rtPort, enableControl: false, healthCheck: async () => ({ ok: true }) });
+  gateway = await startGateway({ port: 0, host: "127.0.0.1", nextPort, collabPort, rtPort, caldavPort: nextPort, enableControl: false, healthCheck: async () => ({ ok: true }) });
   gatewayPort = (gateway.address() as AddressInfo).port;
 });
 

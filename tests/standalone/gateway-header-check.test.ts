@@ -44,7 +44,7 @@ async function raw(lines: readonly string[]): Promise<{ status: number; body: st
 
 before(async () => {
   const [nextPort, collabPort] = await Promise.all([listen(upstream), listen(collabUpstream)]);
-  gateway = await startGateway({ port: 0, host: "127.0.0.1", nextPort, collabPort, rtPort: collabPort, enableControl: true });
+  gateway = await startGateway({ port: 0, host: "127.0.0.1", nextPort, collabPort, rtPort: collabPort, caldavPort: nextPort, enableControl: true });
   port = (gateway.address() as AddressInfo).port;
 });
 

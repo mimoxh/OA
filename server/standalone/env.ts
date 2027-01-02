@@ -32,6 +32,7 @@ export type InternalPorts = {
   nextPort: number;
   collabPort: number;
   rtPort: number;
+  caldavPort: number;
 };
 
 const nonEmpty = (v: string | undefined): string | null => {
@@ -144,6 +145,7 @@ export function buildStandaloneRuntimeEnv(
     REALTIME_HOST: "127.0.0.1",
     REALTIME_INTERNAL_URL: `http://127.0.0.1:${ports.rtPort}`,
     REALTIME_PUBLIC_URL: nonEmpty(processEnv.REALTIME_PUBLIC_URL) ?? "/rt",
+    CALDAV_PORT: String(ports.caldavPort),
     PORT: String(ports.nextPort),
     HOSTNAME: "127.0.0.1",
   };

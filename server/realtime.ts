@@ -8,6 +8,7 @@ import { visibleBotStatuses } from "@/lib/orca/im-dm";
 import { canUseOrcaVirtualUser } from "@/lib/orca/ownership";
 import { verifyScopedToken } from "@/lib/auth/token";
 import { startProactiveScheduler } from "@/lib/ai/agent-proactive-scheduler";
+import { startCalendarSync } from "@/lib/calendar/sync-engine";
 import { startStaleOfflineCommandNotifier } from "@/lib/orca/commands";
 import { migrateLegacyPersonalTodoProjects } from "@/lib/pms/personal";
 import { STALE_CALL_MS, type BotWorkingState, type CallPeerInfo } from "@/lib/im/types";
@@ -668,6 +669,8 @@ const stopProactiveScheduler = process.env.AI_PROACTIVE_SCHEDULER === "off" ? ()
 const stopStaleOrcaNotifier = process.env.ORCA_STALE_NOTIFIER === "off" ? () => {} : startStaleOfflineCommandNotifier({ client: db, log });
 // 工作流执行器，含定时与事件触发：抢占与并发上限由数据库保证，可多实例同时运行；AI_WORKFLOW_RUNNER=off 关闭
 const stopWorkflowRunner = startWorkflowRunner({ log });
+// QQ、网易等外部日历的定时拉取与写回：同一账户由数据库条件更新抢占，可多实例同时运行；CALENDAR_SYNC=off 关闭
+const stopCalendarSync = process.env.CALENDAR_SYNC === "off" ? () => {} : startCalendarSync({ client: db, log });
 
 // 启动时把遗留「个人待办」项目里的任务迁移为独立任务（幂等，失败不影响服务）
 void migrateLegacyPersonalTodoProjects(db).catch((e) => console.error("[pms] 个人待办迁移失败", e));
@@ -731,6 +734,7 @@ async function shutdown() {
   stopProactiveScheduler();
   stopStaleOrcaNotifier();
   stopWorkflowRunner();
+  stopCalendarSync();
   stopSandbox();
   if (presenceSyncTimer) clearInterval(presenceSyncTimer);
   await Promise.allSettled([...allSockets].map((client) => leaveCallRoom(client)));

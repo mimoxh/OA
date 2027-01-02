@@ -49,6 +49,7 @@ import { countInbox } from "@/lib/inbox/pending";
 import { WORKFLOW_TODO_HREF } from "@/lib/inbox/shared";
 import { canShowOrcaNavEntry } from "@/lib/orca/guard";
 import { countOrcaAttention } from "@/lib/orca/v3/overview";
+import { myEventsWhere } from "@/lib/calendar/visibility";
 
 function greeting(h: number) {
   if (h < 6) return "夜深了";
@@ -271,7 +272,7 @@ export default async function WorkPage() {
       ? db.calendarEvent.findMany({
           where: {
             AND: [
-              { OR: [{ organizerId: user.id }, { attendees: { some: { userId: user.id } } }] },
+              myEventsWhere(user.id),
               { startAt: { lte: endOfDay(now) } },
               { endAt: { gte: startOfDay(now) } },
             ],

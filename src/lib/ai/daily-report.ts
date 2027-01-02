@@ -14,6 +14,7 @@ import { getTaskHref } from "@/lib/pms/links";
 import type { AiToolContext } from "./tools";
 import type { AssistMessage } from "./shared";
 import { dailyReportModelJson, type DailyReportData } from "./daily-report-data";
+import { myEventsWhere } from "@/lib/calendar/visibility";
 
 export type { DailyReportData } from "./daily-report-data";
 export { dailyReportText } from "./daily-report-data";
@@ -100,7 +101,7 @@ export async function collectDailyReport(ctx: AiToolContext): Promise<DailyRepor
   if (oa) {
     const todo: Prisma.ApprovalInstanceWhereInput = { status: "PENDING", tasks: { some: { approverId: user.id, status: "PENDING" } } };
     const mineToday: Prisma.CalendarEventWhereInput = {
-      AND: [{ OR: [{ organizerId: user.id }, { attendees: { some: { userId: user.id } } }] }, { startAt: { lte: dayEnd } }, { endAt: { gte: dayStart } }],
+      AND: [myEventsWhere(user.id), { startAt: { lte: dayEnd } }, { endAt: { gte: dayStart } }],
     };
     const [count, approvals, eventCount, events, unread, announcements] = await Promise.all([
       client.approvalInstance.count({ where: todo }),

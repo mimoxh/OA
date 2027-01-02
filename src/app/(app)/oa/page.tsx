@@ -2,6 +2,7 @@ import Link from "next/link";
 import { endOfDay, endOfWeek, format, isSameDay, startOfDay } from "date-fns";
 import { zhCN } from "date-fns/locale";
 import { ArrowRight, Bell, CalendarDays, ClipboardCheck, Pin, Send } from "lucide-react";
+import { myEventsWhere } from "@/lib/calendar/visibility";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/dal";
 import { parseSteps } from "@/lib/services/approval";
@@ -30,7 +31,6 @@ export default async function OaHomePage() {
   const user = await requireUser();
   const now = new Date();
   const weekEnd = endOfWeek(now, { weekStartsOn: 1 });
-  const mineEvents = { OR: [{ organizerId: user.id }, { attendees: { some: { userId: user.id } } }] };
 
   const [todo, todoCount, mine, mineCount, flows, announcements, unreadAnn, events] = await Promise.all([
     db.approvalInstance.findMany({
@@ -55,7 +55,7 @@ export default async function OaHomePage() {
     }),
     db.announcement.count({ where: { reads: { none: { userId: user.id } } } }),
     db.calendarEvent.findMany({
-      where: { AND: [mineEvents, { endAt: { gte: startOfDay(now) } }, { startAt: { lte: weekEnd } }] },
+      where: { AND: [myEventsWhere(user.id), { endAt: { gte: startOfDay(now) } }, { startAt: { lte: weekEnd } }] },
       orderBy: { startAt: "asc" },
       take: 10,
     }),

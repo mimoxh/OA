@@ -17,8 +17,9 @@
   - `/` → 转发至内部 Next.js `standalone` 服务；
   - `/collab`（WebSocket Upgrade）→ 转发至内部 Hocuspocus 文档协同服务；
   - `/rt`（WebSocket Upgrade）→ 转发至内部 Realtime 实时通信与通话信令服务；
-  - `/health` → 探活接口（校验 Next / Collab / Realtime 状态），供 Docker `HEALTHCHECK`、反向代理与 `update-oa.sh` 使用。
-- **内部安全边界**：Next / Collab / Realtime 仅监听 `127.0.0.1` 随机回环端口，内部管理接口（`/publish`、`/restore`、`/broadcast`）及桌面壳控制路由 `/__oa/*` 均不对外暴露。
+  - `/caldav` 与 `/.well-known/caldav` → 转发至内部 CalDAV 服务，手机系统日历用它读写 OA 日程；
+  - `/health` → 探活接口（校验 Next / Collab / Realtime / CalDAV 状态），供 Docker `HEALTHCHECK`、反向代理与 `update-oa.sh` 使用。
+- **内部安全边界**：Next / Collab / Realtime / CalDAV 仅监听 `127.0.0.1` 随机回环端口，内部管理接口（`/publish`、`/restore`、`/broadcast`）及桌面壳控制路由 `/__oa/*` 均不对外暴露。
 - **自动初始化与迁移**：启动时自动创建缺失的数据目录、开启 SQLite `WAL` 模式，并在检测到新版本迁移时先用 `VACUUM INTO` 自动备份到 `backups/` 再执行迁移；空库首次访问 `/login` 会自动跳转 `/setup` 创建管理员。
 
 | 硬件/资源维度 | 飞牛 N150 + 16G 实际建议 |
@@ -222,7 +223,8 @@ docker compose up -d --build
   1. **开启 WebSocket 支持**（`/collab` 与 `/rt` 均走同源 WebSocket Upgrade）；
   2. **透传 `X-Forwarded-Proto` 与 `X-Forwarded-Host`**（容器内置网关已保留上游转发头，使服务端自动签发 `wss://` 地址）；
   3. **最大请求体调至至少 `60m`**（匹配 `next.config.ts` 的 `proxyClientMaxBodySize: "60mb"`，否则大附件上传和 50 MB 文档 ZIP 导入会触发 `413`）；
-  4. **代理读写超时建议 `>= 300s`**（避免空闲长连接被反代提前断开）。
+  4. **代理读写超时建议 `>= 300s`**（避免空闲长连接被反代提前断开）；
+  5. **手机日历（CalDAV）**：放行 `PROPFIND`、`REPORT`、`PUT`、`DELETE`、`OPTIONS` 方法，原样保留 `Authorization`、`Depth`、`If-Match`、`If-None-Match` 请求头，不要对 `/caldav` 做缓存、登录跳转或路径改写。
 - **手机 App** 的 release 包只信任系统 CA，必须使用公共 CA 证书（如 Let's Encrypt 自动续期），内网场景可用 DNS-01 验证，详见 `docs/mobile/deployment.md`。
 - **手机 App 下载页** `/download/android`：在 `.env` 设置 `OA_MOBILE_DIR`（宿主机目录，只读挂载到容器 `/data/mobile`），用 `pnpm mobile:publish --dir <该目录>` 发布安装包，见 `docs/mobile/BUILD.md` §5。不设置时使用 `./nas-data/mobile`，目录为空时下载页显示「管理员还没有发布 Android 安装包」。
 
@@ -245,6 +247,24 @@ location / {
   proxy_send_timeout 3600s;
 }
 ```
+
+Nginx 默认放行全部方法与上述请求头，只要没有另外写 `limit_except` 或 `if ($request_method …)`，不用为 CalDAV 加配置。面板自带「仅允许常见方法」或 WAF 时，需要给 `/caldav` 加例外。
+
+### 手机日历与外部日历
+
+- 手机连接前先确认发现与认证正常（任何一台能访问 OA 的电脑上执行）：
+
+  ```bash
+  curl -i -X OPTIONS  https://oa.example.com/caldav/                 # 200，DAV: 1, calendar-access
+  curl -i -X PROPFIND https://oa.example.com/.well-known/caldav      # 301，Location: /caldav/
+  curl -i -X PROPFIND -H 'Depth: 0' https://oa.example.com/caldav/   # 401，带 WWW-Authenticate
+  ```
+
+  返回 `403` / `405` 说明反代拦截了方法；已填对同步密码仍是 `401`，说明反代丢掉了 `Authorization`。
+- 手机端务必使用 HTTPS：同步密码随每个请求发送，HTTP 下是明文，iOS 也可能拒绝连接。
+- 同步密码在「日程会议 → 日历联动 → 手机日历」生成，每台设备一个，不能用 OA 登录密码。
+- `.ics` 订阅地址 `/api/calendar/feed/<令牌>` 里的令牌就是凭据。反代的访问日志会记下完整地址，日志外传前请先清理；泄露后在同一页面重置。
+- QQ、网易等外部日历由服务器主动访问，容器要能访问外网 443 端口。`CALENDAR_SYNC=off` 可关闭定时同步。要连接内网的 CalDAV 服务，用 `CALENDAR_ALLOWED_HOSTS`（逗号分隔的主机名）放行；云元数据与链路本地地址始终不能访问。
 
 ---
 

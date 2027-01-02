@@ -45,6 +45,7 @@ import { AI_ACTION_DEFS, actionForLegacyTool, aiActionMeta, isAiActionName, type
 import { actionDef, actionDescription, actionParameters } from "../actions/registry";
 import { runActionCall } from "../actions/gateway";
 import { TOOL_TIMEOUT_MS } from "./limits";
+import { myEventsWhere } from "@/lib/calendar/visibility";
 
 export { loadToolContext, type AiToolChat, type AiToolContext } from "./context";
 
@@ -119,7 +120,7 @@ const IMPLS: Record<AiToolName, ToolImpl> = {
           client.calendarEvent.findMany({
             where: {
               AND: [
-                { OR: [{ organizerId: user.id }, { attendees: { some: { userId: user.id } } }] },
+                myEventsWhere(user.id),
                 { startAt: { lte: endOfDay(now) } },
                 { endAt: { gte: startOfDay(now) } },
               ],

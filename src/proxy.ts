@@ -41,5 +41,6 @@ export async function proxy(request: NextRequest) {
 export const config = {
   // 工作流的入站 Webhook 不走 proxy：由路由自己验签，请求体超过 256KB 就停止读取，不能先在这里缓冲
   // 个性化背景接口不走 proxy：这里会把请求体整份缓冲并在 60MB 处截断，而它要流式接收 100MB 图片；登录由路由自己校验
-  matcher: ["/((?!api/appearance/[^/]+$|api/users/[^/]+/background$|api/workflow/hooks/[^/]+$|_next/static|_next/image|favicon.ico|manifest\\.webmanifest|sw\\.js|.*\\.(?:png|jpg|jpeg|gif|svg|webp|ico)$).*)"],
+  // 日历订阅接口不走 proxy：手机没有登录会话，由路由校验地址里的令牌
+  matcher: ["/((?!api/appearance/[^/]+$|api/users/[^/]+/background$|api/workflow/hooks/[^/]+$|api/calendar/feed/[^/]+$|_next/static|_next/image|favicon.ico|manifest\\.webmanifest|sw\\.js|.*\\.(?:png|jpg|jpeg|gif|svg|webp|ico)$).*)"],
 };

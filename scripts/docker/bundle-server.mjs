@@ -4,6 +4,7 @@
  *   node_modules                       经 flattenPnpm 展开的扁平依赖（无跨阶段悬空符号链接）
  *   oa-standalone.mjs                  单端口网关 + 自动 WAL/迁移 + 启动入口
  *   oa-collab.mjs / oa-realtime.mjs    Hocuspocus 协同与 WebSocket 实时服务
+ *   oa-caldav.mjs                      手机日历的 CalDAV 服务
  *   oa-workflow-js.mjs / -sql.mjs      工作流代码与 SQL 节点的沙箱子进程，oa-quickjs.wasm 须在同一目录
  *   migrations/*.sql                   SQLite 迁移脚本
  *   scripts/orca/sync-catalog.mjs      Orca 目录同步脚本（供设置页一键下载）
@@ -173,6 +174,7 @@ await esbuild.build({
     "oa-standalone": "server/standalone/main.ts",
     "oa-collab": "server/collab.ts",
     "oa-realtime": "server/realtime.ts",
+    "oa-caldav": "server/caldav.ts",
     ...SANDBOX_ENTRIES,
   },
   outdir: OUT,

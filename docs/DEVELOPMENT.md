@@ -25,6 +25,7 @@ prisma/schema.prisma          全部数据模型（不要随意修改，需要�
 prisma/seed/base.ts           基础数据（用户、角色、部门、科目、流程、仓库、产品、客户…）
 prisma/seed/modules/*.ts      各模块示例业务数据
 server/collab.ts              Hocuspocus 实时协同服务（端口 1234）
+server/caldav.ts              手机日历的 CalDAV 服务（端口 1236，只监听 127.0.0.1）
 src/lib/db.ts                 Prisma 客户端，Tx 类型
 src/lib/auth/*                会话（JWT Cookie）、getCurrentUser / requireUser / requirePermission
 src/lib/permissions.ts        权限点：<module>:view 加按职责拆分的动作（如 crm:write / crm:manage），任一动作隐含 view；admin 为超级管理员
@@ -125,7 +126,7 @@ export default async function Page({ searchParams }: PageProps<"/crm/customers">
 ```bash
 pnpm install
 pnpm db:reset      # 重建数据库并写入示例数据
-pnpm dev           # web: http://localhost:3000，协同: ws://localhost:1234，实时: ws://localhost:1235
+pnpm dev           # web: http://localhost:3000，协同: ws://localhost:1234，实时: ws://localhost:1235，CalDAV: http://127.0.0.1:1236
 ```
 
 演示账号密码均为 `123456`：admin@demo.com、ceo@demo.com、sales@demo.com、buyer@demo.com、wh@demo.com、dispatch@demo.com、driver@demo.com、pm@demo.com、dev@demo.com、finance@demo.com。
@@ -216,6 +217,18 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 - 清理过期的节点输入输出：先看日志里报告的条数，再设 `AI_WORKFLOW_RETENTION=purge`，见下面的环境变量表。
 - `pnpm typecheck` 与两个打包脚本（`docker:bundle-server`、`desktop:bundle-server`）自带 4 GB 堆上限，不用手动设 `NODE_OPTIONS`；自己设了 `--max-old-space-size` 时，打包脚本以你的为准（`scripts/build-heap.mjs`）。
 
+## 日历同步
+
+- 代码在 `src/lib/calendar/`：`ics.ts` 与 `recurrence.ts` 处理格式；`caldav-server.ts` + `phone.ts` 是手机一侧（OA 作服务端）；`adapters/` + `sync-engine.ts` + `sync-apply.ts` 是 QQ、网易等外部账户一侧（OA 作客户端）。二期的 Google、Outlook、飞书、钉钉各实现一个 `CalendarAdapter`，在 `adapters/index.ts` 登记。
+- 读日程一律用 `myEventsWhere`（`visibility.ts`）：删除日程是软删除，漏掉 `deletedAt` 会让已取消的日程重新出现。改日程一律经 `calendar-service.ts`，它负责版本号、写回队列和通知。
+- 两边都改过时留最后修改的一边，并记一条冲突；手机带旧版本号且没有可信修改时间时返回 `412`。时间相同时取 OA。
+- `sourceAccountId` 不为空的日程是本人从手机或外部账户带进来的，超级管理员也不能查看或修改；外部账户里的日程不能添加 OA 参会人。
+- 参会人在手机或外部日历里删除别人的会议，只算本人拒绝。移除外部账户时，OA 里导入的日程软删除，对方日历不动。
+- 保留时间：映射墓碑和同步记录 90 天，已删除的日程 180 天（`cleanupCalendar`，每天一次）。
+- 表在迁移 `0051`，手写的纯增量 SQL：`CalendarEvent` 只加可空列或带默认值的列，并回填 `uid` 与 `updatedAt`。Prisma 自动生成的差异会重建 `CalendarEvent`，以后改这张表也要手写。`sourceAccountId` 因此没有外键。
+- 本地调试 CalDAV 直接连 `1236`：`curl -X PROPFIND -H 'Depth: 1' -u 'admin@demo.com:<同步密码>' http://127.0.0.1:1236/caldav/calendars/me/`。`next dev` 的 3000 端口不转发 `/caldav`，手机联调要用一体包（网关）或自己架反代。
+- 测试在 `tests/calendar/`，外部服务用 `fake-caldav.ts` 模拟。QQ 与网易的真实行为要用真账号核对。
+
 ## IM / 实时架构
 
 写入路径：Server Action（`runAction` 包 `withRealtimeBuffer`）→ 事务内 `queueEvent` 暂存事件 → 事务提交后 `flush()` → `publish()` → 实时服务 → 在线客户端。数据库是唯一事实源；客户端断线后按 `seq` 重新拉取补齐，事件只做「刷新提示」。
@@ -272,6 +285,9 @@ Cookie 按主机名隔离、不分端口：用 `http://127.0.0.1:<port>` 打开�
 | `WORKFLOW_JS` | 开启 | 设为 `off` 时工作流的 JS 脚本节点不能执行，节点报「已停用」，其他节点不受影响 |
 | `WORKFLOW_SQL_OA` | 开启 | 设为 `off` 时工作流的 SQL 节点不能查询 OA 自身库，节点报「已停用」，其他节点不受影响 |
 | `WORKFLOW_SQL_EXTERNAL` | 开启 | 设为 `off` 时工作流的 SQL 节点不能连接外部数据库，节点报「已停用」，其他节点不受影响 |
+| `CALDAV_PORT` | `1236` | CalDAV 服务端口，只监听 `127.0.0.1`；一体包里由网关分配随机端口 |
+| `CALENDAR_SYNC` | 开启 | 设为 `off` 时实时服务不再定时拉取和写回外部日历，也不清理过期的同步记录；手机 CalDAV 与页面上的「立即同步」不受影响 |
+| `CALENDAR_ALLOWED_HOSTS` | 未设置 | 允许用户连接的内网 CalDAV 主机，逗号分隔，写法同 `WEBHOOK_ALLOWED_HOSTS`；只有这里的主机可以是内网地址或用 http。云元数据与链路本地地址始终拦截 |
 | `OA_UPDATE_*` / `OA_UPDATER_*` / `OA_IMAGE_*` | 未设置 | 新版本检查、一键更新与镜像构建信息（`src/lib/update/`，配置见 `docs/NAS_DEPLOY.md` 7.5）。后台检查只在带 `OA_IMAGE_COMMIT` 的生产镜像里默认开启，由 `src/instrumentation.ts` 启动 |
 
 `docker-compose.yml` 提供可选的 `redis:7` 与 `postgres:16`（默认开发不需要启动）。

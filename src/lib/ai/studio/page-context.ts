@@ -26,6 +26,7 @@ import { formatMoney } from "@/lib/format";
 import { allowed, clip, dateText, timeText } from "../actions/domains/common";
 import type { AiToolContext } from "../tools/context";
 import { DOC_KIND_META, PAGE_ENTITY_META, PAGE_LIST_TYPES, type PageContextChip, type PageEntityType, type PagePointer } from "./shared";
+import { myEventsWhere } from "@/lib/calendar/visibility";
 
 /** 注入提示词的摘要上限（字符） */
 export const PAGE_SUMMARY_MAX = 2400;
@@ -349,7 +350,7 @@ async function resolveCalendar(ctx: AiToolContext): Promise<Resolved | null> {
   const now = ctx.now ?? new Date();
   const events = await ctx.client.calendarEvent.findMany({
     where: {
-      AND: [{ OR: [{ organizerId: ctx.user.id }, { attendees: { some: { userId: ctx.user.id } } }] }, { startAt: { lte: endOfDay(addDays(now, 6)) } }, { endAt: { gte: startOfDay(now) } }],
+      AND: [myEventsWhere(ctx.user.id), { startAt: { lte: endOfDay(addDays(now, 6)) } }, { endAt: { gte: startOfDay(now) } }],
     },
     orderBy: { startAt: "asc" },
     take: 12,
@@ -381,7 +382,7 @@ async function resolveWorkbench(ctx: AiToolContext): Promise<Resolved | null> {
     const [todo, events] = await Promise.all([
       ctx.client.approvalInstance.count({ where: { status: "PENDING", tasks: { some: { approverId: ctx.user.id, status: "PENDING" } } } }),
       ctx.client.calendarEvent.findMany({
-        where: { AND: [{ OR: [{ organizerId: ctx.user.id }, { attendees: { some: { userId: ctx.user.id } } }] }, { startAt: { lte: endOfDay(now) } }, { endAt: { gte: startOfDay(now) } }] },
+        where: { AND: [myEventsWhere(ctx.user.id), { startAt: { lte: endOfDay(now) } }, { endAt: { gte: startOfDay(now) } }] },
         orderBy: { startAt: "asc" },
         take: 6,
         select: { title: true, startAt: true },

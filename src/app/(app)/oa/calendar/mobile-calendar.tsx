@@ -18,6 +18,7 @@ import { zhCN } from "date-fns/locale";
 import { ChevronLeft, ChevronRight, MapPin, MoreHorizontal, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { CalEvent } from "./event-dialog";
+import { EventMark } from "./event-mark";
 
 export type CalendarViewKind = "month" | "week" | "day" | "list";
 export type ParsedEvent = CalEvent & { start: Date; end: Date; multiDay: boolean };
@@ -254,6 +255,7 @@ function EventRow({
           <span className={cn("block truncate text-[15px] font-medium text-ink", declined && "line-through", pending && "italic")}>{e.title}</span>
           <span className="mt-0.5 flex items-center gap-2 text-[13px] text-ink-2">
             <span className="shrink-0 tabular-nums">{timeText(e, day)}</span>
+            <EventMark event={e} />
             {e.location && (
               <span className="flex min-w-0 items-center gap-0.5 truncate">
                 <MapPin className="size-3 shrink-0" />

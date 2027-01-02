@@ -2,7 +2,7 @@
  * 构建桌面一体包的内置服务端，输出到 desktop/src-tauri/resources/server：
  *   node.exe                 与构建机相同版本的 Node（better-sqlite3 原生模块按它的 ABI 编译）
  *   app/server.js …          Next standalone（目录联接已展开为真实文件，可随安装包移动）
- *   app/oa-server.mjs        网关 + 迁移 + 启动入口；oa-collab.mjs / oa-realtime.mjs 为协同与实时服务
+ *   app/oa-server.mjs        网关 + 迁移 + 启动入口；oa-collab.mjs / oa-realtime.mjs / oa-caldav.mjs 为协同、实时与 CalDAV 服务
  *   app/oa-workflow-*.mjs    工作流沙箱子进程，用同一个 node.exe 启动；oa-quickjs.wasm 须在同一目录
  *   app/migrations/*.sql     数据库迁移
  * 由 desktop 的 build 脚本在 tauri build 之前调用。
@@ -119,6 +119,7 @@ await esbuild.build({
     "oa-server": "server/desktop/main.ts",
     "oa-collab": "server/collab.ts",
     "oa-realtime": "server/realtime.ts",
+    "oa-caldav": "server/caldav.ts",
     ...SANDBOX_ENTRIES,
   },
   outdir: APP,
