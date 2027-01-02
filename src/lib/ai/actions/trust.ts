@@ -44,7 +44,7 @@ export class TrustPolicyError extends Error {}
 /** 当前调用可用的信任规则；不满足任一条件（无人值守、工作流运行、不在会话中、外部 Agent 操作工作流、L3 / 不可信任的动作、未开启）返回 null */
 export async function activeTrustRule(ctx: AiToolContext, actionName: string): Promise<TrustRule | null> {
   if (isUnattendedContext(ctx) || ctx.source === "workflow" || !ctx.chat || !isTrustableAction(actionName)) return null;
-  if (ctx.source === "mcp" && isWorkflowToolAction(actionName)) return null;
+  if ((ctx.source === "mcp" || ctx.source === "api") && isWorkflowToolAction(actionName)) return null;
   const row = await ctx.client.aiTrustPolicy.findUnique({ where: { userId_actionName: { userId: ctx.user.id, actionName } } });
   return row?.autoApprove ? { id: row.id, maxPerMinute: clampTrustRate(row.maxPerMinute) } : null;
 }

@@ -7,12 +7,13 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { NextRequest } from "next/server";
 import { WORKFLOW_TOOL_ACTIONS, type AiActionName } from "@/lib/ai/actions/catalog";
 import { undoActionDraft } from "@/lib/ai/actions/gateway";
-import { setTrustPolicy } from "@/lib/ai/actions/trust";
+import { activeTrustRule, setTrustPolicy } from "@/lib/ai/actions/trust";
 import { createAgent, createAgentSchema, createProvider, createProviderSchema } from "@/lib/ai/admin";
 import { confirmDraft } from "@/lib/ai/drafts";
 import { handleMcpHttp, issueMcpCredential, issueMcpGrant, MCP_GRANT_TTL_MS, revokeMcpGrant } from "@/lib/ai/mcp";
 import { resetRateLimits } from "@/lib/ai/rate-limit";
 import { AI_CAPABILITY_NAMES } from "@/lib/ai/shared";
+import { encryptApiKey } from "@/lib/ai/secret";
 import { loadPendingInbox } from "@/lib/ai/studio/center";
 import { loadAiViewer } from "@/lib/ai/visibility";
 import { SESSION_COOKIE, signSessionToken } from "@/lib/auth/token";
@@ -28,7 +29,7 @@ import { POST as PUBLISH } from "@/app/api/workflow/[id]/publish/route";
 import { GET as RUNS, POST as RUN } from "@/app/api/workflow/[id]/runs/route";
 import { GET as RUN_DETAIL } from "@/app/api/workflow/[id]/runs/[runId]/route";
 import { setupGateway, type Fixture } from "../ai/gateway-fixture";
-import { ai, def, end, set, start, type RawNode } from "./core/helpers";
+import { ai, def, end, raw, set, start, type RawNode } from "./core/helpers";
 
 let cookie = "";
 Object.assign(require.cache[require.resolve("next/headers")]!.exports as object, {
@@ -57,6 +58,7 @@ before(async () => {
     { key: "bob", perms: PERMS },
     { key: "noflow", perms: ["ai:use"] },
     { key: "manager", perms: ["ai:use", "workflow:view", "workflow:manage"] },
+    { key: "dba", perms: [...PERMS, "workflow:manage"] },
   ]);
   const admin = (await loadAiViewer(db, f.ids.admin))!;
   provider = await createProvider(db, admin, createProviderSchema.parse({ name: "Hermes", kind: "HERMES", scope: "SYSTEM", baseUrl: "http://127.0.0.1:9/v1", apiKey: ["placeholder", "x".repeat(16)].join("-") }));
@@ -125,7 +127,7 @@ async function rest(name: string, args: Record<string, any> = {}, who = "alice")
     const req = new NextRequest(`http://oa.test/api/workflow${query}`, { method, headers: { host: "oa.test", origin: "http://oa.test", ...headers }, ...(method === "GET" ? {} : { body: JSON.stringify(body) }) });
     const res: Response = await route(req, { params: Promise.resolve({ id, nodeId, runId }) });
     const text = await res.text();
-    return clean({ ok: res.ok, text, value: JSON.parse(text) }) as Reply;
+    return { ...clean({ ok: res.ok, text, value: JSON.parse(text) }), status: res.status };
   };
   const routes: Record<string, () => Promise<Reply>> = {
     workflow_get_summary: () => send(SUMMARY, "GET"),
@@ -373,5 +375,108 @@ describe("聊天、REST API 与 MCP 三个入口一致", () => {
       assert.ok(!JSON.stringify([got.preview, got.log, got.draft[4]]).includes(SECRET), label);
     }
     assert.deepEqual(risks, { 独占草稿: "L1 executed", 共享草稿: "L2 pending_confirmation", 新建: "L2 pending_confirmation", 送审: "L3 pending_confirmation", 运行: "L3 pending_confirmation" });
+  });
+
+  // ───────────── SQL 权限、防环与外部数据库（404）─────────────
+
+  const node = (id: string, type: string, config: object) => ({ op: "add_node", node: { id, type, name: id, config } });
+  const SQL = { statement: "SELECT 1 AS a", params: [], maxRows: 10, timeoutMs: 1000 };
+  const QUERIES = { OA数据: { source: "oa", ...SQL }, 外部数据库: { source: "external", databaseId: "ext", ...SQL } };
+  const addSql = (config: object) => ({ workflowId: WF, baseRevision: REV, ops: [node("q", "sql", config)] });
+  const setDraft = (definition: object) => db.workflow.update({ where: { id: WF }, data: { draftJson: JSON.stringify(definition) } });
+  const withSql = (config: object) => def([start([]), raw("q", "sql", config as Record<string, unknown>), set("a"), end()], ["start>q", "q>a", "a>end"]);
+  const nothing = async () => {
+    assert.deepEqual([await db.aiActionDraft.count(), await db.workflowVersion.count(), (await row()).draftRevision], [0, 0, REV]);
+  };
+
+  it("没有 workflow:manage：不能加 SQL 节点，也不能改动或送审已含 SQL 的草稿", async () => {
+    const refused = async (name: string, args: Record<string, unknown>) => {
+      const e = await same(async (entry) => reason(await entry(name, args)));
+      assert.match(e.error, /workflow:manage/, name);
+      return e.code;
+    };
+    const codes = new Set<string>();
+    for (const config of Object.values(QUERIES)) {
+      await db.workflow.deleteMany();
+      await reset();
+      codes.add(await refused("workflow_patch_draft", addSql(config)));
+      await setDraft(withSql(config));
+      codes.add(await refused("workflow_patch_draft", { workflowId: WF, baseRevision: REV, ops: RENAME }));
+      codes.add(await refused("workflow_submit_version", { workflowId: WF }));
+      await nothing();
+    }
+    assert.equal(codes.size, 1);
+    assert.equal((await rest("workflow_submit_version", { workflowId: WF })).status, 403);
+  });
+
+  it("有 workflow:manage 可以；待拍板期间权限被收回，确认时仍拒绝", async () => {
+    const perms = (list: string[]) => db.role.updateMany({ where: { key: "r-dba" }, data: { permissions: JSON.stringify(list) } });
+    await share("dba");
+    for (const entry of Object.values(ENTRIES)) {
+      const d = await pending(await (entry as typeof chat)("workflow_patch_draft", addSql(QUERIES.OA数据), "dba"), "L2", "dba");
+      await perms(PERMS);
+      try {
+        const r = await confirmDraft(db, d.id, f.ids.dba);
+        assert.equal(r.status, "FAILED");
+        assert.match(r.error ?? "", /workflow:manage/);
+      } finally {
+        await perms([...PERMS, "workflow:manage"]);
+      }
+      assert.equal((await row()).draftRevision, REV);
+    }
+  });
+
+  it("子流程形成循环：修改与送审都拒绝", async () => {
+    const calls = (id: string) => def([start([]), raw("s", "subflow", { workflowId: id, args: [] }), end()], ["start>s", "s>end"]);
+    const loop = async () => {
+      const back = calls(WF);
+      await db.workflow.create({ data: { id: "wf2", name: "子流程", ownerId: f.ids.alice, enabled: true, draftJson: JSON.stringify(back) } });
+      const dependenciesJson = JSON.stringify([{ kind: "subflow", id: WF, workflowId: WF }]);
+      const v = await db.workflowVersion.create({ data: { workflowId: "wf2", version: 1, definitionJson: JSON.stringify(back), dependenciesJson, contentHash: definitionHash(back as never), runAsUserId: f.ids.alice, submittedById: f.ids.alice, status: "APPROVED" } });
+      await db.workflow.update({ where: { id: "wf2" }, data: { publishedVersionId: v.id } });
+    };
+    await loop();
+    for (const [target, text] of [[WF, /自己/], ["wf2", /循环/]] as const) {
+      const ops = [node("s", "subflow", { workflowId: target, args: [] })];
+      assert.match((await same(async (entry) => reason(await entry("workflow_patch_draft", { workflowId: WF, baseRevision: REV, ops })))).error, text);
+      // 绕过保存直接写进库的草稿，送审时也拦下
+      await setDraft(calls(target));
+      const r = await same(async (entry) => (await entry("workflow_submit_version", { workflowId: WF })).ok);
+      assert.equal(r, false);
+      assert.match((await mcp("workflow_submit_version", { workflowId: WF })).text, text);
+      await setDraft(DRAFT);
+    }
+    assert.equal(await db.aiActionDraft.count(), 0);
+  });
+
+  it("引用外部数据库的节点：主机、账号、密码与文件路径都遮住，不附带连接信息", async () => {
+    const pg = { host: "db.corp.test", username: "oa_reader", password: "Pg-plain-91xQ" };
+    const file = "C:\\data\\orders.db";
+    const common = { createdById: f.ids.admin, enabled: true, accessMode: "READ_ONLY" };
+    await db.workflowDatabase.deleteMany();
+    await db.workflowDatabase.create({ data: { id: "ext", name: "订单库", kind: "postgres", host: pg.host, port: 5432, username: pg.username, database: "orders", secretEncrypted: encryptApiKey(pg.password), tlsMode: "VERIFY", ...common } });
+    await db.workflowDatabase.create({ data: { id: "lite", name: "本地库", kind: "sqlite", database: file, tlsMode: "DISABLE", ...common } });
+    const query = (databaseId: string, texts: string[]) => ({ source: "external", databaseId, ...SQL, statement: `SELECT id FROM orders WHERE note = '${texts.join(" ")}'`, params: texts.map((t, i) => ({ key: `p${i}`, value: JSON.stringify(t) })) });
+    for (const [id, texts] of [["ext", Object.values(pg)], ["lite", [file]]] as const) {
+      await setDraft(withSql(query(id, [...texts])));
+      const text = await same(async (entry) => (await entry("workflow_get_node", { workflowId: WF, nodeId: "q" })).text);
+      const { node: view, hidden } = JSON.parse(text);
+      for (const t of texts) assert.ok(!text.includes(t) && !text.includes(JSON.stringify(t).slice(1, -1)), `${id} ${t}`);
+      assert.equal(hidden, true);
+      assert.ok(view.config.statement.startsWith("SELECT id FROM orders"), "只遮住凭据，语句照常可读");
+      assert.deepEqual(Object.keys(view.config).sort(), ["databaseId", "maxRows", "params", "source", "statement", "timeoutMs"]);
+      const summary = await same(async (entry) => (await entry("workflow_get_summary", { workflowId: WF })).text);
+      const issues = await same(async (entry) => (await entry("workflow_validate_draft", { workflowId: WF })).text);
+      for (const t of texts) assert.ok(!(summary + issues).includes(t), t);
+    }
+  });
+
+  it("免确认策略：聊天里可用，REST 与 MCP 来源的工作流动作一律不用", async () => {
+    await setTrustPolicy(db, f.ids.alice, { actionName: "workflow_patch_draft", autoApprove: true });
+    const ctx = await f.ctx("alice");
+    const rule = (source: "im" | "studio" | "api" | "mcp", name: string) => activeTrustRule({ ...ctx, source }, name);
+    assert.ok(await rule("im", "workflow_patch_draft"));
+    assert.ok(await rule("studio", "workflow_patch_draft"));
+    for (const source of ["api", "mcp"] as const) for (const name of WORKFLOW_TOOL_ACTIONS) assert.equal(await rule(source, name), null, `${source} ${name}`);
   });
 });
