@@ -13,11 +13,12 @@ import { auditActionLabel } from "@/lib/audit-labels";
 import { canResubmitApproval } from "@/lib/oa/resubmit";
 import { actOnApproval, startApproval, withdrawApproval } from "@/lib/services/approval";
 import { parseDefinition } from "@/lib/workflow/core/schema";
-import { readSideEffectItems, type WorkflowDependency } from "@/lib/workflow/publish-shared";
+import { readSideEffectItems, sideEffectLine, type SideEffectItem, type WorkflowDependency } from "@/lib/workflow/publish-shared";
 import { WorkflowAccessError } from "@/lib/workflow/server/access";
 import { WorkflowDefinitionError, getWorkflow, saveWorkflowDraft } from "@/lib/workflow/server/definitions";
 import { listWorkflowVersions, previewWorkflowPublish, rollbackWorkflowVersion, submitWorkflowVersion, summarizeVersionSideEffects } from "@/lib/workflow/server/publish";
 import { action, def, each, end, raw, set, start, str, type RawNode } from "./core/helpers";
+import legacy from "./fixtures/legacy-action.json";
 
 const PERMS = ["workflow:view", "workflow:edit", "workflow:run", "workflow:publish", "ai:use"];
 const WF = "wf1";
@@ -389,6 +390,48 @@ describe("有副作用的操作逐项列明", () => {
     assert.match(of("o2").handling, /待拍板/);
     assert.match(of("o3").handling, /待拍板/);
     assert.ok(!JSON.stringify(items).includes("机密"), "请求头与查询参数不进审批单");
+  });
+
+  const shown = (items: readonly SideEffectItem[]) => renderToStaticMarkup(createElement(SideEffectList, { items })).replace(/<[^>]+>/g, "");
+
+  it("OA 动作写明所属模块；没有 module 的仍写「OA 动作」，子流程里的同样", () => {
+    const inner = parsed([raw("a", "action", { module: "crm", actionKey: "crm_record_payment", args: [] }), action("b", "crm_record_payment")]);
+    const effects = summarizeVersionSideEffects(inner, []);
+    assert.deepEqual(effects.map((i) => i.module), ["crm", undefined]);
+    assert.ok(!("module" in effects[1]), "旧节点的审批单数据与以前相同");
+    const nested = summarizeVersionSideEffects(parsed([raw("s", "subflow", { workflowId: "w2", args: [] })]), [{ kind: "subflow", id: "w2", name: "收款", versionId: "v", version: 1, effects }]);
+    for (const items of [effects, nested]) {
+      assert.match(shown([items[0]]), /CRM 客户商机 · 登记回款/);
+      assert.match(shown([items[0]]), /L3/);
+      assert.match(sideEffectLine(items[0]), /：CRM 客户商机 登记回款（L3）/);
+      assert.match(shown([items[1]]), /OA 动作 · 登记回款/);
+      assert.match(sideEffectLine(items[1]), /：OA 动作 登记回款（L3）/);
+    }
+  });
+
+  it("以前存下的审批单照旧逐项显示；module 不认识时写「OA 动作」，不退回文字版", () => {
+    const old = readSideEffectItems(legacy)!;
+    assert.deepEqual(old, legacy.sideEffectItems);
+    assert.equal(old.map((i, n) => `${n + 1}. ${sideEffectLine(i)}`).join("\n"), legacy.sideEffects);
+    const html = shown(old);
+    for (const text of ["建待办", "OA 动作 · 创建任务", "OA 动作 · 发布公告"]) assert.ok(html.includes(text), text);
+    for (const unknown of ["erp", "toString", 1, null]) {
+      const items = readSideEffectItems({ sideEffectItems: legacy.sideEffectItems.map((i) => ({ ...i, module: unknown })) });
+      assert.equal(items && shown(items), html, String(unknown));
+    }
+  });
+
+  it("提交人没有权限的动作：带 module 一样拒绝送审，说明相同", async () => {
+    const refusal = async (config: object) => {
+      const nodes = [start([]), raw("a", "action", { ...config, actionKey: "crm_record_payment", args: [] }), end()];
+      await db.workflow.update({ where: { id: WF }, data: { draftJson: JSON.stringify(def(nodes, ["start>a", "a>end"])) } });
+      return submit().then(() => null, (e: WorkflowDefinitionError) => ({ code: e.code, message: e.message, issues: e.issues }));
+    };
+    const [bare, tagged] = [await refusal({}), await refusal({ module: "crm" })];
+    assert.equal(bare?.code, "invalid_definition");
+    assert.match(JSON.stringify(bare), /没有权限执行/);
+    assert.deepEqual(tagged, bare);
+    assert.equal(await db.workflowVersion.count(), 0);
   });
 
   it("循环里的操作注明可能执行多次", () => {

@@ -1,16 +1,16 @@
 "use client";
 
 import { createContext, useContext, useSyncExternalStore } from "react";
-import type { ActionCatalog, ValidationIssue, WorkflowNodeType } from "@/lib/workflow/core/types";
+import type { ActionCatalog, ValidationIssue } from "@/lib/workflow/core/types";
 import type { Point } from "@/lib/workflow/editor/geometry";
 import type { EditorState, EditorStore } from "@/lib/workflow/editor/store";
-import type { NodeLabels } from "@/lib/workflow/editor/node-catalog";
+import type { NodeKindKey, NodeLabels } from "@/lib/workflow/editor/node-catalog";
 import type { EditorOptions } from "@/lib/workflow/definitions-shared";
 import type { NodeStatuses } from "../run-panel";
 
 export type EditorCommands = {
   /** 从节点库新建；at 为画布坐标，省略时放在选中节点旁边 */
-  add: (type: WorkflowNodeType, at?: Point) => void;
+  add: (key: NodeKindKey, at?: Point) => void;
   copy: () => void;
   paste: () => void;
   duplicate: (id?: string) => void;

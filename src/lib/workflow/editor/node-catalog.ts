@@ -1,5 +1,6 @@
 /** 节点库：分组、名称、说明与新建时的配置 */
-import { aiActionMeta } from "@/lib/ai/actions/catalog";
+import { actionsOfDomain, aiActionMeta } from "@/lib/ai/actions/catalog";
+import { ACTION_MODULES, ACTION_MODULE_META, type ActionModule } from "../core/action-modules";
 import { delayRule } from "../core/delay";
 import { TIMEOUT_HANDLE, otherExits } from "../core/exits";
 import { ELSE_HANDLE } from "../core/schema";
@@ -8,9 +9,16 @@ import type { EditorOptions } from "../definitions-shared";
 import { DEFAULT_JS_CODE, JS_MEMORY_MB, JS_TIMEOUT_MS } from "../js-node-shared";
 import { SQL_ROWS, SQL_TIMEOUT_MS } from "../sql-node-shared";
 
-export type NodeKind = { type: WorkflowNodeType; label: string; hint: string };
+/** 节点库条目。OA 动作按业务模块分成多个条目，type 都是 action；hidden 的不在节点库列出，只用来显示旧节点 */
+export type NodeKind = { type: WorkflowNodeType; module?: ActionModule; label: string; hint: string; hidden?: boolean };
+/** 条目的键：拖放数据、新建节点与图标都用它，不能只用 type */
+export type NodeKindKey = WorkflowNodeType | `action:${ActionModule}`;
 
 export const NODE_GROUPS: readonly { label: string; kinds: readonly NodeKind[] }[] = [
+  {
+    label: "OA 业务",
+    kinds: ACTION_MODULES.map((module) => ({ type: "action", module, ...ACTION_MODULE_META[module] })),
+  },
   {
     label: "流程",
     kinds: [
@@ -28,7 +36,7 @@ export const NODE_GROUPS: readonly { label: string; kinds: readonly NodeKind[] }
       { type: "ai", label: "AI 调用", hint: "用提示词生成文字或结构化字段" },
       { type: "transform", label: "数据转换", hint: "用表达式计算新的字段" },
       { type: "js", label: "JS 脚本", hint: "用一段 JavaScript 处理数据，不能访问网络和文件" },
-      { type: "action", label: "OA 动作", hint: "查询或修改 OA 里的数据" },
+      { type: "action", label: "OA 动作", hint: "查询或修改 OA 里的数据", hidden: true },
       { type: "approval", label: "人工审批", hint: "发起审批并等待结果，不触发业务记账" },
     ],
   },
@@ -43,12 +51,37 @@ export const NODE_GROUPS: readonly { label: string; kinds: readonly NodeKind[] }
   },
 ];
 
-const KINDS = new Map(NODE_GROUPS.flatMap((g) => g.kinds).map((k) => [k.type, k]));
-export const nodeKind = (type: WorkflowNodeType): NodeKind => KINDS.get(type)!;
-export const nodeTitle = (node: WorkflowNode) => node.name.trim() || nodeKind(node.type).label;
+export const kindKey = (kind: Pick<NodeKind, "type" | "module">): NodeKindKey => (kind.module ? `action:${kind.module}` : kind.type);
+
+const KINDS = new Map<string, NodeKind>(NODE_GROUPS.flatMap((g) => g.kinds).map((k) => [kindKey(k), k]));
+export const nodeKind = (key: NodeKindKey): NodeKind => KINDS.get(key)!;
+/** 外来的文字（拖放数据）是不是条目的键 */
+export const parseKindKey = (text: string): NodeKindKey | null => (KINDS.has(text) ? (text as NodeKindKey) : null);
+/** 节点对应的条目。没有 module 的 OA 动作节点是旧写法，对应通用的「OA 动作」 */
+export const nodeKindOf = (node: WorkflowNode): NodeKind => nodeKind(node.type === "action" ? kindKey({ type: "action", module: node.config.module }) : node.type);
+export const nodeTitle = (node: WorkflowNode) => node.name.trim() || nodeKindOf(node).label;
+
+/** 节点库里的一项；actions 是因搜索命中的动作名，节点名本身命中或没有搜索时为空 */
+export type LibraryItem = { kind: NodeKind; actions: string[] };
+
+/** 节点库显示的内容：按节点名、说明、动作名、动作 ID 与动作说明筛选，不含隐藏的条目与空的分组 */
+export function searchLibrary(query: string): { label: string; items: LibraryItem[] }[] {
+  const q = query.trim().toLowerCase();
+  const hit = (...texts: string[]) => texts.some((t) => t.toLowerCase().includes(q));
+  return NODE_GROUPS.flatMap(({ label, kinds }) => {
+    const items = kinds.flatMap((kind): LibraryItem[] => {
+      if (kind.hidden) return [];
+      if (!q || hit(kind.label)) return [{ kind, actions: [] }];
+      const actions = kind.module ? actionsOfDomain(kind.module).filter((a) => hit(a.label, a.name, a.description)).map((a) => a.label) : [];
+      return actions.length || hit(kind.hint) ? [{ kind, actions }] : [];
+    });
+    return items.length ? [{ label, items }] : [];
+  });
+}
 
 /** 新建节点的初始配置 */
-export function initialConfig(type: WorkflowNodeType): Pick<WorkflowNode, "type" | "config"> {
+export function initialConfig(key: NodeKindKey): Pick<WorkflowNode, "type" | "config"> {
+  const { type, module } = nodeKind(key);
   switch (type) {
     case "start":
       return { type, config: { fields: [] } };
@@ -63,7 +96,7 @@ export function initialConfig(type: WorkflowNodeType): Pick<WorkflowNode, "type"
     case "loop":
       return { type, config: { mode: "forEach", items: "", result: "" } };
     case "action":
-      return { type, config: { actionKey: "", args: [] } };
+      return { type, config: { ...(module && { module }), actionKey: "", args: [] } };
     case "http":
       return { type, config: { method: "GET", url: "", headers: [], body: "" } };
     case "mcp":

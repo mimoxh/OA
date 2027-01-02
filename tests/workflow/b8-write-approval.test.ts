@@ -234,6 +234,31 @@ describe("OA 写动作（定时触发，无人值守）", () => {
     assert.deepEqual([done.status, await db.announcement.count()], ["SUCCEEDED", 1], done.why);
   });
 
+  it("带 module 的节点：送审、审批、运行与不带时相同；L3 仍等本人拍板，取消后走「未通过」", async () => {
+    const wf = await addFlow(flow({ ...L3, config: { module: "oa", ...L3.config } }), { publish: false });
+    const v = await submitWorkflowVersion(db, "editor", wf.workflowId, { baseRevision: 0 });
+    const task = await db.approvalTask.findFirstOrThrow({ where: { instanceId: v.approvalId } });
+    await db.$transaction((tx) => actOnApproval(tx, { taskId: task.id, userId: "boss", action: "APPROVE" }));
+    const { id } = await startPublishedRun(db, "editor", wf.workflowId, {});
+    await runWorkflowTick(db, new Date());
+    const draft = await theDraft();
+    assert.deepEqual([(await inspect(id)).status, draft.riskLevel, draft.executionMode], ["WAITING", "L3", "strong"]);
+    await cancelDraft(db, draft.id, "editor");
+    const done = await later(id);
+    assert.deepEqual([done.status, done.output.status, done.at("ok", "no")], ["SUCCEEDED", "cancelled", ["SKIPPED", "SUCCEEDED"]], done.why);
+    assert.equal(await db.announcement.count(), 0);
+  });
+
+  it("执行时不查 module：已发布版本里的动作与模块对不上，照样运行到结束", async () => {
+    const f = await addFlow(flow(L1));
+    const wrong = flow({ ...L1, config: { module: "im", ...L1.config } });
+    await db.workflowVersion.update({ where: { id: f.versionId! }, data: { definitionJson: JSON.stringify(wrong), contentHash: definitionHash(wrong) } });
+    const { id } = await startPublishedRun(db, "editor", f.workflowId, {});
+    await runWorkflowTick(db, new Date());
+    const r = await inspect(id);
+    assert.deepEqual([r.status, r.output.status, await db.task.count()], ["SUCCEEDED", "executed", 1], r.why);
+  });
+
   it("等待满 7 天按取消处理，卡片也不能再确认", async () => {
     const r = await run(flow(L2));
     assert.equal(DRAFT_TIMEOUT_MS, 7 * 86_400_000);

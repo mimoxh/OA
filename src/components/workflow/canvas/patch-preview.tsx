@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import type { DefinitionDiff } from "@/lib/workflow/core/patch";
 import type { WorkflowDefinition, WorkflowEdge, WorkflowNode } from "@/lib/workflow/core/types";
-import { nodeKind, nodeSummary, nodeTitle, outletsOf, type NodeLabels } from "@/lib/workflow/editor/node-catalog";
+import { nodeKindOf, nodeSummary, nodeTitle, outletsOf, type NodeLabels } from "@/lib/workflow/editor/node-catalog";
 
 const KIND = { added: { label: "新增", color: "green" }, updated: { label: "修改", color: "yellow" }, removed: { label: "删除", color: "red" } } as const;
 
@@ -22,7 +22,7 @@ function Row({ kind, children }: { kind: keyof typeof KIND; children: ReactNode 
 }
 
 function NodeName({ node }: { node: WorkflowNode }) {
-  const [title, kind] = [nodeTitle(node), nodeKind(node.type).label];
+  const [title, kind] = [nodeTitle(node), nodeKindOf(node).label];
   return (
     <span className="flex flex-wrap items-baseline gap-x-2">
       <span className="font-medium text-ink">{title}</span>

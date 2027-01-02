@@ -6,6 +6,7 @@
  * - 循环是容器节点：循环体节点的 parentId 指向它，连线只连同一层的节点，没有回边。
  */
 import { z } from "zod";
+import { ACTION_MODULES } from "./action-modules";
 import { isReservedKey } from "./expression/ast";
 import { MAX_AI_TIMEOUT_SEC, MAX_DEFINITION_BYTES, MAX_DEFINITION_DEPTH, MAX_ISSUES, MAX_STATUS_BRANCHES } from "./limits";
 import { MAX_JS_CODE_LENGTH } from "../js-node-shared";
@@ -115,8 +116,11 @@ const nodeSchema = z.discriminatedUnion("type", [
       z.strictObject({ mode: z.literal("while"), continueWhen: expression, maxIterations: z.int().positive(), result: expression }),
     ]),
   ),
-  /** OA 动作。读写属性、参数与输出由动作目录决定，不写在定义里 */
-  node("action", z.strictObject({ actionKey: z.string().max(200), args })),
+  /**
+   * OA 动作。读写属性、参数与输出由动作目录决定，不写在定义里。
+   * module 是节点所属的业务模块，只影响名称与可选动作；存量节点没有，不能给默认值：补上会改变已发布版本的内容哈希
+   */
+  node("action", z.strictObject({ module: z.enum(ACTION_MODULES).optional(), actionKey: z.string().max(200), args })),
   // 以下为阶段 B 节点
   /** 输出：status、contentType、body（JSON 响应为解析后的值） */
   node(

@@ -59,8 +59,9 @@ export function CanvasToolbar({ boxSelect, onBoxSelect }: { boxSelect: boolean; 
   const canUndo = useEditorState((s) => s.history.past.length > 0);
   const canRedo = useEditorState((s) => s.history.future.length > 0);
   const roots = outermost(definition, selection.nodes).length;
+  // 画布窄时工具栏折行（两侧外边距共 30px），不被画布裁掉
   return (
-    <Panel position="top-center" className="flex items-center gap-0.5 rounded-[10px] border border-line bg-canvas p-1 shadow-pop" role="toolbar" aria-label="画布工具">
+    <Panel position="top-center" className="flex w-max max-w-[calc(100%-30px)] flex-wrap items-center justify-center gap-0.5 rounded-[10px] border border-line bg-canvas p-1 shadow-pop" role="toolbar" aria-label="画布工具">
       {canEdit && (
         <>
           <Button variant="ghost" size="sm" onClick={commands.generate} data-workflow-generate>

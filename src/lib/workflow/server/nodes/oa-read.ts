@@ -7,6 +7,7 @@ import { actionDef, actionParameters } from "@/lib/ai/actions/registry";
 import { loadToolContext, type AiToolContext } from "@/lib/ai/tools/context";
 import { APPROVAL_STATUS, CUSTOMER_STATUS, FOLLOWUP_TYPE, MILESTONE_STATUS, OPPORTUNITY_STAGE, PROJECT_STATUS, TASK_PRIORITY, TASK_STATUS } from "@/lib/labels";
 import type { ActionOption } from "../../definitions-shared";
+import { moduleOfAction } from "../../core/action-modules";
 import type { ActionCatalog, ActionSpec, WorkflowNode } from "../../core/types";
 import { paramFieldsOf, type ParamField, type ParamHint, type RefEntity } from "../../editor/param-fields";
 import { actionRisks } from "../../publish-shared";
@@ -65,9 +66,10 @@ export function workflowActionOptions(): ActionOption[] {
   const catalog = workflowActionCatalog();
   return AI_ACTION_DEFS.flatMap((d) => {
     const spec = catalog.get(d.name);
-    if (!spec) return [];
+    const actionModule = moduleOfAction(d.name);
+    if (!spec || !actionModule) return [];
     const fields = workflowActionFields(d.name as AiActionName);
-    return [{ key: d.name, label: d.label, description: d.description, effect: spec.effect, risks: actionRisks(d.name), params: fields.map(({ key, type, required, description }) => ({ key, type, required, description })), fields }];
+    return [{ key: d.name, module: actionModule, label: d.label, description: d.description, effect: spec.effect, risks: actionRisks(d.name), params: fields.map(({ key, type, required, description }) => ({ key, type, required, description })), fields }];
   });
 }
 

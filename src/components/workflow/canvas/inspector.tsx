@@ -1,20 +1,21 @@
 "use client";
 
-import { Copy, Trash2, X } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { ArrowUpRight, Copy, Trash2, X } from "lucide-react";
 import { Button, IconButton } from "@/components/ui/button";
 import { Checkbox, Label, Select } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { aiModeOf, switchAiMode, type AiMode } from "@/lib/workflow/core/ai-mode";
+import { ACTION_MODULE_META, moduleIssues, moduleOfAction } from "@/lib/workflow/core/action-modules";
 import { typeName, typeOfDecl } from "@/lib/workflow/core/expression/value-type";
 import { MAX_APPROVAL_TIMEOUT_HOURS, MAX_WHILE_ITERATIONS } from "@/lib/workflow/core/limits";
 import type { WorkflowEdge, WorkflowNode, WorkflowNodeType } from "@/lib/workflow/core/types";
-import { nodeKind, nodeTitle } from "@/lib/workflow/editor/node-catalog";
-import { connect, connectProblem, nextSteps, placeProblem, removeElements, setParent, updateNode } from "@/lib/workflow/editor/operations";
+import { nodeKindOf, nodeTitle } from "@/lib/workflow/editor/node-catalog";
+import { connect, connectProblem, nextSteps, placeProblem, removeElements, setParent, updateNode, upgradeActionNode } from "@/lib/workflow/editor/operations";
 import { approvalParamFields } from "@/lib/workflow/editor/param-fields";
-import { RISK_COLOR, actionHandling } from "@/lib/workflow/publish-shared";
+import { actionHandling } from "@/lib/workflow/publish-shared";
 import { SKILL_KIND_LABELS } from "@/lib/workflow/connect/skills-shared";
-import { NodeIcon } from "../node-icon";
+import { NodeTile } from "../node-icon";
+import { ActionField, RiskBadges } from "./action-picker";
 import { AiTuningFields } from "./ai-tuning-fields";
 import { DelayConfig, JsConfig, SqlConfig, SubflowConfig } from "./code-flow-fields";
 import { useDefinition, useEditor, useSelection } from "./context";
@@ -52,7 +53,7 @@ export function Inspector() {
     <aside
       aria-label="配置"
       data-workflow-inspector={node?.id ?? ""}
-      className={cn("relative flex w-80 shrink-0 flex-col overflow-y-auto border-l border-line-chrome bg-canvas max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-10 max-lg:shadow-pop", !count && "max-lg:hidden")}
+      className={cn("oa-wf-side relative flex w-80 shrink-0 flex-col overflow-y-auto border-l border-line-chrome max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-10 max-lg:shadow-pop", !count && "max-lg:hidden")}
     >
       {/* fieldset 一次性禁用全部控件：只读时能看不能改 */}
       <fieldset disabled={!canEdit} className="min-w-0">
@@ -133,11 +134,11 @@ function EdgeInspector({ edge }: { edge: WorkflowEdge }) {
 function NodeInspector({ node }: { node: WorkflowNode }) {
   const { store, canEdit, commands } = useEditor();
   const update: Update = (next, field) => store.commit(updateNode(store.definition, next), { key: `edit:${node.id}:${field}` });
-  const kind = nodeKind(node.type);
+  const kind = nodeKindOf(node);
   return (
     <FieldNode.Provider value={node.id}>
-      <header className="flex items-start gap-2.5 border-b border-line px-4 py-3">
-        <NodeIcon type={node.type} className="mt-1 size-4 shrink-0 text-ink-2" />
+      <header className="flex items-start gap-2.5 border-b border-line px-4 py-3" data-module={kind.module}>
+        <NodeTile kind={kind} className="mt-1" />
         <div className="min-w-0 flex-1">
           <h2 className="text-[15px] font-semibold text-ink">{kind.label}</h2>
           <p className="break-all font-mono text-[12px] text-ink-3">{node.id}</p>
@@ -156,6 +157,7 @@ function NodeInspector({ node }: { node: WorkflowNode }) {
         )}
       </header>
       <div className="space-y-4 px-4 py-4">
+        {node.type === "action" && !node.config.module && <LegacyAction node={node} />}
         <NodeProblems />
         <TextField field="name" label="名称" value={node.name} maxLength={200} placeholder={kind.label} onChange={(name) => update({ ...node, name }, "name")} />
         <Config node={node} update={update} />
@@ -434,6 +436,30 @@ function LoopConfig({ node, update }: { node: NodeOf<"loop">; update: Update }) 
   );
 }
 
+/** 旧版「OA 动作」节点的说明与升级。只读成员只看说明 */
+function LegacyAction({ node }: { node: NodeOf<"action"> }) {
+  const { store, canEdit } = useEditor();
+  const owner = moduleOfAction(node.config.actionKey);
+  const label = owner && ACTION_MODULE_META[owner].label;
+  return (
+    <section aria-label="旧版节点" className="space-y-2 border-b border-line pb-4 text-[13px] text-ink-2">
+      <p>旧版通用节点，可以继续编辑和运行。{label && `当前动作属于「${label}」。`}</p>
+      {canEdit &&
+        (owner ? (
+          <>
+            <p className="text-ink-3">升级只改这份草稿，编号、参数和连线不变，已发布的版本不受影响。</p>
+            <Button data-upgrade-node={owner} onClick={() => store.commit(upgradeActionNode(store.definition, node.id))}>
+              <ArrowUpRight className="size-3.5" />
+              升级为「{label}」节点
+            </Button>
+          </>
+        ) : (
+          <p className="text-ink-3">选择动作后可以升级为对应的业务节点。</p>
+        ))}
+    </section>
+  );
+}
+
 function ActionConfig({ node, update }: { node: NodeOf<"action">; update: Update }) {
   const { actions } = useEditor().options;
   const { actionKey, args } = node.config;
@@ -443,32 +469,17 @@ function ActionConfig({ node, update }: { node: NodeOf<"action">; update: Update
     actions.find((a) => a.key === key)?.fields.map(paramItem) ?? null;
   return (
     <>
-      <SelectField field="config.actionKey" label="动作" required value={actionKey} hint={chosen?.description} onChange={(key) => set({ actionKey: key, args: argsFor(paramsOf(key) ?? [], args) }, "actionKey")}>
-        <option value="">选择动作</option>
-        {actionKey && !chosen && <option value={actionKey}>{actionKey}（不可用）</option>}
-        {(["read", "write"] as const).map((effect) => (
-          <optgroup key={effect} label={effect === "read" ? "只读" : "写入"}>
-            {actions
-              .filter((a) => a.effect === effect)
-              .map((a) => (
-                <option key={a.key} value={a.key}>
-                  {a.label}
-                  {a.risks.length > 0 && `（${a.risks.join(" / ")}）`}
-                </option>
-              ))}
-          </optgroup>
-        ))}
-      </SelectField>
+      <ActionField
+        actions={actions}
+        module={node.config.module}
+        value={actionKey}
+        problem={moduleIssues({ nodes: [node] })[0]?.message ?? null}
+        onChange={(key) => set({ actionKey: key, args: argsFor(paramsOf(key) ?? [], args) }, "actionKey")}
+      />
       {chosen && chosen.risks.length > 0 && (
         <div data-action-risks={chosen.risks.join()}>
           <Label>风险等级</Label>
-          <p className="flex items-center gap-3">
-            {chosen.risks.map((r) => (
-              <Badge key={r} color={RISK_COLOR[r]}>
-                <span className="font-mono">{r}</span>
-              </Badge>
-            ))}
-          </p>
+          <RiskBadges risks={chosen.risks} />
           <p className="mt-1 text-xs text-ink-3">定时与事件触发时：{actionHandling(chosen.key)}。取消或 7 天内没有处理，走「未通过」。</p>
         </div>
       )}

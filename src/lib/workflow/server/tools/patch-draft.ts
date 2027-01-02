@@ -1,5 +1,6 @@
 import "server-only";
 import type { DbClient } from "@/lib/db";
+import { moduleIssues } from "../../core/action-modules";
 import { applyPatch, diffDefinitions } from "../../core/patch";
 import type { ValidationIssue, WorkflowDefinition, WorkflowEdge } from "../../core/types";
 import { validateDefinition } from "../../core/validate";
@@ -69,6 +70,11 @@ async function preparePatch(client: DbClient, userId: string, workflowId: string
   if (!applied.ok) throw new WorkflowPatchError(applied.op, applied.issues);
   const checked = validateDefinition(applied.definition, { mode: "draft" });
   if (!checked.ok) throw new WorkflowPatchError(null, checked.issues);
+  // 只拦这次修改造成的：草稿里原来就有的不一致，不妨碍改别处
+  const key = (i: ValidationIssue) => JSON.stringify([i.nodeId, i.message]);
+  const known = new Set(moduleIssues(before).map(key));
+  const mismatched = moduleIssues(checked.definition).filter((i) => !known.has(key(i)));
+  if (mismatched.length) throw new WorkflowPatchError(null, mismatched);
   // 写入时 saveWorkflowDraft 会再查一次；这里先查，预览与拍板前就能说明
   assertSqlAllowed(actor, checked.definition);
   await checkSubflows(client, workflowId, checked.definition);

@@ -17,7 +17,7 @@ import { NODE_ADAPTERS, workflowActionCatalog, workflowActionOptions } from "@/l
 import { isReadAction } from "@/lib/workflow/server/nodes/oa-read";
 import { definitionHash } from "@/lib/workflow/server/publish-approval";
 import { setupGateway, type Fixture } from "../ai/gateway-fixture";
-import { action, ai, def, end, set, start, type RawNode } from "./core/helpers";
+import { raw, action, ai, def, end, set, start, type RawNode } from "./core/helpers";
 
 const PERMS = ["ai:use", "workflow:view", "workflow:edit", "workflow:run", "workflow:publish"];
 const WF = "wf1";
@@ -261,6 +261,14 @@ describe("送审与正式运行 = L3", () => {
     assert.deepEqual([v.status, v.submittedById], ["PENDING", ids.alice]);
     assert.equal((await db.approvalInstance.findUniqueOrThrow({ where: { id: v.approvalInstanceId! } })).status, "PENDING");
     assert.equal((await row()).publishedVersionId, null, "拍板不等于发布");
+  });
+
+  it("送审卡片写明 OA 动作所属的模块，旧节点写「OA 动作」", async () => {
+    const conf = { actionKey: "im_update_conversation_pref", args: [{ key: "conversation", value: "nodes.start.topic" }] };
+    const nodes = [LIVE.nodes[0], raw("n", "action", { module: "im", ...conf }), raw("o", "action", conf), end("nodes.start.topic")];
+    await db.workflow.update({ where: { id: WF }, data: { draftJson: JSON.stringify(def(nodes, ["start>n", "n>o", "o>end"])) } });
+    const d = await pending(await ok("workflow_submit_version", { workflowId: WF }), "L3");
+    assert.match(d.diffJson!, /n（IM 沟通 L1）.*o（OA 动作 L1）/);
   });
 
   it("送审：拍板的是当时的草稿，之后改过就失败；草稿不完整时不生成卡片", async () => {

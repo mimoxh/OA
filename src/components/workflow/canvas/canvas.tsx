@@ -4,9 +4,9 @@ import { useMemo, useRef, useState, type DragEvent } from "react";
 import { toast } from "sonner";
 import { Background, BackgroundVariant, MarkerType, ReactFlow, useReactFlow, type AriaLabelConfig, type Edge, type OnEdgesChange, type OnNodesChange } from "@xyflow/react";
 import type { StatusMeta } from "@/lib/labels";
-import type { WorkflowDefinition, WorkflowNode, WorkflowNodeType } from "@/lib/workflow/core/types";
+import type { WorkflowDefinition, WorkflowNode } from "@/lib/workflow/core/types";
 import { GRID, absoluteRect, ancestorsOf, indexNodes, nodeSize, type Point } from "@/lib/workflow/editor/geometry";
-import { nodeKind, nodeSummary, nodeTitle } from "@/lib/workflow/editor/node-catalog";
+import { nodeKindOf, nodeSummary, nodeTitle, parseKindKey } from "@/lib/workflow/editor/node-catalog";
 import { connect, connectProblem, loopAt, moveNodes, outermost, placeProblem, resizeLoop, setParent, withDescendants } from "@/lib/workflow/editor/operations";
 import { useDefinition, useEditor, useSelection } from "./context";
 import { NODE_DRAG_TYPE } from "./library";
@@ -41,7 +41,7 @@ function flowNode(node: WorkflowNode, p: { selected: boolean; errors: number; st
     measured: size,
     selected: p.selected,
     ...(p.nested ? { parentId: node.parentId, extent: "parent" as const } : {}),
-    ariaLabel: `${nodeKind(node.type).label}：${nodeTitle(node)}${p.errors ? `，${p.errors} 处问题` : ""}`,
+    ariaLabel: `${nodeKindOf(node).label}：${nodeTitle(node)}${p.errors ? `，${p.errors} 处问题` : ""}`,
     data: { node, summary: p.summary, errors: p.errors, status: p.status, canEdit: p.canEdit },
   };
   cache.set(node, { key, flow });
@@ -146,12 +146,12 @@ export function WorkflowCanvas({ panelOpen }: { panelOpen: boolean }) {
   };
 
   const onDrop = (e: DragEvent) => {
-    const type = e.dataTransfer.getData(NODE_DRAG_TYPE) as WorkflowNodeType | "";
-    if (!type) return;
+    const key = parseKindKey(e.dataTransfer.getData(NODE_DRAG_TYPE));
+    if (!key) return;
     e.preventDefault();
     // 让鼠标落在节点标题栏的中间
     const at = flow.screenToFlowPosition({ x: e.clientX, y: e.clientY });
-    commands.add(type, { x: at.x - 104, y: at.y - 28 });
+    commands.add(key, { x: at.x - 104, y: at.y - 28 });
   };
 
   return (

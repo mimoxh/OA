@@ -54,7 +54,7 @@ function largest(max: number, fits: (n: number) => boolean): number {
 }
 
 /**
- * 流程的概况，给模型看全貌用。只取编号、类型、名称与连线，不读节点的配置，所以不含提示词、代码、SQL 与凭据。
+ * 流程的概况，给模型看全貌用。只取编号、类型、名称与连线；节点的配置里只取 OA 动作所属的模块（固定的几个值），所以不含提示词、代码、SQL 与凭据。
  * 不超过 SUMMARY_MAX_CHARS：先缩短名称，再少列连线，最后才少列节点，后两种会标 truncated。
  */
 export async function summarizeWorkflow(client: DbClient, userId: string, workflowId: string): Promise<WorkflowSummary> {

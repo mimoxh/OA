@@ -291,6 +291,60 @@ describe("用描述修改现有流程", () => {
     assert.ok(r.ok, JSON.stringify(r));
   });
 
+  describe("OA 业务节点", () => {
+    const act = (id: string, config: object) => ({ id, type: "action", name: "", position: { x: 0, y: 900 }, config: { args: [], ...config } });
+    const withNodes = (...nodes: object[]) => ({ ...base(), nodes: [...base().nodes, ...nodes] }) as unknown as WorkflowDefinition;
+    const old = act("old", { actionKey: "im_list_conversations" });
+    const crm = act("pay", { module: "crm", actionKey: "crm_get_customer_360" });
+    const config = (id: string, config: object) => ({ op: "update_node", id, set: { config } });
+    async function applied(prompt: string, def: WorkflowDefinition) {
+      const r = await edit(prompt, def);
+      assert.ok(r.ok, JSON.stringify(r));
+      const next = applyPatch(def, r.ops);
+      assert.ok(next.ok);
+      return (id: string) => nodeOf(next.definition, id).config;
+    }
+
+    it("新增的节点漏写 module 时补上；修改旧节点时不补", async () => {
+      replies = [patch(config("old", { actionKey: "im_search_messages" }), { op: "add_node", node: act("added", { actionKey: "pms_list_tasks" }) })];
+      const after = await applied("改 old", withNodes(old));
+      assert.deepEqual(after("old"), { args: [], actionKey: "im_search_messages" });
+      assert.deepEqual(after("added"), { module: "pms", args: [], actionKey: "pms_list_tasks" });
+    });
+
+    it("只把动作换成别的模块的：修正一次后仍不对就拒绝；module 一起换就可以", async () => {
+      replies = [patch(config("pay", { actionKey: "im_list_conversations" }))];
+      const r = await edit("改 pay", withNodes(crm));
+      assert.ok(!r.ok);
+      assert.equal(calls.length, 2);
+      assert.deepEqual(r.issues.map((i) => [i.where, i.field]), [["CRM 客户商机", "config.actionKey"]]);
+      assert.match(r.issues[0].message, /module 为 im/);
+      replies = [patch(config("pay", { module: "im", actionKey: "im_list_conversations" }))];
+      assert.deepEqual((await applied("改 pay", withNodes(crm)))("pay"), { args: [], module: "im", actionKey: "im_list_conversations" });
+    });
+
+    it("原来就对不上的节点不妨碍改别处", async () => {
+      replies = [patch(rename("end", "完成"))];
+      assert.ok((await edit("把「结束」改名为完成", withNodes(act("bad", { module: "im", actionKey: "crm_get_customer_360" })))).ok);
+    });
+
+    it("概要带 module；要求里写模块名能找到节点，写「OA 动作」找到全部", async () => {
+      const details = async (prompt: string) => {
+        calls = [];
+        replies = [patch(rename("end", "完成"))];
+        await edit(prompt, withNodes(old, crm));
+        const user = calls[0].messages[1].content;
+        const at = user.indexOf("# 节点详情");
+        return { summary: user.slice(0, at < 0 ? undefined : at), ids: at < 0 ? [] : ["old", "pay"].filter((id) => user.slice(at).includes(`{"id":"${id}"`)) };
+      };
+      const byModule = await details("把 CRM 客户商机 的步骤去掉");
+      assert.match(byModule.summary, /"id":"pay","type":"action","module":"crm"/);
+      assert.match(byModule.summary, /"id":"old","type":"action","name"/);
+      assert.deepEqual(byModule.ids, ["pay"]);
+      assert.deepEqual((await details("把 OA 动作 都去掉")).ids, ["old", "pay"]);
+    });
+  });
+
   it("内容超过上限：直接说明，不请求模型，不截断", async () => {
     const def = base();
     (nodeOf(def, "judge") as Extract<WorkflowNode, { type: "ai" }>).config.prompt = "长".repeat(MAX_EDIT_INPUT_CHARS);

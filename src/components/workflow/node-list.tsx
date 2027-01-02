@@ -7,7 +7,7 @@ import { IconButton } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { WorkflowDefinition } from "@/lib/workflow/core/types";
 import { readingOrder } from "@/lib/workflow/editor/layout";
-import { nodeKind, nodeSummary, nodeTitle, type NodeLabels } from "@/lib/workflow/editor/node-catalog";
+import { nodeKindOf, nodeSummary, nodeTitle, type NodeLabels } from "@/lib/workflow/editor/node-catalog";
 import { nextSteps } from "@/lib/workflow/editor/operations";
 import { NodeIcon } from "./node-icon";
 
@@ -38,18 +38,19 @@ export function NodeList({ definition, labels, editing }: { definition: Workflow
     <ol className="divide-y divide-line" aria-label="节点列表" data-workflow-node-list onKeyDown={editing && moveFocus}>
       {readingOrder(definition).map(({ node, depth }) => {
         const title = nodeTitle(node);
+        const kind = nodeKindOf(node);
         const errors = editing?.errors.get(node.id) ?? 0;
         const selected = !!editing?.selected.has(node.id);
         const steps = nextSteps(definition, node).filter((s) => s.edges.length);
         const body = (
           <>
             <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-[7px] border border-line bg-panel-soft text-ink-2">
-              <NodeIcon type={node.type} className="size-3.5" />
+              <NodeIcon kind={kind} className="size-3.5" />
             </span>
             <span className="min-w-0 flex-1">
               <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                 <span className="min-w-0 break-words text-[14px] font-medium text-ink">{title}</span>
-                {title !== nodeKind(node.type).label && <span className="text-[12.5px] text-ink-3">{nodeKind(node.type).label}</span>}
+                {title !== kind.label && <span className="text-[12.5px] text-ink-3">{kind.label}</span>}
                 <span className="min-w-0 break-all font-mono text-[12px] text-ink-3">{node.id}</span>
                 {errors > 0 && (
                   <span className="inline-flex items-center gap-1.5 text-[12.5px] text-tag-red-ink">

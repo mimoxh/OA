@@ -2,10 +2,11 @@
  * 画布操作：输入一份定义，返回新的定义；没有变化时返回原对象，没动到的节点保持原引用。
  * 有子节点的操作都经 settle() 收尾：子节点不越过循环的标题和左边距，循环随内容撑大。
  */
+import { ACTION_MODULE_META, moduleOfAction } from "../core/action-modules";
 import { MAX_LOOP_DEPTH } from "../core/limits";
 import type { WorkflowDefinition, WorkflowEdge, WorkflowNode, WorkflowNodeType } from "../core/types";
 import { GRID, LOOP_ORIGIN, absolutePosition, absoluteRect, ancestorsOf, contentSize, indexNodes, nodeSize, overlaps, type NodeIndex, type Point, type Rect, type Size } from "./geometry";
-import { initialConfig, nodeKind, outletsOf, type Outlet } from "./node-catalog";
+import { initialConfig, nodeKind, nodeKindOf, outletsOf, type NodeKind, type NodeKindKey, type Outlet } from "./node-catalog";
 import { renameReferences } from "./references";
 
 type Def = WorkflowDefinition;
@@ -57,10 +58,11 @@ function settle(def: Def): Def {
 
 // ───────────── 增删改 ─────────────
 
-/** 没用过的节点 id，如 ai_1；引用写成 nodes.ai_1.text */
-function newNodeId(taken: ReadonlySet<string>, type: WorkflowNodeType): string {
+/** 没用过的节点 id，如 ai_1；引用写成 nodes.ai_1.text。业务模块的节点用模块名，如 crm_1 */
+function newNodeId(taken: ReadonlySet<string>, { type, module }: NodeKind): string {
   if ((type === "start" || type === "end") && !taken.has(type)) return type;
-  for (let i = 1; ; i++) if (!taken.has(`${type}_${i}`)) return `${type}_${i}`;
+  const prefix = module ?? type;
+  for (let i = 1; ; i++) if (!taken.has(`${prefix}_${i}`)) return `${prefix}_${i}`;
 }
 
 function newEdgeId(taken: ReadonlySet<string>): string {
@@ -68,8 +70,8 @@ function newEdgeId(taken: ReadonlySet<string>): string {
 }
 
 /** 不能新建时的原因，可以则为 null */
-export function addProblem(def: Def, type: WorkflowNodeType): string | null {
-  return type === "start" && def.nodes.some((n) => n.type === "start") ? "一个流程只能有一个开始节点" : null;
+export function addProblem(def: Def, key: NodeKindKey): string | null {
+  return key === "start" && def.nodes.some((n) => n.type === "start") ? "一个流程只能有一个开始节点" : null;
 }
 
 /** 节点能否放进这个循环（null 为顶层）；不能时返回原因 */
@@ -105,10 +107,12 @@ function freeSpot(def: Def, parentId: string | null, at: Point, size: Size): Poi
 }
 
 /** 在画布坐标处新建；at 省略时放在 near 的右边（near 是循环则放进循环体），没有 near 则放在最右边 */
-export function addNode(def: Def, type: WorkflowNodeType, where: { at: Point; parentId: string | null } | { near: string | null }): { def: Def; id: string } {
+export function addNode(def: Def, key: NodeKindKey, where: { at: Point; parentId: string | null } | { near: string | null }): { def: Def; id: string } {
   const nodes = indexNodes(def);
-  const id = newNodeId(new Set(nodes.keys()), type);
-  const base = { id, name: nodeKind(type).label, position: { x: 0, y: 0 }, ...initialConfig(type) } as WorkflowNode;
+  const kind = nodeKind(key);
+  const { type } = kind;
+  const id = newNodeId(new Set(nodes.keys()), kind);
+  const base = { id, name: kind.label, position: { x: 0, y: 0 }, ...initialConfig(key) } as WorkflowNode;
   const size = nodeSize(base);
   let parentId: string | null;
   let position: Point;
@@ -175,6 +179,16 @@ export function removeElements(def: Def, nodeIds: Iterable<string>, edgeIds: Ite
 export function updateNode(def: Def, node: WorkflowNode): Def {
   const edges = def.edges.filter((e) => e.source !== node.id || hasOutlet(node, e.sourceHandle));
   return settle({ ...def, nodes: def.nodes.map((n) => (n.id === node.id ? node : n)), edges: edges.length === def.edges.length ? def.edges : edges });
+}
+
+/** 旧版「OA 动作」节点升级为它的动作所属的业务节点：只多写 module，名称仍是默认的才跟着改。不能升级时原样返回 */
+export function upgradeActionNode(def: Def, id: string): Def {
+  const node = def.nodes.find((n) => n.id === id);
+  if (node?.type !== "action" || node.config.module) return def;
+  const actionModule = moduleOfAction(node.config.actionKey);
+  if (!actionModule) return def;
+  const name = node.name === nodeKind("action").label ? ACTION_MODULE_META[actionModule].label : node.name;
+  return replaceNodes(def, new Map([[id, { ...node, name, config: { module: actionModule, ...node.config } }]]));
 }
 
 /** 设置节点位置（相对所在循环） */
@@ -279,7 +293,7 @@ export function pasteNodes(def: Def, clip: Def, offset: number, parentId: string
   const taken = new Set(nodes.keys());
   const ids = new Map<string, string>();
   for (const n of clip.nodes) {
-    const id = newNodeId(taken, n.type);
+    const id = newNodeId(taken, nodeKindOf(n));
     taken.add(id);
     ids.set(n.id, id);
   }

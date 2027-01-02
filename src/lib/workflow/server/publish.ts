@@ -80,7 +80,7 @@ function publicUrl(url: string): string {
   return cut ? `${url.slice(0, cut.index)}?…` : url;
 }
 
-function effectOf(node: WorkflowNode, deps: readonly WorkflowDependency[]): Pick<SideEffectItem, "kind" | "target" | "risks" | "handling"> | null {
+function effectOf(node: WorkflowNode, deps: readonly WorkflowDependency[]): Pick<SideEffectItem, "kind" | "module" | "target" | "risks" | "handling"> | null {
   switch (node.type) {
     case "http": {
       const { method, url, connectionId } = node.config;
@@ -102,11 +102,11 @@ function effectOf(node: WorkflowNode, deps: readonly WorkflowDependency[]): Pick
       return { kind: "skill", target: `${dep.name} · r${dep.revision}${target && `（${target}）`}`, risks, handling };
     }
     case "action": {
-      const { actionKey } = node.config;
+      const { module, actionKey } = node.config;
       const meta = aiActionMeta(actionKey);
       if (meta?.access === "read") return null;
       const risks = actionRisks(actionKey);
-      return { kind: "action", target: meta?.label ?? `${actionKey}（未知动作）`, risks, handling: actionHandling(actionKey) };
+      return { kind: "action", ...(module && { module }), target: meta?.label ?? `${actionKey}（未知动作）`, risks, handling: actionHandling(actionKey) };
     }
     case "approval": {
       const { flowKey } = node.config;
